@@ -101,3 +101,43 @@ class TestRetryEndpoint(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNoNewHistoryRow(unittest.TestCase):
+    """用户令 2026-11-28：重跑/重拆**不许另起历史记录**，执行情况合并到原主任务。
+
+    判据三条（都可在源码层钉死）：
+      ① `retry` 不 INSERT 任何 run/task 行 —— 它是原地重置；
+      ② `replan` 新 run 必须带 `parent_run_id`，否则链根归并失效、历史多出一条；
+      ③ 历史列表按**链根**归并（sess/pick），且详情标题不再以 `Run <id>` 打头。
+    """
+
+    def test_retry_does_not_create_rows(self):
+        import tasks
+        src = inspect.getsource(tasks.retry_run)
+        self.assertNotIn("INSERT INTO task_runs", src)
+        self.assertNotIn("INSERT INTO tasks", src)
+
+    def test_replan_links_parent(self):
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "src" / "tasks_replan.py").read_text(encoding="utf-8")
+        self.assertIn("parent_run_id=run_id", src, "重拆必须挂到原 run 上，否则历史多一条")
+
+    def test_history_groups_by_chain_root(self):
+        import tasks
+        src = inspect.getsource(tasks)
+        self.assertIn("COALESCE(root.root_id, a.run_id) AS sid", src)
+        self.assertIn("FROM sess s", src)
+
+    def test_detail_title_is_main_task_not_run_id(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        self.assertNotIn("'Run ' + runId", js, "标题以 Run id 打头会让用户以为又起了一条新记录")
+        self.assertIn("主任务 · 第 ", js)
+        self.assertIn("run-sub-hist", js, "子任务必须就地显示重试/换组情况")
+
+    def test_task_table_has_merged_columns(self):
+        from pathlib import Path
+        html = (Path(__file__).resolve().parents[1] / "templates" / "index.html").read_text(encoding="utf-8")
+        for col in ("<th>重试</th>", "<th>换组</th>", "<th>判定</th>"):
+            self.assertIn(col, html, "执行情况要合并在原任务表里（重试/换组/判定）")

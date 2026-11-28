@@ -45,6 +45,15 @@ NEVER_AGENT = re.compile(
     r"vitest|jest|oxlint|playwright|chromium|chrome|firefox|code|socat|xray)$",
     re.I)
 
+#: 备份/回滚件不是 agent。判例（2026-11-28）：omp 19.1.1→19.2.1 升级时把启动器软链备份成
+#: `~/.local/bin/omp.bak-20261128_010129-symlink1921`（指向同一 npm 包）。它的 basename
+#: 不匹配签名名 `omp` ⇒ 签名分支跳过，落到「按包元数据发现」分支，于是按包名登记出
+#: 一张 id=`pi-coding-agent` 的假卡：command 是 .bak 文件、detect 永远匹配不上、从 hub
+#: 也起不来（`/usr/bin/env: 'bun': No such file`）。备份命名按 AGENTS.md 是
+#: `<名>.bak-<YYYYmmdd_HHMMSS>-<说明>`，所以 `.bak` 之后必须紧跟分隔符才算备份件，
+#: 避免误伤真名叫 `x.bakery` 这类工具。
+BACKUP_ARTIFACT = re.compile(r"(?i)(\.bak([-._]|$)|\.orig$|\.old$|\.save$|\.disabled$|~\d*$)")
+
 #: Tier B 的「自述是编码 Agent」判据。刻意从严：必须是「ai/coding/code + agent/assistant」
 #: 这种组合，普通 "cli" 不算 —— 否则 @vscode/* 一整家子都会进来。
 AGENT_WORDS = re.compile(
@@ -344,6 +353,9 @@ def scan(*, db=None, dirs: Optional[List[Path]] = None,
                 continue
             low = name.lower()
             if NEVER_AGENT.match(low):
+                continue
+            # 备份件不扫：`.bak-*` 解析出来的包名会造出「同名不同 id」的假卡（2026-11-28）。
+            if BACKUP_ARTIFACT.search(low):
                 continue
             if low in names_cov or low in ids_cov:
                 continue

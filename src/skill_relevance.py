@@ -21,6 +21,7 @@ trigram 又对短查询不友好 ⇒ 这里自己切，两种语言都切得开�
 （2026-10-23 起；此前是外部 jev 客户端，端点已下线删除），由端点决定要不要调、
 调不通就原样退回本层结果——本层永远给得出答案，所以它是可测的。
 """
+import hashlib
 import math
 import re
 from collections import Counter
@@ -143,11 +144,36 @@ def tokenize(text: Any) -> List[str]:
     return out
 
 
+#: 语料指纹单槽缓存（2026-11-28，PT-20261128-02 影子画像实测）：
+#: `build_index` 每请求重算，而语料（技能清单）请求间几乎不变 —— 本函数 docstring
+#: 早已写明「语料不变时可以复用」却一直没做（画像：73 次请求 73 次重算，连同
+#: tokenize 合计 ~19ms/req）。单槽不设 TTL：指纹 = 条目数 + 三字段 blake2b，
+#: 内容变 ⇒ 指纹变 ⇒ 重建覆盖；指纹比对 ~1ms，重建 ~19ms。
+#: 命中时返回的 `docs[i]["item"]` 是**首次构建时的条目对象**（内容与本次传入恒等、
+#: 非同一实例）——score/rank/skill_store/mcpregistry 均只读条目内容，无身份依赖。
+_INDEX_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _corpus_fp(items: List[Dict[str, Any]]) -> Tuple[int, str]:
+    h = hashlib.blake2b(digest_size=16)
+    for it in items:
+        for f in ("name", "triggers", "description"):
+            h.update(str(it.get(f) or "").encode("utf-8", "replace"))
+            h.update(b"\x00")
+        h.update(b"\x01")
+    return (len(items), h.hexdigest())
+
+
 def build_index(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, float], Dict[str, float]]:
     """预计算：(docs, idf, avg_len)。语料不变时可以复用，避免每次请求重算 IDF。
 
     `docs[i]["tf"]["name"|"desc"]` 是该条的两字段词频，`len` 是字段长度（BM25F 归一化要用）。
+    语料指纹单槽缓存见上方 `_INDEX_CACHE` 注释；命中时 docs/idf/avg 为缓存对象复用。
     """
+    global _INDEX_CACHE
+    fp = _corpus_fp(items)
+    if _INDEX_CACHE is not None and _INDEX_CACHE["fp"] == fp:
+        return _INDEX_CACHE["docs"], _INDEX_CACHE["idf"], _INDEX_CACHE["avg"]
     docs: List[Dict[str, Any]] = []
     for it in items:
         nt = tokenize(it.get("name"))
@@ -164,6 +190,7 @@ def build_index(items: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict
     idf = {t: math.log(1.0 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()} if n else {}
     avg = {f: (sum(d["len"][f] for d in docs) / n if n else 0.0)
            for f in ("name", "trig", "desc")}
+    _INDEX_CACHE = {"fp": fp, "docs": docs, "idf": idf, "avg": avg}
     return docs, idf, avg
 
 

@@ -15,6 +15,7 @@ import capabilities
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -1056,17 +1057,41 @@ def _bun_bin() -> Optional[Path]:
     return bun_bin if bun_bin.is_dir() else None
 
 
+#: which 结果 TTL 缓存（2026-11-28，PT-20261128-02 影子画像实测）：
+#: 单请求对同一批 CLI 名重复解析 ~27 次（fallback 目录扫描 ~0.2ms/次，1971 次调用
+#: 占 0.35s/30s）。TTL 2s：新装/改装 CLI 最迟 2s 可见。
+#: **测试契约**：patch 探测目录（_nvm_bins/_bun_bin/Path.home）前必须先
+#: `_which_cache_clear()`——test_term_child_env / test_profiles_codebuddy 的 setUp 已接。
+_WHICH_TTL_S = 2.0
+_which_cache: Dict[str, tuple[float, Optional[str]]] = {}
+
+
+def _which_cache_clear() -> None:
+    """测试/运维钩子：清空 which 结果缓存（改 PATH 或 patch 探测目录后调用）"""
+    _which_cache.clear()
+
+
 def which(name: str) -> Optional[str]:
-    """which + 常见用户 bin 目录兜底（服务进程 PATH 可能不含 ~/.local/bin、~/.npm-global/bin、nvm）"""
+    """which + 常见用户 bin 目录兜底（服务进程 PATH 可能不含 ~/.local/bin、~/.npm-global/bin、nvm）
+
+    带 2s TTL 缓存（见上方 `_WHICH_TTL_S` 注释）；测试 patch 探测目录前先清缓存。
+    """
+    now = time.monotonic()
+    hit = _which_cache.get(name)
+    if hit is not None and now - hit[0] < _WHICH_TTL_S:
+        return hit[1]
     p = shutil.which(name)
     if p:
+        _which_cache[name] = (now, p)
         return p
     for d in (Path.home() / ".local/bin", Path.home() / ".npm-global/bin",
               Path("/usr/local/bin"), Path.home() / "bin",
               Path.home() / ".kimi-code" / "bin") + tuple(_nvm_bins()):
         f = d / name
         if f.is_file() and os.access(f, os.X_OK):
+            _which_cache[name] = (now, str(f))
             return str(f)
+    _which_cache[name] = (now, None)
     return None
 
 

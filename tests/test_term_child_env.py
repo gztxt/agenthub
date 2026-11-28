@@ -30,6 +30,7 @@ import vitals                                         # noqa: E402
 
 class TestChildEnvPrependsNvm(unittest.TestCase):
     def setUp(self):
+        profiles._which_cache_clear()   # PT-20261128-02：which() 带 2s TTL，patch 后须从净态起
         self.fake = ["/home/someone/.nvm/versions/node/v24.18.0/bin",
                      "/home/someone/.nvm/versions/node/v22.9.0/bin"]
         self.fake_bun = Path("/home/someone/.bun/bin")
@@ -125,6 +126,7 @@ class TestVitalsLaunchEnvMatchesCli(unittest.TestCase):
     判据：探针环境必须等于运行环境（`profiles.cli_env()`），不许再各存一份。"""
 
     def setUp(self):
+        profiles._which_cache_clear()   # PT-20261128-02：which() 带 2s TTL，patch 后须从净态起
         self.fake_bun = Path("/home/someone/.bun/bin")
         self.patchers = [
             mock.patch.object(profiles, "_nvm_bins", return_value=[]),

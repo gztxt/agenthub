@@ -52,6 +52,9 @@ def _lp_candidates() -> list:
 class TestCodebuddyNativeCard(unittest.TestCase):
     """① 卡片形态：原生界面仍在，且终端入口用绝对路径"""
 
+    def setUp(self):
+        profiles._which_cache_clear()   # PT-20261128-02：which() 带 2s TTL，测试须从净态起
+
     def test_card_shape(self):
         c = _card("codebuddy")
         self.assertEqual(c["kind"], "agent")
@@ -93,6 +96,9 @@ class TestCodebuddyNativeCard(unittest.TestCase):
 
 class TestProjectPageCandidates(unittest.TestCase):
     """② 两项目页候选框：有 CLI 的 Web 型 Agent 必须在列，无 CLI 的不在"""
+
+    def setUp(self):
+        profiles._which_cache_clear()   # PT-20261128-02：which() 带 2s TTL，测试须从净态起
 
     def test_pi_and_codebuddy_are_selectable(self):
         ids = _lp_candidates()

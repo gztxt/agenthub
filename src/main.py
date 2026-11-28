@@ -129,8 +129,11 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.223"
+VERSION = "0.13.224"
 
+# v0.13.224（2026-11-28）：画像驱动三处热点缓存（PT-20261128-02 B 路）——
+#   build_index 语料指纹单槽 / /api/ports 3s TTL / profiles.which 2s TTL；
+#   零新依赖，画像证据见 CHANGELOG v0.13.224 条。
 # v0.13.223（2026-11-27）：未闭合两项收口 —— .env 兜底位换非 workbuddy 源；
 #   派发产物落点三层强制（TMPDIR 指向 work/ + prompt 契约 + /tmp 事后搬运记账）。
 # v0.13.222（2026-11-27）：协同故障复盘 —— 模型级 provider 回退 / 熔断键按 provider /

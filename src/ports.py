@@ -6,10 +6,19 @@
 import os
 import re
 import socket
+import time
 from pathlib import Path
 from typing import Optional
 
 STATE_LISTEN = "0A"
+
+#: 监听端口 TTL 缓存（2026-11-28，PT-20261128-02 影子画像实测）：
+#: `/api/ports` 每次 UI 轮询都全量重扫 /proc/<pid>/fd —— r1 cum share 17.5%
+#: （30s 窗 5.29s），自有代码最大可优化子树，纯 I/O 不可能 PyO3 化。
+#: TTL 3s：UI 轮询节拍（2~5s）内的并发/连打共享一次扫描；服务起停最迟 3s 可见。
+#: 每次调用仍返回**新列表**（旧行 dict 为缓存共享对象，调用方只读；要改行内容请先 dict(r)）。
+_LISTEN_TTL_S = 3.0
+_listen_cache: Optional[tuple[float, list[dict]]] = None
 
 
 def _parse_hex_addr(hexstr: str, family: int) -> tuple[str, int]:
@@ -53,6 +62,10 @@ def _inode_to_pid() -> dict[str, tuple[int, str]]:
 
 
 def list_listeners() -> list[dict]:
+    global _listen_cache
+    now = time.monotonic()
+    if _listen_cache is not None and now - _listen_cache[0] < _LISTEN_TTL_S:
+        return list(_listen_cache[1])
     inode_idx = _inode_to_pid()
     rows = []
     for proto, path, fam in (("tcp", "/proc/net/tcp", socket.AF_INET),
@@ -92,6 +105,7 @@ def list_listeners() -> list[dict]:
         if key not in seen:
             seen.add(key)
             out.append(r)
+    _listen_cache = (now, out)
     return out
 
 

@@ -1,3 +1,12 @@
+## v0.13.224 — 画像驱动三处热点缓存（PT-20261128-02 B 路，零新依赖）
+
+| 项 | 改动 | 判据 |
+|---|---|---|
+| `build_index` 语料指纹缓存 | `src/skill_relevance.py`：单槽 `_INDEX_CACHE`（条目数 + name/triggers/description blake2b），命中复用 docs/idf/avg。画像：73 请求 73 次重算、连同 tokenize ~19ms/req；docstring 自述可复用却一直没做 | `tests/test_cache_pt20261128_l0.py`：同语料命中 docs 对象复用、内容恒等；语料变即重建 |
+| `/api/ports` TTL 缓存 | `src/ports.py` `list_listeners()`：3s TTL，每次调用仍返回新列表（旧行 dict 共享只读）。画像：每请求重扫 /proc，r1 cum share 17.5% | 同上 L0：调用方变异不污染缓存、清缓存后重建 |
+| `profiles.which` TTL 缓存 | `src/profiles.py`：2s TTL + `_which_cache_clear()` 测试钩子；单请求重复解析 ~27 次。新装 CLI 最迟 2s 可见 | 同上 L0：负缓存后新二进制清缓存即可见；test_term_child_env / test_profiles_codebuddy setUp 已接清缓存 |
+| 画像证据 | 影子实例 3 轮（fast-anything v0.9.0，生产零接触）：top-6 构成三轮一致，92% 墙钟在运行时/sqlite/asyncio；grep 判「无 CPU 纯函数」被画像推翻（`skill_relevance.rank` 子树 5%） | `work/artifacts/e705c69fc0/t1/e705c69fc0-t1-fastanything-profile-report.md`、`agent-knowledge/881`、台账 PT-20261128-02 |
+
 ## v0.13.223 — 未闭合收口：兜底位不同源 / 派发产物落点三层强制（2026-11-27）
 
 | 项 | 改动 | 判据 |

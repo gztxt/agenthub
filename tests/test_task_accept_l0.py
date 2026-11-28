@@ -117,10 +117,13 @@ class TestManualAcceptance(_Base):
         self._insert("r2", "t1")
         self._set_chat()
         self._run_task_once("t1")
-        asyncio.run(tasks.accept_run("r2", tasks.AcceptIn(task_id="t1", by="alice")))
+        asyncio.run(tasks.accept_run("r2", tasks.AcceptIn(
+            task_id="t1", by="alice", proof="work/artifacts/r2/t1/report.md")))
         row = self._row("t1")
         self.assertEqual(row["status"], "success")
         self.assertEqual(row["accepted_by"], "alice")
+        # P0（2026-11-28）：产物指针必须落库——否则「接受了什么」不可核对
+        self.assertEqual(row["accept_proof"], "work/artifacts/r2/t1/report.md")
         self.assertIsNotNone(row["accepted_at"])
         self.assertIsNotNone(row["finished_at"])
         self.assertIn("r2", self.started, "接受后必须重启 runner 让下游就绪")
@@ -139,7 +142,8 @@ class TestManualAcceptance(_Base):
         self._insert("r4", "t1")
         self.assertEqual(self._row("t1")["status"], "pending")
         with self.assertRaises(HTTPException) as cm:
-            asyncio.run(tasks.accept_run("r4", tasks.AcceptIn(task_id="t1")))
+            asyncio.run(tasks.accept_run("r4", tasks.AcceptIn(
+                task_id="t1", proof="work/artifacts/r4/t1/report.md")))
         self.assertEqual(cm.exception.status_code, 404)
 
     def test_accept_does_not_rewrite_success_or_failed(self):
@@ -152,9 +156,11 @@ class TestManualAcceptance(_Base):
         db.execute("UPDATE tasks SET status='failed',error='boom',updated_at=? "
                    "WHERE task_id='t2'", (now,))
         with self.assertRaises(HTTPException):
-            asyncio.run(tasks.accept_run("r5", tasks.AcceptIn(task_id="t1")))
+            asyncio.run(tasks.accept_run("r5", tasks.AcceptIn(task_id="t1",
+                                                              proof="x/report.md")))
         with self.assertRaises(HTTPException):
-            asyncio.run(tasks.accept_run("r5", tasks.AcceptIn(task_id="t2")))
+            asyncio.run(tasks.accept_run("r5", tasks.AcceptIn(task_id="t2",
+                                                              proof="x/report.md")))
         self.assertEqual(self._row("t1")["status"], "success")
         self.assertIsNone(self._row("t1")["accepted_by"])
         self.assertEqual(self._row("t2")["status"], "failed")
@@ -178,7 +184,8 @@ class TestRunParksOnSubmitted(_Base):
         self._set_chat()
         self._run_once("p2")
         self.assertEqual(self._row("t2")["status"], "pending")
-        asyncio.run(tasks.accept_run("p2", tasks.AcceptIn(task_id="t1")))
+        asyncio.run(tasks.accept_run("p2", tasks.AcceptIn(
+            task_id="t1", proof="work/artifacts/p2/t1/report.md")))
         self.assertEqual(self._row("t1")["status"], "success")
         self._run_once("p2")
         t2 = self._row("t2")
@@ -187,6 +194,39 @@ class TestRunParksOnSubmitted(_Base):
         self.assertEqual(t2["status"], "submitted",
                          "接受上游后下游必须就被跑起来（并同样停在待接受）")
         self.assertIsNotNone(t2["submitted_at"])
+
+
+class TestManualAcceptNeedsProof(_Base):
+    """P0（2026-11-28）：人工结项必须举证。
+
+    事故口径：11-28 两轮 run 的 15/18「成功」里 9 条是**绕过 /accept 直写库**回填的
+    `manual: 主会话完成`，accepted_by 空、产物无指针 ⇒ 成功率 100% 假绿。
+    判据：没有产物指针的人工接受不计入 success。
+    """
+
+    def test_manual_accept_without_proof_is_400_and_not_persisted(self):
+        tiers.AUTO_ACCEPT = False
+        self._insert("q1", "t1")
+        self._set_chat()
+        self._run_task_once("t1")
+        self.assertEqual(self._row("t1")["status"], "submitted")
+        with self.assertRaises(HTTPException) as cm:
+            asyncio.run(tasks.accept_run("q1", tasks.AcceptIn(task_id="t1", by="alice")))
+        self.assertEqual(cm.exception.status_code, 400)
+        row = self._row("t1")
+        self.assertEqual(row["status"], "submitted", "400 不得落库，仍停在 submitted")
+        self.assertIsNone(row["accepted_at"])
+        self.assertIsNone(row["accept_proof"])
+
+    def test_auto_accept_path_needs_no_proof(self):
+        """系统自动接受（accepted_by='auto'）是机器举证，不向它索取人工指针。"""
+        self._insert("q2", "t1")
+        self._set_chat()
+        self._run_task_once("t1")
+        row = self._row("t1")
+        self.assertEqual(row["status"], "success")
+        self.assertEqual(row["accepted_by"], "auto")
+        self.assertIsNone(row["accept_proof"])
 
 
 class TestAutoAcceptBackCompat(_Base):

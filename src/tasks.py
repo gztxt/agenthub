@@ -105,6 +105,10 @@ _TASK_COLUMNS = (
     ("submitted_at", "TEXT"),
     ("accepted_at", "TEXT"),
     ("accepted_by", "TEXT"),
+    # P0（2026-11-28）：人工结项的产物指针（路径/URL/台账条目）。空 = 未提供证据。
+    # 为什么单列而不塞 verify_reason：verify_reason 是**验收方的判据说明**，
+    # 证据指针是**结项方的举证**；两者同列会让「谁说了算」不可分辨（正是假绿成因）。
+    ("accept_proof", "TEXT"),
     # 2026-10-22 批 B1/B2：把「子任务执行前检索到了什么」落库。
     # 为什么必须落库：拆解→检索→验证 三段此前**根本没串起来**（tasks.py 零引用
     # skill/relevant/intake/memory），而一旦串起来，「这个子任务拿到的线索是什么」
@@ -228,9 +232,16 @@ class RetryIn(BaseModel):
 
 
 class AcceptIn(BaseModel):
-    """P1-4：接受已提交的产物。`task_id` 缺省 = 接受该 run 下**全部** submitted。"""
+    """P1-4：接受已提交的产物。`task_id` 缺省 = 接受该 run 下**全部** submitted。
+
+    P0（2026-11-28）：人工接受**必须给 `proof`**（产物指针：文件路径 / URL / 台账条目）。
+    事故背景：11-28 两轮 run 的 15/18「成功」里有 9 条是绕过系统直接写库回填的
+    `manual: 主会话完成`，`verify_reason` 写着完成、`accept_proof` 空、产物无指针 ⇒
+    成功率 100% 假绿。判据：**没有产物指针的人工结项不计入 success**。
+    """
     task_id: Optional[str] = None
     by: Optional[str] = Field(default=None, max_length=64)
+    proof: Optional[str] = Field(default=None, max_length=500)
 
 
 class RejectIn(BaseModel):
@@ -485,6 +496,15 @@ async def dispatch_tiers():
 _RUN_AGG_SQL = """
     SELECT t.run_id, MIN(t.trace_id) trace_id, MAX(t.goal) goal, COUNT(*) total,
            SUM(CASE WHEN t.status='success' THEN 1 ELSE 0 END) success,
+           /* P0（2026-11-28）：成功按取证来源拆三桶，与 /stats 的 summary 同一口径。
+              事故：11-28 的 15/18 里 9 条是直写库回填 `manual: 主会话完成`，
+              accepted_by 空、无产物指针，与机器验收的成功混成一个 success 数。 */
+           SUM(CASE WHEN t.status='success' AND COALESCE(t.accepted_by,'')='auto'
+                    THEN 1 ELSE 0 END) success_auto,
+           SUM(CASE WHEN t.status='success' AND COALESCE(t.accepted_by,'') NOT IN ('','auto')
+                    THEN 1 ELSE 0 END) success_manual,
+           SUM(CASE WHEN t.status='success' AND COALESCE(t.accepted_by,'')=''
+                    THEN 1 ELSE 0 END) success_unattributed,
            SUM(CASE WHEN t.status='failed' THEN 1 ELSE 0 END) failed,
            SUM(CASE WHEN t.status='blocked' THEN 1 ELSE 0 END) blocked,
            SUM(CASE WHEN t.status='running' THEN 1 ELSE 0 END) running,
@@ -564,6 +584,8 @@ _CHAIN_SESS_SQL = """
     sess AS (
         SELECT sid, COUNT(*) rounds,
                SUM(total) total, SUM(success) success, SUM(failed) failed,
+               SUM(success_auto) success_auto, SUM(success_manual) success_manual,
+               SUM(success_unattributed) success_unattributed,
                SUM(blocked) blocked, SUM(running) running, SUM(pending) pending,
                SUM(waiting) waiting, SUM(submitted) submitted,
                MAX(created_at) created_at, MAX(updated_at) updated_at,
@@ -597,6 +619,8 @@ _CHAIN_SEL_SQL = """
            COALESCE(r0.run_origin,'') AS goal_origin,
            s.rounds AS rounds, COALESCE(p.round,1) AS round, p.state AS state,
            s.total AS total, s.success AS success, s.failed AS failed,
+           s.success_auto AS success_auto, s.success_manual AS success_manual,
+           s.success_unattributed AS success_unattributed,
            s.blocked AS blocked, s.running AS running, s.pending AS pending,
            s.waiting AS waiting, s.submitted AS submitted,
            s.created_at AS created_at, s.updated_at AS updated_at,
@@ -743,6 +767,19 @@ async def task_stats(days: int = Query(default=30, ge=0, le=3650),
     agg = db.query(
         "SELECT COUNT(*) n,"
         " SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) ok,"
+        # P0（2026-11-28）：成功按**取证来源**拆三桶——系统自证 / 人工举证 / 无归属。
+        # 事故：11-28 的 15/18 里有 9 条是直写库回填的 `manual: 主会话完成`，
+        # accepted_by 为空、产物无指针，却与自动验收的成功混在同一个 `ok` 里。
+        # 三桶分开后，「成功率 100%」必须能回答「其中多少是机器验过的」。
+        " SUM(CASE WHEN status='success' AND COALESCE(accepted_by,'')='auto'"
+        "          THEN 1 ELSE 0 END) ok_auto,"
+        " SUM(CASE WHEN status='success' AND COALESCE(accepted_by,'') NOT IN ('','auto')"
+        "          THEN 1 ELSE 0 END) ok_manual,"
+        " SUM(CASE WHEN status='success' AND COALESCE(accepted_by,'')=''"
+        "          THEN 1 ELSE 0 END) ok_unattr,"
+        # 人工结项但没产物指针 ⇒ 不算有证据的成功（不计入 ok_auto/ok_manual 的「可信」口径）
+        " SUM(CASE WHEN status='success' AND COALESCE(accepted_by,'') NOT IN ('','auto')"
+        "           AND COALESCE(accept_proof,'')='' THEN 1 ELSE 0 END) ok_noproof,"
         " SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) failed,"
         " SUM(CASE WHEN status='blocked' THEN 1 ELSE 0 END) blocked,"
         " SUM(CASE WHEN COALESCE(attempts,0)>0 THEN 1 ELSE 0 END) retried,"
@@ -804,6 +841,19 @@ async def task_stats(days: int = Query(default=30, ge=0, le=3650),
         "成功率 %.1f%%（%d/%d 个 run 全绿）；%d 条任务里 %d 条失败"
         % (100.0 * ok / runs_total if runs_total else 0.0, ok, runs_total,
            n, int(agg["failed"] or 0)))
+    n_ok = int(agg["ok"] or 0)
+    n_auto = int(agg["ok_auto"] or 0)
+    n_manual = int(agg["ok_manual"] or 0)
+    n_unattr = int(agg["ok_unattr"] or 0)
+    n_noproof = int(agg["ok_noproof"] or 0)
+    # 成功必须能追溯到取证方式；拆不开时明说，不拿总成功率顶替。
+    if n_ok:
+        verdict += ("｜成功取证：机器验收 %d / 人工举证 %d / 无归属 %d"
+                    % (n_auto, n_manual, n_unattr))
+        if n_unattr:
+            verdict += "（无归属 = accepted_by 空，多为绕过 /accept 直写库，不计入机器验收）"
+        if n_noproof:
+            verdict += "；其中 %d 条人工结项无产物指针" % n_noproof
     return {"ok": True, "days": days, "window_from": since or None,
             "summary": {"runs": runs_total, "runs_success": ok,
                         "runs_rate": round(ok / runs_total, 3) if runs_total else None,
@@ -811,6 +861,9 @@ async def task_stats(days: int = Query(default=30, ge=0, le=3650),
                         "success": int(agg["ok"] or 0), "failed": int(agg["failed"] or 0),
                         "blocked": int(agg["blocked"] or 0),
                         "retried": int(agg["retried"] or 0),
+                        # 成功三桶（P0）：机器验收 / 人工举证 / 无归属；附「人工无指针」计数。
+                        "success_auto": n_auto, "success_manual": n_manual,
+                        "success_unattributed": n_unattr, "success_manual_no_proof": n_noproof,
                         "duration_ms": int(agg["ms"] or 0), "p50_ms": p50,
                         "tokens": int(agg["tokens"] or 0)},
             "combos": combos, "failures": failures, "rounds": rounds,
@@ -1014,12 +1067,21 @@ async def accept_run(run_id: str, body: AcceptIn = AcceptIn()):
 
     **只有 `submitted` 接受**：重复接受是 no-op（不篡改已 success 的行，
     也不把 failed/running 洗成成功）。接受后重启 runner，让下游就绪。
+
+    P0（2026-11-28）：人工接受必须带 `proof`（产物指针）。缺证据 ⇒ 400，不落库。
+    理由：11-28 实测 9 条「成功」是绕系统直接写库的 `manual: 主会话完成`，
+    产物无指针却计入 success ⇒ 成功率假绿。举证是结项的前置，不是可选注解。
     """
     now = _tiers._now()
     who = (body.by or "user")[:64]
-    sql = ("UPDATE tasks SET status='success',accepted_at=?,accepted_by=?,"
+    proof = (body.proof or "").strip()
+    # `auto` = 系统自动接受（verifier + 主链判定已过），不向它索取人工举证。
+    if who != "auto" and not proof:
+        raise HTTPException(400, "人工接受必须提供 proof（产物指针：文件路径 / URL / 台账条目）；"
+                                 "没有产物指针的结项不计入 success")
+    sql = ("UPDATE tasks SET status='success',accepted_at=?,accepted_by=?,accept_proof=?,"
            "finished_at=?,updated_at=? WHERE run_id=? AND status='submitted'")
-    args = [now, who, now, now, run_id]
+    args = [now, who, proof or None, now, now, run_id]
     if body.task_id:
         sql += " AND task_id=?"
         args.append(body.task_id)

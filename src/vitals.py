@@ -188,13 +188,12 @@ def run_argv(argv: List[str], timeout: float = PROBE_T) -> dict:
 
 def launch_env() -> Dict[str, str]:
     """与 term.py 拉起终端时同口径的 PATH —— 探针环境必须等于运行环境，
-    否则会把「hub 其实起不来的 CLI」判成可用（服务进程 PATH 不含 ~/.local/bin 等）。"""
-    e = dict(os.environ)
-    extra = [str(Path.home() / ".local/bin"), str(Path.home() / ".npm-global/bin"),
-             str(Path.home() / ".kimi-code" / "bin"),
-             "/usr/local/bin", "/usr/bin", "/bin"]
-    e["PATH"] = ":".join(dict.fromkeys((e.get("PATH") or "").split(":") + extra))
-    return e
+    否则会把「hub 其实起不来的 CLI」判成可用（服务进程 PATH 不含 ~/.local/bin 等）；
+    反过来也会把「其实能跑」的判成坏卡（2026-11-27：omp 19.2.1 改成 `#!/usr/bin/env bun`
+    的软链，本函数漏了 ~/.bun/bin ⇒ --version rc=127 ⇒ verdict=not_installed ⇒ 整张卡被摘）。
+    唯一口径改用 profiles.cli_env()：它前置 nvm/bun/kimi 目录，与终端、原生界面、派发适配器
+    同一份 PATH，避免这里再抄一份、漏一个目录就静默摘卡。"""
+    return profiles.cli_env()
 
 
 def port_open(port: int, host: str = "127.0.0.1") -> bool:
@@ -385,8 +384,20 @@ def menu_from_evidence(ev: dict):
 
 
 def judge_status() -> Dict[str, Any]:
-    """本地判定后端状态（薄封装：api_vitals / sweep 日志用，逻辑只在 local_judge）。"""
-    return local_judge.status()
+    """本地判定后端状态（薄封装：api_vitals / sweep 日志用，逻辑只在 local_judge）。
+
+    2026-11-28（P0-3）：追加 `chain_mode` —— 主链判定的档位（off / shadow / enforce）。
+    「转执法」如果页面上看不见，就会退化成一句无法核对的话；档位由
+    `chain_judge.MODE` 单点定义，这里只读不重算（避免第二份真值）。
+    """
+    st = local_judge.status()
+    try:
+        import chain_judge as _cj
+        st["chain_mode"] = _cj.MODE          # off / shadow / enforce
+        st["chain_shadow"] = bool(_cj.SHADOW)
+    except Exception:  # noqa: BLE001 —— 档位读不到不得让 /api/vitals 整体失败
+        st["chain_mode"] = None
+    return st
 
 
 def judge_alerts(n: int = 5) -> list:

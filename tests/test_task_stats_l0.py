@@ -287,3 +287,55 @@ class TestChainAndEvents(_DbCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestSuccessProvenanceBuckets(_DbCase):
+    """P0（2026-11-28）：成功必须按**取证来源**拆桶，不许只给一个总成功率。
+
+    事故：11-28 两轮 run 的 15/18「成功」里 9 条是绕 /accept 直写库回填的
+    `manual: 主会话完成`（accepted_by 空、无产物指针），与机器验收的成功混成同一个数
+    ⇒ 报表读起来像 100% 成功。本类钉的就是「机器验收 / 人工举证 / 无归属」三桶。
+    """
+
+    def _accept(self, run, tid, by, proof=None):
+        db.execute("UPDATE tasks SET accepted_by=?,accept_proof=? WHERE run_id=? AND task_id=?",
+                   (by, proof, run, tid))
+
+    def test_three_buckets_are_counted_separately(self):
+        r = self._mk("三桶", tasks_=[
+            {"id": "t1", "task": "a", "agent_id": "claude-code", "deps": [], "difficulty": 1},
+            {"id": "t2", "task": "b", "agent_id": "claude-code", "deps": [], "difficulty": 1},
+            {"id": "t3", "task": "c", "agent_id": "claude-code", "deps": [], "difficulty": 1},
+        ])
+        for tid in ("t1", "t2", "t3"):
+            self._settle(r, tid, "success")
+        self._accept(r, "t1", "auto")
+        self._accept(r, "t2", "alice", proof="work/artifacts/x/report.md")
+        # t3：直写库回填的「成功」——accepted_by 空，正是假绿的形态
+
+        out = asyncio.run(tasks.task_stats(days=0, top=5))
+        s = out["summary"]
+        self.assertEqual(s["success"], 3)
+        self.assertEqual(s["success_auto"], 1, "机器验收桶")
+        self.assertEqual(s["success_manual"], 1, "人工举证桶")
+        self.assertEqual(s["success_unattributed"], 1,
+                         "accepted_by 空的成功必须单独成桶，不得混进机器验收")
+        self.assertIn("成功取证", out["verdict"], "总成功率旁边必须能看到取证构成")
+
+    def test_manual_success_without_proof_is_flagged(self):
+        r = self._mk("无指针")
+        self._settle(r, "t1", "success")
+        self._accept(r, "t1", "bob")           # 人工接受但没给产物指针
+        out = asyncio.run(tasks.task_stats(days=0, top=5))
+        self.assertEqual(out["summary"]["success_manual_no_proof"], 1)
+        self.assertIn("无产物指针", out["verdict"])
+
+    def test_run_list_exposes_buckets(self):
+        r = self._mk("列表口径")
+        self._settle(r, "t1", "success")
+        self._accept(r, "t1", "auto")
+        rows = asyncio.run(tasks.list_runs(limit=20, offset=0, q="", state="", agent="",
+                                        model="", days=0))["runs"]
+        row = next(x for x in rows if x["run_id"] == r)
+        self.assertEqual(row["success_auto"], 1)
+        self.assertEqual(row["success_manual"], 0)
+        self.assertEqual(row["success_unattributed"], 0)

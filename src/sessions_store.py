@@ -816,6 +816,64 @@ def _t_pi(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
     return items, ("" if items else "pi 暂无可续会话")
 
 
+# ── prime-agent（Prime Intellect RLM）专用助手 ─────────────────────────────────
+#: 会话仓库：``/vol1/prime-agent/home/.prime/agent/sessions/<uuid>.jsonl``（**平铺**，
+#: 没有 cwd 桶，文件名就是裸 UUID，也不带时间戳前缀 —— 与 pi/omp 的
+#: ``<时间戳>_<uuid>.jsonl`` 不同，所以不能复用 `_omp_uuid_from_filename`）。
+#: 私有 HOME 由其 launcher 固定（``export HOME=/vol1/prime-agent/home``）；hub 进程的
+#: HOME 是 /home/gztxt，按 ``Path.home()`` 或 ``~/.prime`` 找不到它。
+#: 行结构与 pi 同构：首行 ``{"type":"session",…,"cwd":…,"rlmDepth":0}``，消息在
+#: ``{"type":"message","message":{"role":"user","content":[…]}}``。
+#: 子代理会话（rlmDepth>0）也落在同一目录，不是用户可续的会话 ⇒ 不进下拉。
+#: resume：``prime-agent --resume <uuid>``（实测 --help 原文 `-r, --resume [path|id]`，
+#: id 就是会话文件名里的 UUID；换目录续聊会被它拒绝，见 `_session_cwd_recorded`）。
+PRIME_SESSIONS = Path(os.getenv("PRIME_AGENT_HOME", "/vol1/prime-agent/home")) \
+    / ".prime" / "agent" / "sessions"
+
+
+def _t_prime(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
+    """prime-agent 历史：``<uuid>.jsonl`` 平铺，按 mtime 倒序。
+
+    三处口径与 pi/omp 同判据：
+    · title 走「title 行 → 首句用户提问」（prime 实测 7/7 不写 title 行）；
+    · cwd 取 session 行自带的那个（续聊必须回到记录的工程目录，否则 prime 会拒）；
+    · ts 取文件 mtime = 最后活动，与排序同源。
+    """
+    if not PRIME_SESSIONS.is_dir():
+        return [], "prime-agent 无会话目录"
+    items: List[dict] = []
+    for p in sorted(PRIME_SESSIONS.glob("*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
+        sid = p.stem
+        if not UUID_RE.match(sid):
+            continue
+        objs = _head_lines(p, 400)
+        title = ""
+        for d in objs:
+            if d.get("type") == "title":
+                title = d.get("title") or ""
+                break
+        if not title:
+            title = _pi_first_user(objs)
+        s_cwd, depth = "", 0
+        for d in objs:
+            if d.get("type") == "session":
+                s_cwd = d.get("cwd") or ""
+                try:
+                    depth = int(d.get("rlmDepth") or 0)
+                except (TypeError, ValueError):
+                    depth = 0
+                break
+        if depth > 0:                       # 子代理会话：不是用户的交互会话
+            continue
+        items.append({"agent": "prime-agent", "id": sid,
+                      "title": mask_title(title) or "未命名会话",
+                      "ts": int(p.stat().st_mtime), "msgs": None, "cwd": s_cwd or cwd})
+        if len(items) >= limit + 10:
+            break
+    items = items[:limit]
+    return items, ("" if items else "prime-agent 暂无可续会话")
+
+
 SESSION_STORES: Dict[str, dict] = {
     "grok":     {"kind": "grok_dir",       "id_re": UUID_RE,      "resume": ["grok", "--resume", "{id}"],             "fn": _t_grok},
     "claude":   {"kind": "claude_dir",     "id_re": UUID_RE,      "resume": ["claude", "--resume", "{id}"],           "fn": _t_claude},
@@ -847,6 +905,12 @@ SESSION_STORES: Dict[str, dict] = {
     # pi（@earendil-works/pi-coding-agent）：~/.pi/agent/sessions/<桶>/<时间戳>_<uuid>.jsonl
     # resume 接裸 uuid（`pi --resume <uuid>`），与 omp 同形。
     "pi":       {"kind": "pi_jsonl",     "id_re": UUID_RE,      "resume": ["pi", "--resume", "{id}"],      "fn": _t_pi},
+    # prime-agent（Prime Intellect RLM）：私有 HOME 下的平铺 <uuid>.jsonl。
+    # 命令写**裸名**而不是绝对路径：实装入口 ~/.local/bin/prime-agent 是指向
+    # /vol1/prime-agent/prime-agent launcher 的软链，launcher 自己 export 私有 HOME；
+    # term.py 起 pty 前会经 profiles.which() 把裸名解析成该入口（兜底目录含 ~/.local/bin）。
+    "prime-agent": {"kind": "prime_jsonl", "id_re": UUID_RE,
+                    "resume": ["prime-agent", "--resume", "{id}"], "fn": _t_prime},
 }
 
 _CACHE: Dict[tuple, Tuple[float, dict]] = {}
@@ -983,6 +1047,12 @@ def _store_path(agent_id: str, sid: str):
         if not hits:
             return None
         return max(hits, key=lambda p: p.stat().st_mtime)
+    if agent_id == "prime-agent":
+        # prime 的文件名就是裸 UUID；拼路径前先过形状门（sid 会进 join，不能含 /）。
+        if not UUID_RE.match(sid or ""):
+            return None
+        f = PRIME_SESSIONS / f"{sid}.jsonl"
+        return f if f.is_file() else None
     return None
 
 
@@ -1053,6 +1123,13 @@ def _session_cwd_recorded(agent_id: str, sid: str) -> str:
         elif agent_id == "cursor":
             m = _cursor_meta(sid) or {}
             c = m.get("cwd") or ""      # 实测有 1 条 cwd 为空 ⇒ 走下面的 fallback
+        elif agent_id == "prime-agent" and f:
+            # 首行 session 自带 cwd。必须取它：prime 的 --resume 在目录不符时直接拒，
+            # 回落画像目录会让「跨工程会话」点了必失败。
+            for d in _head_lines(f, 5):
+                if d.get("type") == "session":
+                    c = d.get("cwd") or ""
+                    break
         elif agent_id == "dsh" and f:
             c = _dsh_title_and_cwd(f)[1]
     except Exception:  # noqa: BLE001
@@ -1333,6 +1410,14 @@ def _title_of_session(agent: str, sid: Optional[str], cwd: Optional[str] = None)
         except Exception:  # noqa: BLE001
             pass
         return ""
+    if agent == "prime-agent":
+        # 与 _t_prime 同口径：title 行 → 首句用户提问（prime 实测 7/7 无 title 行）。
+        f = _store_path("prime-agent", sid)
+        if not f:
+            return ""
+        objs = _head_lines(f, 400)
+        t = next((d.get("title") or "" for d in objs if d.get("type") == "title"), "")
+        return mask_title(t or _pi_first_user(objs))
     return ""
 
 

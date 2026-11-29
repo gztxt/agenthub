@@ -69,7 +69,7 @@ class TestTable(unittest.TestCase):
            因为前端白名单不含它 ⇒ 根本不发历史请求）。"""
         self.assertEqual(set(ss.SESSION_STORES),
                          {"grok", "claude", "qoder", "jcode", "hermes", "codex", "opencode",
-                          "cursor", "codebuddy", "dsh", "omp", "pi"})
+                          "cursor", "codebuddy", "dsh", "omp", "pi", "prime-agent"})
 
     def test_hist_agents_front_back_same_set(self):
         """hub.js 的 TERM_HIST_AGENTS 与后端 SESSION_STORES 必须同集合——
@@ -117,6 +117,15 @@ class TestTable(unittest.TestCase):
         self.assertFalse(st["dsh"]["id_re"].match("session-d76224bf-cad5-44ff-8a9d-4a69e563feb3"),
                          "带 session- 前缀的是仓库文件名，不是 resume id")
         self.assertEqual(st["dsh"]["resume"], ["dsh", "--profile", "tui", "--resume", "{id}"])
+        # 2026-11-29 prime-agent：会话文件名就是裸 UUID（resume id 同形）。
+        # 实测 `prime-agent --resume <uuid>` 在目录不符时直接报
+        # "belongs to a different project" ⇒ 续聊必须用记录里的 cwd
+        # （见 `_session_cwd_recorded` 的 prime 分支）。
+        self.assertTrue(st["prime-agent"]["id_re"].match("01a22700-e4c0-7345-b107-cf8cfb153050"))
+        self.assertFalse(st["prime-agent"]["id_re"].match(
+            "01a22700-e4c0-7345-b107-cf8cfb153050; rm -rf /"))
+        self.assertEqual(st["prime-agent"]["resume"],
+                         ["prime-agent", "--resume", "{id}"])
 
     def test_compress_path_matches_codebuddy_bucket(self):
         """`_compress_path` 是 dist 里 PathUtils.compressPath 的 Python 等价：
@@ -313,6 +322,96 @@ class TestOmpPiStore(unittest.TestCase):
         d = ss.list_history("omp", "/fallback", 8)
         self.assertEqual(d["items"][0]["title"], "它自己起的标题",
                          "omp 有真标题时不许被首句覆盖")
+
+
+class TestPrimeStore(unittest.TestCase):
+    """prime-agent 平铺仓库（L0 hermetic）：``<uuid>.jsonl``，无 cwd 桶、无时间戳前缀。
+
+    2026-11-29 用户报障「agents 没有正确加载 prime 的历史会话记录」。
+    根因不是读盘失败，而是**压根没有这一家**：后端 `SESSION_STORES` 无 prime-agent
+    ⇒ `/api/term/history/prime-agent` 返回 400「无历史会话仓库」；前端
+    `TERM_HIST_AGENTS` 也不含它 ⇒ 点 agent 行根本不发历史请求。
+    本类钉住接入后的三处口径（标题 / cwd / mtime）与子代理排除。
+    """
+
+    SID = "01a22700-e4c0-7345-b107-cf8cfb153050"
+    #: 记录里写一个非临时目录：`_filter_history_items` 会按 `_is_temp_path` 丢掉临时目录
+    #: 条目（除非与请求 cwd 同一工作区）——用临时目录当记录值会让本类测到过滤而不是适配器。
+    REC_PROJ = "/fs/1000/ftp/技术文档/agenthub"
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "sessions"
+        self.root.mkdir(parents=True)
+        self._orig = ss.PRIME_SESSIONS
+        ss.PRIME_SESSIONS = self.root
+        ss._CACHE.clear()
+
+    def tearDown(self):
+        ss.PRIME_SESSIONS = self._orig
+        ss._CACHE.clear()
+        self._tmp.cleanup()
+
+    def _write(self, sid=None, *, first="首句就在这里", cwd=None, depth=0,
+               title="", age=0.0):
+        """按实测格式落一份平铺 jsonl：session 行（cwd/rlmDepth）→ 一条 user 消息。"""
+        import json as _json
+        import os
+        import time as _time
+        sid = sid or self.SID
+        rows = [{"type": "session", "version": 3, "id": sid,
+                 "timestamp": "2026-11-29T10:59:23.283Z",
+                 "cwd": cwd or self.REC_PROJ, "rlmDepth": depth},
+                {"type": "message", "id": "m1", "parentId": None,
+                 "message": {"role": "user",
+                             "content": [{"type": "text", "text": first}]}}]
+        if title:
+            rows.insert(0, {"type": "title", "title": title})
+        p = self.root / f"{sid}.jsonl"
+        p.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                     encoding="utf-8")
+        if age:
+            t = _time.time() - age
+            os.utime(p, (t, t))
+        return p
+
+    def test_flat_uuid_file_title_cwd_ts(self):
+        import time as _time
+        self._write()
+        d = ss.list_history("prime-agent", "/fallback/画像目录", 8)
+        self.assertEqual(d["note"], "")
+        it = d["items"][0]
+        self.assertEqual(it["id"], self.SID)
+        self.assertEqual(it["title"], "首句就在这里", "prime 不写 title 行 ⇒ 回落首句提问")
+        self.assertEqual(it["cwd"], self.REC_PROJ,
+                         "cwd 必须取 session 行自带的那个，不是请求参数的画像目录")
+        self.assertLess(abs(it["ts"] - int(_time.time())), 120,
+                        "ts 必须是文件 mtime（最后活动），不能是 session 开始时刻")
+
+    def test_title_line_wins(self):
+        self._write(title="它自己起的标题")
+        self.assertEqual(ss.list_history("prime-agent", "/fallback", 8)["items"][0]["title"],
+                         "它自己起的标题")
+
+    def test_subagent_session_excluded(self):
+        self._write(sid="01a22700-0000-7000-8000-000000000001", depth=1)
+        d = ss.list_history("prime-agent", "/fallback", 8)
+        self.assertEqual(d["items"], [], "rlmDepth>0 的子代理会话不是用户的交互会话")
+        self.assertIn("暂无", d["note"])
+
+    def test_non_uuid_filename_ignored(self):
+        (self.root / "notes.jsonl").write_text("{}\n", encoding="utf-8")
+        self.assertEqual(ss.list_history("prime-agent", "/fallback", 8)["items"], [])
+
+    def test_resume_argv_and_recorded_cwd(self):
+        self._write(cwd=str(self.root))
+        self.assertEqual(ss.resume_argv("prime-agent", self.SID, "/fallback"),
+                         ["prime-agent", "--resume", self.SID])
+        self.assertEqual(ss.session_cwd("prime-agent", self.SID, "/fallback"), str(self.root))
+        self.assertTrue(ss._exists_on_disk("prime-agent", self.SID))
+        self.assertFalse(ss._exists_on_disk(
+            "prime-agent", "01a22700-0000-7000-8000-000000000002"))
 
 
 class TestResumeArgv(unittest.TestCase):

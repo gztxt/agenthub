@@ -115,6 +115,16 @@ def magpie_status():
     except Exception as e:  # noqa: BLE001
         out["model_writer"] = "unknown"
         out["model_writer_error"] = "%s: %s" % (type(e).__name__, e)
+    # 2026-11-29（A1/B1）：路由组与写者例外必须可见，否则「切了组/切了写者」
+    # 只能靠读 .env 猜。
+    try:
+        ids = {str(m.get("id")) for m in (magpie_client.models()[0] or [])}
+        out["groups"] = {"enabled": tiercfg.routing_groups_enabled(),
+                         "map": dict(tiercfg.GROUP_TIERS),
+                         "available": sorted(g for g in ids if g.startswith("group/"))}
+    except Exception as e:  # noqa: BLE001
+        out["groups"] = {"error": "%s: %s" % (type(e).__name__, e)}
+    out["writer_exceptions"] = {"jcode": "[providers.ccr] 由 hub 补写；[provider] 由 magpie 写"}
     return out
 
 

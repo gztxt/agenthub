@@ -273,9 +273,20 @@ async def dispatch_pool():
                   "error": mstatus.get("quotas_error") or ""}
     except Exception as e:  # noqa: BLE001 —— 观测段失败不得让池子 500
         magpie = {"error": "%s: %s" % (type(e).__name__, e)}
+    # 2026-11-29（A1）：把「这一档现在会走哪个 magpie 组」随池子下发。
+    # 组不可用时前端能看到「静态成员兜底」，不让用户以为组路由生效了。
+    try:
+        ms, _merr = magpie_client.models()
+        mids = {str(m.get("id")) for m in (ms or [])}
+    except Exception:  # noqa: BLE001
+        mids = set()
+    groups = {"enabled": tierlib.routing_groups_enabled(),
+              "map": dict(tierlib.GROUP_TIERS),
+              "available": sorted(g for g in mids if g.startswith("group/"))}
     return {"ids": registry.dispatchable_ids(), "agents": status,
             "tiers": tierlib.parse_tiers(),
             "tiers_source": tierlib.tiers_source(),
+            "groups": groups,
             "magpie": magpie,
             # 2026-11-03：轮次档位与硬上限的**唯一真值**（前端下拉只渲染这份，
             # 不另存 [1,2,3,5]，否则后端调上限时前端仍挂旧档）。
@@ -325,6 +336,7 @@ async def tasks_overview(days: int = Query(default=1, ge=1, le=90)):
     try:
         cost_row = db.query(
             "SELECT COALESCE(SUM(credits),0) credits,"
+            " COALESCE(SUM(cost_usd),0) cost_usd,"
             " SUM(CASE WHEN cost_confidence='exact' THEN 1 ELSE 0 END) exact_n,"
             " SUM(CASE WHEN cost_confidence IN ('exact','approx') THEN 1 ELSE 0 END) costed,"
             " COUNT(*) total"
@@ -361,9 +373,12 @@ async def tasks_overview(days: int = Query(default=1, ge=1, le=90)):
     return {"ok": True, "window_days": win,
             "magpie": magpie,
             "tiers_source": _tierlib.tiers_source(),
+            "groups": {"enabled": _tierlib.routing_groups_enabled(),
+                       "map": dict(_tierlib.GROUP_TIERS)},
             "tiers": plan_tiers,
             "runs": {"running": int(runs_running or 0), "window": int(runs_window or 0)},
             "cost": {"credits": round(float(cost_row.get("credits") or 0), 4),
+                     "usd": round(float(cost_row.get("cost_usd") or 0), 4),
                      "costed": int(cost_row.get("costed") or 0),
                      "exact": int(cost_row.get("exact_n") or 0),
                      "unmatched": int(cost_row.get("total") or 0) - int(cost_row.get("costed") or 0)},
@@ -418,7 +433,11 @@ async def dispatch_tiers():
     resolved = []
     for d in (1, 2, 3):
         t = tierlib.tier_for(d, mapping, tierlib.DEFAULT_FLOORS, cfg)
-        m, why = tierlib.first_usable(t, cfg, ids, checked, perf=perf)
+        gid = tierlib._group_for(t, {"role": "implement"})
+        if gid and checked and gid in ids:
+            m, why = gid, "group:%s" % t
+        else:
+            m, why = tierlib.first_usable(t, cfg, ids, checked, perf=perf)
         # 用默认执行者（最常见的 jcode）走一遍地板，让"难度 3 会被抬到谁"直接可读。
         prom, frm, ar = tierlib.promote_agent("jcode", d, pool, a_cfg, a_floor)
         resolved.append({"difficulty": d, "tier": t, "model": m, "reason": why,
@@ -476,6 +495,9 @@ async def dispatch_tiers():
             "mapping": {str(k): v for k, v in sorted(mapping.items())},
             "floors": {str(k): v for k, v in sorted(tierlib.DEFAULT_FLOORS.items())},
             "catalog": {"checked": checked, "size": len(ids)},
+            "routing_groups": {"enabled": tierlib.routing_groups_enabled(),
+                               "map": dict(tierlib.GROUP_TIERS),
+                               "available": sorted(g for g in ids if g.startswith("group/"))},
             "agent_order": sorted(a_cfg.keys()),
             "agent_tiers": a_cfg,
             "agent_floor": {str(k): v for k, v in sorted(a_floor.items())},
@@ -978,6 +1000,7 @@ async def task_costs(run_id: str = Query(default=""),
     rows = db.query(
         "SELECT " + sel + ", COUNT(*) n,"
         " SUM(COALESCE(t.credits,0)) credits,"
+        " SUM(COALESCE(t.cost_usd,0)) cost_usd,"
         " SUM(CASE WHEN t.cost_confidence='exact' THEN 1 ELSE 0 END) exact_n,"
         " SUM(CASE WHEN t.cost_confidence='approx' THEN 1 ELSE 0 END) approx_n,"
         " SUM(COALESCE(t.spent_tokens,0)) tokens,"
@@ -1007,12 +1030,91 @@ async def get_run(run_id: str):
             "rounds_ceiling": _tiers.ROUNDS_CEILING}
 
 
+@router.get("/api/tasks/{run_id}/summary")
+async def run_summary(run_id: str):
+    """一条 run 的收尾口径：进度 / 三桶成功 / 成本三态 / 证据 / 失败桶。
+
+    为什么单开：工作台要同时画「进度、谁成谁败、钱花在哪、有没有证据」。
+    旧前端要 `/tasks/{id}` + `/stats` + `/costs` + `/events` 四次拼，口径还会漂。
+    这里只做聚合，不新增事实源。
+    """
+    rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at, task_id", (run_id,))
+    if not rows:
+        raise HTTPException(404, "run not found")
+    counts = {}
+    evidence = []
+    failures = []
+    credits = cost_usd = 0.0
+    exact = approx = unmatched = 0
+    flash_n = 0
+    for r in rows:
+        st = str(r.get("status") or "")
+        counts[st] = counts.get(st, 0) + 1
+        conf = str(r.get("cost_confidence") or "")
+        if conf == "exact":
+            exact += 1
+        elif conf == "approx":
+            approx += 1
+        else:
+            unmatched += 1
+        try:
+            credits += float(r.get("credits") or 0)
+            cost_usd += float(r.get("cost_usd") or 0)
+        except (TypeError, ValueError):
+            pass
+        m = str(r.get("model") or r.get("model_planned") or "")
+        if "flash" in m.lower():
+            flash_n += 1
+        ev = {"task_id": r["task_id"], "status": st,
+              "title": r.get("title") or "", "agent_id": r.get("agent_id") or "",
+              "model": m, "deliverable": r.get("deliverable") or "",
+              "accept": r.get("accept_json") or "",
+              "verify_reason": r.get("verify_reason") or "",
+              "accepted_by": r.get("accepted_by") or "",
+              "accept_proof": r.get("accept_proof") or "",
+              "cost_confidence": conf,
+              "credits": r.get("credits"), "cost_usd": r.get("cost_usd"),
+              "duration_ms": r.get("duration_ms"), "spent_tokens": r.get("spent_tokens")}
+        evidence.append(ev)
+        if st in ("failed", "blocked"):
+            failures.append({"task_id": r["task_id"], "status": st,
+                             "error": (r.get("error") or r.get("verify_reason") or "")[:300]})
+    ok = counts.get("success", 0)
+    auto = sum(1 for r in rows if r.get("status") == "success"
+               and (r.get("accepted_by") or "") == "auto")
+    manual = sum(1 for r in rows if r.get("status") == "success"
+                 and (r.get("accepted_by") or "") not in ("", "auto"))
+    unattr = sum(1 for r in rows if r.get("status") == "success"
+                 and (r.get("accepted_by") or "") == "")
+    no_proof = sum(1 for r in rows if r.get("status") == "success"
+                   and (r.get("accepted_by") or "") not in ("", "auto")
+                   and not (r.get("accept_proof") or ""))
+    total = len(rows)
+    done = sum(counts.get(x, 0) for x in ("success", "failed", "blocked", "cancelled"))
+    run = _replan.run_meta(run_id)
+    return {"ok": True, "run_id": run_id, "goal": rows[0].get("goal"),
+            "run": run, "total": total,
+            "counts": counts,
+            "progress": {"done": done, "total": total,
+                         "ratio": round(done / total, 3) if total else None},
+            "success": {"n": ok, "auto": auto, "manual": manual, "unattributed": unattr,
+                        "manual_no_proof": no_proof},
+            "cost": {"credits": round(credits, 4), "usd": round(cost_usd, 4),
+                     "exact": exact, "approx": approx, "unmatched": unmatched},
+            "flash": {"observed": flash_n, "total": total,
+                      "ratio": round(flash_n / total, 3) if total else None},
+            "failures": failures, "evidence": evidence,
+            "max_rounds": (run.get("max_rounds") or _tiers.MAX_ROUNDS),
+            "rounds_ceiling": _tiers.ROUNDS_CEILING}
+
+
 @router.post("/api/tasks/{run_id}/start")
 async def start_run(run_id: str):
     n = db.query("SELECT COUNT(*) c FROM tasks WHERE run_id=?", (run_id,))[0]["c"]
     if not n:
         raise HTTPException(404, "run not found")
     _runner._start_runner(run_id)
+    _runner._set_desired(run_id, "running")
     return {"run_id": run_id, "status": "scheduled"}
 
 
@@ -1057,6 +1159,7 @@ async def retry_run(run_id: str, body: RetryIn):
                            "from_model": nxt["from_model"], "to_model": nxt["model"],
                            "changed": nxt["changed"], "reason": nxt["reason"]})
     _runner._start_runner(run_id)
+    _runner._set_desired(run_id, "running")
     return {"run_id": run_id, "status": "retry-scheduled",
             "reassign": bool(body.reassign), "tasks": reassigned}
 
@@ -1089,6 +1192,7 @@ async def accept_run(run_id: str, body: AcceptIn = AcceptIn()):
     if not n:
         raise HTTPException(404, "no submitted task to accept")
     _runner._start_runner(run_id)
+    _runner._set_desired(run_id, "running")
     return {"run_id": run_id, "accepted": n, "by": who}
 
 
@@ -1110,6 +1214,7 @@ async def reject_run(run_id: str, body: RejectIn = RejectIn()):
     if not n:
         raise HTTPException(404, "no submitted task to reject")
     _runner._start_runner(run_id)
+    _runner._set_desired(run_id, "running")
     return {"run_id": run_id, "rejected": n}
 
 
@@ -1137,6 +1242,7 @@ async def resume_run(run_id: str):
     if not n:
         raise HTTPException(404, "no waiting task for run")
     _runner._start_runner(run_id)
+    _runner._set_desired(run_id, "running")
     return {"run_id": run_id, "status": "resumed", "requeued": n}
 
 
@@ -1150,6 +1256,7 @@ async def pause_run(run_id: str):
         (now, run_id))
     if not n:
         raise HTTPException(404, "no pausable task for run")
+    _runner._set_desired(run_id, "paused")
     return {"run_id": run_id, "status": "paused", "paused": n}
 
 
@@ -1166,6 +1273,7 @@ async def cancel_run(run_id: str):
         (now, now, run_id))
     if not n:
         raise HTTPException(404, "no cancellable task for run")
+    _runner._set_desired(run_id, "cancelled")
     return {"run_id": run_id, "status": "cancelled", "cancelled": n}
 
 

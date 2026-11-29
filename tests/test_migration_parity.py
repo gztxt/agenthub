@@ -9,6 +9,8 @@ Paths are the real machine's; a clean test host skips instead of failing.
 import json
 import os
 import unittest
+
+import tiers  # noqa: E402
 from pathlib import Path
 
 HOME = Path.home()
@@ -29,6 +31,7 @@ def _mem_texts():
 
 
 class MigrationParityTest(unittest.TestCase):
+    @tiers.host_only
     def test_magpie_memory_has_hub_archive(self):
         rows = _mem_texts()
         if not rows:
@@ -49,6 +52,7 @@ class MigrationParityTest(unittest.TestCase):
         copied = [n for n, _s, _b in _mem_texts() if n.startswith("tdai-")]
         self.assertEqual(copied, [], "TDAI records were copied into magpie memory: %s" % copied[:5])
 
+    @tiers.host_only
     def test_magpie_library_has_hub_mcp(self):
         if not LIB.is_file():
             self.skipTest("magpie library.json absent")
@@ -60,6 +64,7 @@ class MigrationParityTest(unittest.TestCase):
         self.assertTrue(ekko.get("local"), "the hub's MCP server must stay local")
         self.assertEqual(ekko.get("agents"), ["hermes"])
 
+    @tiers.host_only
     def test_hub_chat_archive_shape(self):
         f = ARCHIVE / "hub-chat-20261120.jsonl"
         if not f.is_file():

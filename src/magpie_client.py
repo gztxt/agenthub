@@ -22,9 +22,11 @@ hub 与 magpie 的**唯一**数据读取入口。只读，不写 magpie 任何�
 """
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import os
+import subprocess
 import threading
 import time
 import urllib.error
@@ -53,8 +55,15 @@ ERR_MIN_FAILS = int(os.getenv("MAGPIE_ERR_MIN_FAILS", "3"))
 ERR_RATIO = float(os.getenv("MAGPIE_ERR_RATIO", "0.5"))
 ERR_TTL_S = float(os.getenv("MAGPIE_ERR_TTL", "30"))
 
+#: 每次请求明细（magpie usage --csv）。比 `/v1/magpie/usage` 聚合多一列：逐调用 cost/credits。
+#: 成本回填用它，不再从 usage.jsonl 猜（2026-11-29：账本行本身没有 credits/cost，旧实现只能
+#: 把 0 写进库；`usage --csv` 每行带 cost_usd/credits，实测 1018 行里 711 行有 cost、521 行有 credits）。
+USAGE_TTL_S = float(os.getenv("MAGPIE_USAGE_TTL", "45"))
+MAGPIE_BIN = os.getenv("MAGPIE_BIN", "/vol1/magpie-bin/magpie")
+MAGPIE_HOME = os.getenv("MAGPIE_HOME", os.environ.get("HOME", "/home/gztxt"))
+
 #: `auto/*` 是路由组（一组别的模型的包装），不是具体模型 ⇒ 不参与档位派生。
-EXCLUDE_PREFIXES = ("auto/",)
+EXCLUDE_PREFIXES = ("auto/", "group/")
 
 #: flash 族判据：id 含 `flash`（大小写不敏感）。2026-11-27 实测 53 个模型里命中 14 个。
 #: 为什么不按价格推断：价格字段只有 27/53 有值，且 0 价既有 flash 也有非 flash（hy4std）
@@ -279,6 +288,61 @@ def blocked_providers(ttl: Optional[float] = None
         return None, reason
     return {p: (h.get("reason") or h.get("state") or "blocked")
             for p, h in health.items() if h.get("state") != "ok"}, ""
+
+
+def usage_rows(days: int = 1, ttl: Optional[float] = None,
+               home: Optional[str] = None) -> Tuple[Optional[List[dict]], str]:
+    """逐调用明细（`magpie usage --csv --days N`）。返回 (rows, reason)。
+
+    为什么走 CLI 而不是 `/v1/magpie/usage`：聚合端点只有 period=7d/30d/all 的
+    provider/model 汇总，**没有逐调用的 cost/credits**；`--csv` 每行都有
+    `cost_usd` 与 `credits`，才能按任务时间窗回填。代价是启动一个本机进程
+    （实测 1 天 1018 行约 1.5s），所以带 TTL 缓存，由后台回填线程调用。
+    """
+    tag = "usage_csv:%d" % int(days)
+    now = time.monotonic()
+    with _lock:
+        hit = _cache.get(tag)
+        if hit and (now - hit[0]) < (USAGE_TTL_S if ttl is None else ttl):
+            return hit[1], hit[2]
+    if not os.path.isfile(MAGPIE_BIN):
+        reason = "magpie 二进制不存在：%s" % MAGPIE_BIN
+        log.warning("[magpie] %s", reason)
+        return None, reason
+    env = dict(os.environ)
+    env["HOME"] = home or MAGPIE_HOME
+    try:
+        proc = subprocess.run(
+            [MAGPIE_BIN, "usage", "--csv", "--days", str(max(1, int(days)))],
+            capture_output=True, text=True, timeout=30, env=env)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        reason = "magpie usage 不可读（%s）" % type(e).__name__
+        log.warning("[magpie] %s", reason)
+        return None, reason
+    if proc.returncode != 0:
+        reason = "magpie usage 退出码 %s: %s" % (proc.returncode,
+                                                (proc.stderr or "").strip()[:200])
+        log.warning("[magpie] %s", reason)
+        return None, reason
+    rows: List[dict] = []
+    reader = csv.DictReader(proc.stdout.splitlines())
+    for raw in reader:
+        row = dict(raw)
+        try:
+            from datetime import datetime as _dt
+            row["_t"] = _dt.fromisoformat(str(row.get("time") or "")).timestamp()
+        except (ValueError, OverflowError):
+            row["_t"] = None
+        for k in ("cost_usd", "credits", "ttft_ms", "input_tokens",
+                  "output_tokens", "cache_read_tokens"):
+            try:
+                row[k] = float(row.get(k) or 0.0)
+            except (TypeError, ValueError):
+                row[k] = 0.0
+        rows.append(row)
+    with _lock:
+        _cache[tag] = (now, rows, "")
+    return rows, ""
 
 
 def _price_of(m: dict) -> Optional[float]:

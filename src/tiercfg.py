@@ -406,6 +406,31 @@ def first_usable(tier: str, tiers: Dict[str, List[str]],
     return None, "no_tier_model_in_catalog"
 
 
+#: 2026-11-29（用户 A1）：模型路由交给 magpie routing groups。
+#: hub 不再按价格自己拼 t1/t2/t3 的静态成员；tier 只表示「要哪一档能力/成本」，
+#: 具体走哪家 provider、哪把 key、429 后换谁，由网关组内策略决定。
+GROUP_TIERS: Dict[str, str] = {
+    "t1": "group/collab-cheap",
+    "t2": "group/collab-standard",
+    "t3": "group/collab-strong",
+    "synth": "group/collab-synth",
+}
+
+
+def routing_groups_enabled() -> bool:
+    return str(os.getenv("TASK_ROUTING_GROUPS", "1")).strip().lower() not in _OFF
+
+
+def _group_for(tier: Optional[str], it: dict) -> Optional[str]:
+    """tier → 组 ID；组不在网关清单里则返回 None（调用方回落静态成员）。"""
+    if not routing_groups_enabled() or not tier:
+        return None
+    role = str(it.get("role") or "")
+    if tier == "t3" and (role == "synthesize" or str(it.get("id") or "").startswith("t_sum")):
+        return GROUP_TIERS["synth"]
+    return GROUP_TIERS.get(tier)
+
+
 def plan(items: List[dict], *, catalog: Optional[set], checked: bool,
          ccr_agents: set, pool: Optional[set] = None,
          tiers: Optional[Dict[str, List[str]]] = None,
@@ -462,24 +487,42 @@ def plan(items: List[dict], *, catalog: Optional[set], checked: bool,
         astats[it["agent_tier_reason"]] = astats.get(it["agent_tier_reason"], 0) + 1
 
         pinned = it.get("pinned_tier")
+        mc = str(it.get("model_class") or "auto").strip().lower()
         if pinned:
             tier = pinned if pinned in order_ else top
-            model, why = first_usable(tier, tiers, catalog, checked, blocked, perf)
+            gid = _group_for(tier, it)
+            if gid and catalog and checked and gid in catalog:
+                model, why = gid, "group:%s" % tier
+            else:
+                model, why = first_usable(tier, tiers, catalog, checked, blocked, perf)
             it.update(tier=tier, model_planned=model, tier_reason="pinned:%s" % why)
         elif it.get("model"):
             it.update(tier="explicit", model_planned=it["model"], tier_reason="explicit")
+        elif mc == "agent-default":
+            # 用户/Leader 明确要「该 agent 自己的默认模型」：不再写成 not_ccr，
+            # 那会把「刻意选择」伪装成「选型失败」。
+            it.update(tier=None, model_planned=None, tier_reason="agent_default")
         elif (it.get("agent_id") or "") not in ccr_agents:
             it.update(tier=None, model_planned=None,
                       tier_reason="agent_model_domain_not_ccr")
         else:
-            tier = tier_for(it.get("difficulty") or 2, mapping, floors, tiers)
-            model, why = first_usable(tier, tiers, catalog, checked, blocked, perf)
+            if mc in ("cheap", "standard", "strong"):
+                tier = {"cheap": "t1", "standard": "t2", "strong": "t3"}[mc]
+            else:
+                tier = tier_for(it.get("difficulty") or 2, mapping, floors, tiers)
+            gid = _group_for(tier, it)
+            if gid and catalog and checked and gid in catalog:
+                model, why = gid, "group:%s:%s" % (tier, mc or "difficulty")
+            else:
+                model, why = first_usable(tier, tiers, catalog, checked, blocked, perf)
             it.update(tier=tier or None, model_planned=model, tier_reason=why)
 
         key = it["tier_reason"] or "unknown"
         stats[key] = stats.get(key, 0) + 1
     return items, {"counts": stats, "order": order_,
                    "mapping": {str(k): v for k, v in sorted(mapping.items())},
+                   "routing_groups": ({"enabled": routing_groups_enabled(),
+                                       "map": dict(GROUP_TIERS)}),
                    "tiers": {k: list(v) for k, v in tiers.items()},
                    "agent_counts": astats,
                    "agent_order": sorted(a_cfg.keys(), key=_rank_letter),

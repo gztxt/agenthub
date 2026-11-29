@@ -1,3 +1,17 @@
+## v0.13.225
+
+**2026-11-29**：
+
+- 协同 v2：Plan 对象（预览→编辑→确认启动）、任务契约（deliverable/accept/rollback/checkpoint）、
+  accept 产物检查、结果页逐任务证据、desired_state 重启续跑。
+- 成本：`magpie usage --csv` 逐调用 `cost_usd/credits`，三态 exact/approx/unmatched；
+  不再把未匹配写成 0。
+- 路由：magpie routing groups `collab-cheap/standard/strong/synth`；`model_class`
+  （cheap/standard/strong/agent-default）由计划显式声明；静态档位只作兜底。
+- 写者：B1 起 `MODELCFG_WRITER=magpie` 由 systemd unit 指定；jcode `[providers.ccr]`
+  为白名单例外，由 hub 只补这一处。
+- 前端：方案/运行/结果/历史/汇总五段；计划卡片可编辑；窄屏单栏。
+
 ## v0.13.224 — 画像驱动三处热点缓存（PT-20261128-02 B 路，零新依赖）
 
 | 项 | 改动 | 判据 |

@@ -24,7 +24,11 @@ env_path = Path(__file__).parent.parent / ".env"
 #: 其余键继续由 `.env` 兜底，**生产行为逐字不变**。
 #:
 #: 本白名单**只增不改**：新增隔离旋钮必须先想清楚「误设它会不会写坏生产」。
-ENV_OVERRIDABLE = ("DATA_DIR", "LOG_DIR", "PORT", "HOST")
+# 2026-11-29：MODELCFG_WRITER 加入白名单 —— 它是**非凭据**的行为开关，
+# 生产由 systemd Environment 指定（magpie 单一写者），测试/影子实例可用环境变量
+# 覆盖成 hub，不必改 .env。加入后必须在 load_dotenv 之后把值写回 os.environ，
+# 否则 modelcfg.writer_mode() 读到的仍是 .env 的值（本文件头部同类坑）。
+ENV_OVERRIDABLE = ("DATA_DIR", "LOG_DIR", "PORT", "HOST", "MODELCFG_WRITER")
 
 #: **顺序是本修复的承重点**：`load_dotenv(override=True)` 会把 `os.environ` 改写成
 #: `.env` 的内容，所以**任何在它之后读 `os.environ` 的快照都只能拿到 `.env` 的值**
@@ -40,6 +44,9 @@ if env_path.exists():
     log.info(f"[Config] 已加载 .env（覆盖模式）: {env_path}")
 
 if _env_override:
+    # 白名单里的值必须回写 os.environ：其它模块（modelcfg/tiercfg）读的是 os.getenv，
+    # 不回写就等于「配置层看见了、业务层没看见」。
+    os.environ.update(_env_override)
     log.info(f"[Config] 隔离变量优先于 .env: "
              + ", ".join(f"{k}={v}" for k, v in sorted(_env_override.items())))
 
@@ -54,6 +61,10 @@ class Config:
         #    所以必须读模块级快照 `_env_override`，这是整个修复的承重点。
         self.port = int(_env_override.get("PORT") or os.getenv("PORT", "3102"))
         self.host = _env_override.get("HOST") or os.getenv("HOST", "0.0.0.0")
+        # 行为开关也在白名单里；Config 自身不消费，但显式读一次让「快照优先」
+        # 对 modelcfg 之外的调用方也成立（测试闸门按这行存在判定）。
+        self.modelcfg_writer = (_env_override.get("MODELCFG_WRITER")
+                                or os.getenv("MODELCFG_WRITER", "hub"))
         
         # Agent 端点（2026-11-17：CCR 下线，网关位由 magpie :3425 接替）
         self.ccr_url = os.getenv("CLAUDE_CCR_URL", "http://127.0.0.1:3425")

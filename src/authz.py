@@ -143,6 +143,8 @@ WRITE_ROUTE_SCOPES = {
     ("tasks", "POST", "/api/tasks/{run_id}/retry"): "hub.task.write",
     ("tasks", "POST", "/api/tasks/{run_id}/start"): "hub.task.write",
     ("tasks_dag", "POST", "/api/tasks/decompose"): "hub.task.write",
+    # 2026-11-29 协同 v2：确认后的计划落 run（写任务表 + 可自动拉起 runner）
+    ("tasks_dag", "POST", "/api/tasks/plan/run"): "hub.task.write",
     ("tasks_replan", "POST", "/api/tasks/{run_id}/replan"): "hub.task.write",
     ("term", "POST", "/api/term/sessions"): "hub.agent.write",
     ("term", "DELETE", "/api/term/sessions/{sid}"): "hub.agent.write",
@@ -203,6 +205,7 @@ SIDE_EFFECT_ROUTES = frozenset({
     ("tasks", "POST", "/api/tasks/{run_id}/retry"),
     ("tasks", "POST", "/api/tasks/{run_id}/resume"),
     ("tasks_dag", "POST", "/api/tasks/decompose"),
+    ("tasks_dag", "POST", "/api/tasks/plan/run"),
     ("tasks_replan", "POST", "/api/tasks/{run_id}/replan"),
     ("term", "POST", "/api/term/sessions"),
 })

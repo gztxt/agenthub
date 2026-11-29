@@ -33,5 +33,19 @@
     "names": ["kimi"],
     "verify_re": "(?i)(kimi|Starting Point for Next-Gen Agents)",
     "desc": "Moonshot Kimi 编码 Agent（~/.kimi-code/bin/kimi，实测 2.4.1）"
+  },
+  {
+    "id": "prime-agent",
+    "display": "Prime Agent",
+    "names": ["prime-agent"],
+    "verify_re": "(?i)prime-agent.{0,120}(python repl|coding assistant)|self-improving rlm",
+    "desc": "Prime Intellect 的 RLM 编码 Agent（Rust 0.10.5，隔离装于 /vol1/prime-agent，HOME 私有，模型走本机 magpie:3425）"
+  },
+  {
+    "id": "fast-anything",
+    "display": "Fast Anything（排除项）",
+    "names": ["fast-anything"],
+    "verify_re": "(?!)",
+    "desc": "【非 Agent·排除】给 coding agent 用的 Rust 性能分析工具，不是 agent 本体；其二进制缺 GLIBC_2.39 跑不起来。2026-11-29：描述 'with your coding agent' 被 Tier B 误判登记，见判例 883。"
   }
 ]

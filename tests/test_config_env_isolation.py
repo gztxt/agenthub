@@ -37,7 +37,9 @@ CONFIG = _REPO / "src" / "config.py"
 SRC = CONFIG.read_text(encoding="utf-8")
 
 #: 白名单成员。**只增不改**，且每加一个都要先回答「误设它会不会写坏生产」。
-EXPECTED = {"DATA_DIR", "LOG_DIR", "PORT", "HOST"}
+#: 2026-11-29：加入 MODELCFG_WRITER —— 非凭据、只影响「模型配置写者」；
+#: 生产由 systemd Environment=magpie 指定，测试/影子可用环境变量覆盖成 hub。
+EXPECTED = {"DATA_DIR", "LOG_DIR", "PORT", "HOST", "MODELCFG_WRITER"}
 
 
 def _tuple_literal_after(src: str, name: str) -> str:

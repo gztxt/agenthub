@@ -280,6 +280,12 @@ SPECS: Dict[str, Dict[str, Any]] = {
     # 想用带工具环的 Claude Code 就选这个新 id。
     "claude-code": {"bin": "claude", "argv": _argv_claude, "clean": _clean_text,
                     "model_path": "ccr", "approve": ("--permission-mode", "bypassPermissions"),
+                    # 2026-11-29 实测：claude-code 2.x 对网关侧任意模型 ID 会以
+                    # “not described by this version's model catalog” 退出 1（提示可加 [1m]
+                    # 或 behavesAs）。派发链必须允许这类模型；关掉窗口强校验后它退化为
+                    # 等 API 报真实窗口，不再把整条任务判死。这是适配器层局部开关，
+                    # 不改用户全局配置。
+                    "env": {"CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT": "1"},
                     "label": "Claude Code（-p）"},
     "codex": {"bin": "codex", "argv": _argv_codex, "clean": _clean_codex,
               "model_path": "ccr", "approve": ("-s", "workspace-write"),
@@ -499,6 +505,9 @@ class CliAgentAdapter(BaseAdapter):
             env = cli_env()
         except Exception:  # noqa: BLE001
             env = dict(os.environ)
+        # 适配器级环境补丁（只对该 CLI 生效，不写用户配置）
+        for k, v in (self.spec.get("env") or {}).items():
+            env.setdefault(k, str(v))
         keys = tuple(self.spec.get("env_keys") or ())
         if keys and self.spec.get("env_file"):
             missing = [k for k in keys if not env.get(k)]

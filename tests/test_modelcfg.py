@@ -27,8 +27,12 @@ sys.path.insert(0, str(_REPO / "src"))
 sys.path.insert(0, str(_REPO))
 sys.path.insert(0, str(_REPO / "tests"))
 
+# 2026-11-29：默认放 /tmp 而不是 HOME。实测 /vol1 的 ACL 会让 chmod 444 后
+# os.access(W_OK) 仍为真 ⇒ 只读位/预览可写两类用例在 HOME 夹具下恒失败。
+# /tmp 上 444 行为正常，用例才真正测到「预检挡住不可写」。
 _L0_TMP = pathlib.Path(os.getenv("HUB_L0_TMP",
-                                 pathlib.Path.home() / "hub-l0test-fixtures"))
+                                 os.path.join(tempfile.gettempdir(),
+                                              "hub-l0test-fixtures")))
 
 import tiers                     # noqa: E402
 import db                        # noqa: E402
@@ -390,8 +394,9 @@ class CApplyWritesWithBackup(_HomeFixture):
         （409，含解除办法），也不许在写不动的文件旁留垃圾备份。"""
         p = self.home / ".jcode" / "config.toml"
         os.chmod(p, 0o444)
+        if os.access(p, os.W_OK):
+            self.skipTest("该文件系统（实测 /vol1 ACL）使 444 仍可写，验不出只读位")
         try:
-            self.assertFalse(os.access(p, os.W_OK), "夹具没造出只读态，用例本身失效")
             with self.assertRaises(modelcfg.ModelCfgError) as cm:
                 modelcfg.apply_model("jcode", "new/model-z")
             self.assertEqual(cm.exception.status, 409)
@@ -410,6 +415,9 @@ class CApplyWritesWithBackup(_HomeFixture):
         if os.geteuid() != 0:
             path = self.home / ".jcode" / "config.toml"
             os.chmod(path, 0o444)
+            if os.access(path, os.W_OK):
+                os.chmod(path, 0o644)
+                self.skipTest("该文件系统（实测 /vol1 ACL）使 444 仍可写，验不出只读位")
             try:
                 p = modelcfg.preview("jcode", "new/model-z")
                 self.assertFalse(p["files"][0]["writable"])
@@ -618,6 +626,8 @@ class HRepairDrift(_HomeFixture):
         self._env_only_rewrite()
         p = self.home / ".claude" / "settings.json"
         os.chmod(p, 0o444)
+        if os.access(p, os.W_OK):
+            self.skipTest("该文件系统（实测 /vol1 ACL）使 444 仍可写，验不出只读位")
         try:
             out = modelcfg.repair_drift()
             self.assertEqual(out["repaired"], [])

@@ -37,6 +37,7 @@ class _Base(unittest.TestCase):
         self._saved = db._conn
         db.init_db(self.tmp / "t.db")
         tasks.ensure_schema()
+        runner.ensure_run_columns()
         self.addCleanup(self._restore)
         # 拦掉真实 runner：本文件只验「有没有被叫」，不真跑调度循环。
         self.started = []
@@ -102,6 +103,22 @@ class TestRecoverInterrupted(_Base):
         self._insert("r1", "t1", "pending")
         self.assertEqual(0, runner.recover_interrupted_tasks())
         self.assertEqual([], self.started, "没东西可恢复时不得空起 runner")
+
+    def test_pending_run_with_desired_running_resumes(self):
+        """拆完还没派发就重启：pending 行也要被拉起（旧实现只看 running）。"""
+        self._insert("r1", "t1", "pending")
+        db.execute("INSERT INTO task_runs(run_id,goal,origin,created_at,desired_state)"
+                   " VALUES('r1','g','api','now','running')")
+        runner.recover_interrupted_tasks()
+        self.assertEqual(["r1"], self.started, "desired_state=running 的 pending run 必须续跑")
+        self.assertEqual("pending", self._row("t1")["status"])
+
+    def test_paused_run_is_not_resumed(self):
+        self._insert("r1", "t1", "pending")
+        db.execute("INSERT INTO task_runs(run_id,goal,origin,created_at,desired_state)"
+                   " VALUES('r1','g','api','now','paused')")
+        runner.recover_interrupted_tasks()
+        self.assertEqual([], self.started, "暂停的 run 不得在重启时被续跑")
 
     def test_idempotent(self):
         self._insert("r1", "t1", "running")

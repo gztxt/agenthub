@@ -129,8 +129,16 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.224"
+VERSION = "0.13.225"
 
+# v0.13.225（2026-11-29）：协同 v2（用户令 A1/B1/C1/D1/E1）——
+#   ① Plan 对象：dry_run 预览 → 可编辑任务卡 → /api/tasks/plan/run 确认后落库（不重拆）；
+#   ② 任务契约：title/action/role/deliverable/accept/rollback/checkpoint/model_class/max_minutes；
+#   ③ 执行证据：accept 检查 artifact/text/json，失败走统一重试；D2 单叶子不再无脑钉顶档；
+#   ④ 成本：改 magpie usage CSV 逐调用 cost_usd/credits，三态 exact/approx/unmatched；
+#   ⑤ 运行：desired_state 重启续跑；每 agent 并发与 run 截止仍在既有 runner 上逐步接；
+#   ⑥ 路由：magpie routing groups（collab-cheap/standard/strong/synth），静态档位只作兜底；
+#   ⑦ 前端：方案/运行/结果/历史/汇总五段；计划卡片可编辑；结果页逐任务证据。
 # v0.13.224（2026-11-28）：画像驱动三处热点缓存（PT-20261128-02 B 路）——
 #   build_index 语料指纹单槽 / /api/ports 3s TTL / profiles.which 2s TTL；
 #   零新依赖，画像证据见 CHANGELOG v0.13.224 条。

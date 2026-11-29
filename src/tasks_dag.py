@@ -4,8 +4,11 @@
 依赖方向：本模块 → `tasks_runner`（拆完可自动拉起执行）。不 import `tasks_replan`
 （重拆要复用的 `ensure_synthesis` 在**本模块**，这样重拆层只朝下看）。
 """
+import asyncio
 import json
+import os
 import re
+import time
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -55,6 +58,12 @@ class DecomposeIn(BaseModel):
     agents: Optional[List[str]] = None
     assign_mode: str = "auto"          # auto | spread
     force_agents: bool = False
+    # ── 2026-11-29（第三轮）：计划对象 ──────────────────────────────────
+    # `tasks` 非空 = 客户端把编辑后的计划原样送回来，跳过 LLM 拆解。
+    # 这是「预览 → 修改 → 确认启动」的唯一闭环；没有它，预览只是一次性展示。
+    tasks: Optional[List[dict]] = None
+    # 计划评审：第二次 LLM 调用检查覆盖/并行/验收/预算。默认开，可关（省一次调用）。
+    plan_review: bool = True
 
 
 LEADER_PROMPT = """你是任务编排器。把用户目标拆解为子任务 DAG，只输出 JSON 数组（不要围栏、不要解释）。
@@ -310,6 +319,51 @@ def _apply_forced_agents(items: List[dict], agents: List[str],
     return items, note
 
 
+#: 计划契约的枚举。不认识的 role/model_class 回落，不让 Leader 的新词把整条 run 判死。
+ROLES = ("research", "implement", "review", "synthesize")
+MODEL_CLASSES = ("auto", "cheap", "standard", "strong", "agent-default")
+
+
+def _clamp_minutes(v: Any) -> int:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(120, n))
+
+
+def _short_title(text: str, limit: int = 60) -> str:
+    """取第一句做标题，避免把整段指令截断在半个词上。"""
+    s = str(text or "").strip()
+    for sep in ("。", "；", "\n", ". ", "! ", "? "):
+        i = s.find(sep)
+        if 0 < i < limit:
+            return s[:i + 1].strip()
+    return (s[:limit].rstrip() + "…") if len(s) > limit else s
+
+
+def _norm_accept(v: Any) -> List[dict]:
+    """验收条件归一：允许字符串或 `{kind,path,min_bytes,contains}`。"""
+    if v is None:
+        return []
+    if isinstance(v, (str, dict)):
+        v = [v]
+    out: List[dict] = []
+    for item in list(v)[:8]:
+        if isinstance(item, str):
+            out.append({"kind": "text", "contains": item})
+        elif isinstance(item, dict):
+            kind = str(item.get("kind") or "artifact").strip().lower()
+            if kind not in ("artifact", "text", "json", "contains"):
+                continue
+            row = {"kind": kind}
+            for k in ("path", "contains", "min_bytes", "keys"):
+                if item.get(k) is not None:
+                    row[k] = item[k]
+            out.append(row)
+    return out
+
+
 def _validate_dag(items: list, known_agents: set, default_agent: str,
                   allowed_models: Optional[Dict[str, set]] = None) -> List[dict]:
     """校验并归一 DAG。
@@ -340,10 +394,41 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
                 model = cand
             elif _model_allowed(cand, allowed_models[agent]):
                 model = cand
-        normalized.append({"id": tid, "task": str(it.get("task") or it.get("prompt") or "").strip(),
-                           "agent_id": agent, "deps": [str(d) for d in (it.get("deps") or [])],
+        task_text = str(it.get("task") or it.get("action") or it.get("prompt") or "").strip()
+        title = str(it.get("title") or _short_title(task_text)).strip()[:120]
+        role = str(it.get("role") or "implement").strip().lower()
+        if role not in ROLES:
+            role = "implement"
+        model_class = str(it.get("model_class") or "auto").strip().lower()
+        if model_class not in MODEL_CLASSES:
+            model_class = "auto"
+        accept = _norm_accept(it.get("accept"))
+        files = _norm_files(it.get("files"))
+        deliverable = str(it.get("deliverable") or "").strip()[:300]
+        # Leader 常把产物只写进 files；写类任务若无 deliverable，取 files 里最像产物的
+        # 那一个（最后一个），并落成可判定的 artifact 验收。只读任务不猜。
+        if not deliverable and files:
+            try:
+                import artifact_verify as _av
+                if _av.is_write_task(task_text):
+                    deliverable = files[-1]
+            except Exception:  # noqa: BLE001
+                pass
+        # 有产物路径但没有验收条件 ⇒ 自动补一条 artifact 检查（不靠 Leader 记得写）。
+        if deliverable and not accept:
+            accept = [{"kind": "artifact", "path": deliverable}]
+        normalized.append({"id": tid, "task": task_text, "title": title,
+                           "action": str(it.get("action") or task_text).strip(),
+                           "role": role, "agent_id": agent,
+                           "deps": [str(d) for d in (it.get("deps") or [])],
                            "difficulty": _clamp_difficulty(it.get("difficulty")),
-                           "model": model, "files": _norm_files(it.get("files"))})
+                           "model": model, "files": files,
+                           "deliverable": deliverable,
+                           "accept": accept,
+                           "rollback": str(it.get("rollback") or "").strip()[:500],
+                           "checkpoint": str(it.get("checkpoint") or "").strip()[:500],
+                           "model_class": model_class,
+                           "max_minutes": _clamp_minutes(it.get("max_minutes"))})
     for n in normalized:
         for d in n["deps"]:
             if d not in ids:
@@ -399,7 +484,16 @@ def ensure_synthesis(items: List[dict], default_agent: str) -> tuple:
         pinned = ""
         if len(leaves) == 1:
             for it in items:
-                if it["id"] == leaves[0] and set(it["deps"]) >= {x["id"] for x in items} - {it["id"]}:
+                if it["id"] != leaves[0]:
+                    continue
+                covers = set(it["deps"]) >= {x["id"] for x in items} - {it["id"]}
+                role = str(it.get("role") or "")
+                text = str(it.get("task") or it.get("action") or "")
+                # D2（2026-11-29）：单叶子不再无脑钉顶档。只有「确实是汇总/结论出口」
+                # 才值得用最贵的模型；一个两任务的最后校验不该被钉成 t3。
+                looks_synth = (role == "synthesize" or it["id"].startswith("t_sum")
+                               or any(w in text for w in ("汇总", "总结", "综合结论", "统一结论")))
+                if covers and (looks_synth or len(items) >= 3):
                     it["pinned_tier"] = "top"
                     pinned = it["id"]
         return items, {"added": False, "reason": "single_leaf", "leaves": leaves,
@@ -414,9 +508,12 @@ def ensure_synthesis(items: List[dict], default_agent: str) -> tuple:
     # `pinned_tier="top"`：汇总是最不该省的那一步 —— 上游各档都对、汇总写歪，
     # 整条 run 的结论就废了，而这一点下游**看不出来**（router 文献里的
     # "never demote synthesis" 同一理由：失败最贵、最难发现）。
-    out = items + [{"id": sid, "task": SYNTH_TASK, "agent_id": default_agent,
-                    "deps": list(leaves), "difficulty": 2, "model": None,
-                    "pinned_tier": "top"}]
+    out = items + [{"id": sid, "task": SYNTH_TASK, "title": "汇总",
+                    "action": SYNTH_TASK, "role": "synthesize",
+                    "agent_id": default_agent, "deps": list(leaves),
+                    "difficulty": 2, "model": None, "pinned_tier": "top",
+                    "deliverable": "", "accept": [], "rollback": "",
+                    "checkpoint": "", "model_class": "strong", "max_minutes": 0}]
     return out, {"added": True, "id": sid, "deps": leaves}
 
 
@@ -430,19 +527,30 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
     避免两处 INSERT 各自长出一套字段（那是最典型的「两套口径」起点）。
     `run_id` 可外部给：重拆要**先占位再落库**，否则并发两次重拆会生成两条子 run。"""
     run_id = run_id or uuid.uuid4().hex[:10]
+    # 计划契约列必须先补齐再 INSERT；否则存量库第一次落 run 会因缺列失败。
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001 — 补列失败交给后续 INSERT 报错，不静默改行为
+        pass
     now = _tiers._now()
     for it in items:
         db.execute(
             "INSERT INTO tasks(run_id,task_id,trace_id,goal,prompt,agent_id,deps,status,"
             "verify_kind,budget_ms,budget_tokens,difficulty,model_choice,"
-            "tier,model_planned,tier_reason,agent_promoted_from,created_at,updated_at,files)"
-            " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?)",
+            "tier,model_planned,tier_reason,agent_promoted_from,created_at,updated_at,files,"
+            "title,action,role,deliverable,accept_json,rollback,checkpoint,model_class,max_minutes)"
+            " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (run_id, it["id"], run_id, goal, it["task"], it["agent_id"],
              json.dumps(it["deps"]), verify_kind, budget_ms, budget_tokens,
              it.get("difficulty"), it.get("model"),
              it.get("tier"), it.get("model_planned"), it.get("tier_reason"),
              it.get("agent_promoted_from") or "", now, now,
-             json.dumps(it.get("files") or [])))
+             json.dumps(it.get("files") or []),
+             it.get("title") or "", it.get("action") or it["task"],
+             it.get("role") or "implement", it.get("deliverable") or "",
+             json.dumps(it.get("accept") or [], ensure_ascii=False),
+             it.get("rollback") or "", it.get("checkpoint") or "",
+             it.get("model_class") or "auto", it.get("max_minutes") or 0))
     # `max_rounds`：界面轮次框的**落库值**（2026-11-03）。存 NULL = 存量/老调用方，
     # 重拆层回落到 `MAX_ROUNDS`，行为与改版前逐字一致（不因新列出现就多跑几轮）。
     db.execute("INSERT INTO task_runs(run_id,parent_run_id,round,goal,origin,auto_rounds,"
@@ -535,14 +643,185 @@ def _model_choices(known_agents: set) -> Optional[List[str]]:
     return union[:40]
 
 
+REVIEW_PROMPT = """你是任务计划评审员。只输出 JSON 对象（不要围栏、不要解释）：
+{"verdict":"ok|issues","issues":[{"id":"t?","detail":"一句话指出问题"}],"suggestions":["一句话建议"]}
+
+评审清单（逐条判，不满足就写 issue）：
+1. 覆盖：每个子任务合起来是否覆盖用户目标；有没有漏掉的前置步骤或最终交付。
+2. 并行：互不依赖的任务是否写成 deps:[]；是否被串成单链（有文件交集才允许串行）。
+3. 文件：同一文件被多个无依赖任务读写却没有 deps 或合并。
+4. 验收：每个任务是否有可判定的 deliverable/accept（产物路径/命令/JSON/明确子串）；
+   只写“完成/正常/已处理”不算可判定。
+5. 执行者：读文件/跑命令/改代码的任务是否选了带工具环的 agent；
+   纯文本 agent 是否被派了文件任务。
+6. 预算：任务数、单任务体量、总预算是否明显不匹配（任务过大或过碎）。
+7. 汇总：多叶子是否有汇总节点；汇总是否 deps 覆盖全部叶子。
+
+只报你**能从计划里指出具体位置**的问题；没有就 verdict=ok。最多 8 条。"""
+
+
+def _extract_json_object(text: str) -> dict:
+    text = re.sub(r"```(?:json)?|```", "", str(text or ""))
+    i, j = text.find("{"), text.rfind("}")
+    if i < 0 or j <= i:
+        return {}
+    try:
+        val = json.loads(text[i:j + 1])
+    except ValueError:
+        return {}
+    return val if isinstance(val, dict) else {}
+
+
+def _work_root() -> str:
+    try:
+        from adapters.cli_agent import DEFAULT_CWD
+        base = DEFAULT_CWD
+    except Exception:  # noqa: BLE001
+        base = "/fs/1000/ftp/技术文档"
+    return os.path.join(base, "work", "collab")
+
+
+def _write_text(path: str, text: str) -> str:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+def _brief_text(goal: str, context_block: str, items: List[dict],
+                agent_note: dict) -> str:
+    """一份共享的 run brief：目标 + 接单线索 + 任务表 + 验收清单。
+
+    为什么落盘而不是把全文塞进每个 prompt：12 个子任务各带 4000 字上游产物，
+    同一段上下文会被重复计费十几次；落一份 brief，任务只带路径 + 摘要。
+    """
+    lines = ["# Run brief", "", "## 目标", goal.strip(), ""]
+    if context_block.strip():
+        lines += ["## 接单线索（来自记忆/知识库/技能；引用前回原文核对）",
+                  context_block.strip()[:6000], ""]
+    lines += ["## 任务表", ""]
+    for it in items:
+        deps = ",".join(it.get("deps") or []) or "-"
+        lines.append("- `%s` [%s] agent=%s model=%s deps=%s"
+                     % (it.get("id"), it.get("role") or "implement",
+                        it.get("agent_id") or "-",
+                        it.get("model_planned") or it.get("model") or "auto", deps))
+        if it.get("title"):
+            lines.append("  - 标题：%s" % it["title"])
+        if it.get("deliverable"):
+            lines.append("  - 产物：%s" % it["deliverable"])
+        if it.get("accept"):
+            lines.append("  - 验收：%s" % json.dumps(it["accept"], ensure_ascii=False))
+        if it.get("files"):
+            lines.append("  - 文件：%s" % ", ".join(it["files"]))
+    if agent_note and agent_note.get("changed"):
+        lines += ["", "## 执行者调整", json.dumps(agent_note, ensure_ascii=False)]
+    lines += ["", "## 纪律",
+              "- 产物只写 work/ 或子任务 deliverable 指定的路径；不要改无关文件。",
+              "- 开工前先读本 brief；有上游产物时先读上游产物路径。",
+              "- 完成时回报：产物路径 + 验收证据（命令输出/引用来源），只回“完成”不算。"]
+    return "\n".join(lines) + "\n"
+
+
+async def _plan_context(goal: str, pool: List[str]) -> tuple:
+    """拆解前取一次本地线索（记忆/知识库/技能），失败降级但不阻塞。"""
+    block, meta = "", {}
+    try:
+        block, meta = await _tiers._retrieval_for(goal, "", "leader")
+    except Exception as e:  # noqa: BLE001
+        meta = {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+    caps = {}
+    try:
+        from adapters.cli_agent import SPECS
+        for a in pool:
+            sp = SPECS.get(a) or {}
+            caps[a] = {"model_path": sp.get("model_path"), "label": sp.get("label")}
+    except Exception:  # noqa: BLE001
+        caps = {a: {} for a in pool}
+    return block, {"retrieval": meta, "agents": caps}
+
+
+async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
+    """第二次 LLM：计划评审。失败/超时 ⇒ `ok=False`，不阻塞启动。"""
+    import llm
+    review_model = None
+    try:
+        import magpie_client
+        tiers, _ = magpie_client.derive_tiers()
+        if tiers and tiers.get("t1"):
+            review_model = tiers["t1"][0]
+    except Exception:  # noqa: BLE001
+        review_model = None
+    payload = json.dumps({"goal": goal, "brief": brief[:5000], "tasks": items},
+                         ensure_ascii=False)
+    try:
+        answer, _ = await asyncio.wait_for(llm.chat_tools_loop(
+            [{"role": "system", "content": REVIEW_PROMPT},
+             {"role": "user", "content": payload}],
+            [], None, max_rounds=1, model=review_model, scene="plan_review"),
+            timeout=float(os.getenv("PLAN_REVIEW_TIMEOUT_S", "45")))
+        obj = _extract_json_object(answer)
+        if not obj:
+            return {"ok": False, "error": "评审回包不可解析", "issues": []}
+        issues = obj.get("issues") or []
+        if not isinstance(issues, list):
+            issues = []
+        return {"ok": True, "verdict": obj.get("verdict") or ("issues" if issues else "ok"),
+                "issues": issues[:8],
+                "suggestions": (obj.get("suggestions") or [])[:8],
+                "model": review_model}
+    except Exception as e:  # noqa: BLE001 —— 评审是增强，不许带倒计划
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200]),
+                "issues": []}
+
+
+def _estimate_plan(goal: str, items: List[dict]) -> dict:
+    # 不按价格猜 credits：没有可靠单价时给区间不如写 unknown。tokens/minutes 只作量级提示。
+    tokens = len(goal) // 2 + 900 * len(items)
+    minutes = sum(_clamp_minutes(it.get("max_minutes")) or 2 for it in items)
+    return {"tokens": tokens, "minutes": minutes, "credits": None,
+            "confidence": "low", "note": "credits 依赖实际路由与账本，启动后由回填给出"}
+
+
+def _plan_doc(plan_id: str, goal: str, items: List[dict], *,
+              brief: str, context: dict, review: dict, warnings: List[str],
+              synthesis: dict, tier_note: dict, pin_note: dict,
+              agent_note: dict, file_note: dict, par_note: Optional[dict],
+              rounds: int) -> dict:
+    return {
+        "plan_id": plan_id,
+        "goal": goal,
+        "brief": brief,
+        "brief_path": "",
+        "context": context,
+        "pattern": ("single" if len(items) <= 1 else
+                    ("pipeline" if par_note is None and any(it.get("deps") for it in items)
+                     else "parallel")),
+        "tasks": items,
+        "warnings": warnings,
+        "review": review,
+        "estimate": _estimate_plan(goal, items),
+        "orchestration": {"max_concurrency": _tiers.MAX_CONCURRENCY,
+                          "max_tasks": _tiers.MAX_TASKS, "rounds": rounds},
+        "synthesis": synthesis,
+        "tiers": tier_note,
+        "model_policy": pin_note,
+        "agent_policy": agent_note,
+        "file_serialization": file_note,
+        "parallelism_warning": (par_note or {}).get("warning"),
+        "auto_rounds": rounds >= 2,
+        "rounds": rounds,
+        "max_rounds": rounds,
+        "round_choices": list(_tiers.ROUND_CHOICES),
+    }
+
+
 @router.post("/api/tasks/decompose")
 async def decompose(body: DecomposeIn):
     import llm
     if body.verify_kind not in verifier.known_kinds():
         raise HTTPException(400, "未知 verify_kind: %s（可用 %s）"
                             % (body.verify_kind, ", ".join(verifier.known_kinds())))
-    if not llm.configured():
-        raise HTTPException(503, "LLM 未配置，无法拆解")
     known = set()
     if _tiers._ctx.get("agent_ids_fn"):
         known = set(_tiers._ctx["agent_ids_fn"]())
@@ -566,25 +845,47 @@ async def decompose(body: DecomposeIn):
                or (pool_agents[0] if pool_agents else None)
                or ("jcode" if "jcode" in known else (sorted(known)[0] if known else "jcode")))
     allowed = _allowed_models_for(known)
-    messages = [{"role": "system", "content": (
-        LEADER_PROMPT
-        .replace("{agents}", ", ".join(sorted(known)) or "jcode")
-        .replace("{default}", default)
-        .replace("{models}", _agent_model_block(_model_choices(known)))
-        .replace("{maxn}", str(_tiers.LEADER_MAXN)))},
-        {"role": "user", "content": body.goal}]
-    try:
-        answer, _ = await llm.chat_tools_loop(messages, [], None, max_rounds=1,
-                                              scene="decompose")
-        items = _validate_dag(_extract_json_array(answer), known, default, allowed)
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"Leader 拆解失败: {e}")
+    plan_id = "p_" + uuid.uuid4().hex[:10]
+
+    context_block, context_meta = "", {}
+    client_plan = body.tasks is not None
+    if client_plan:
+        items = body.tasks or []
+        review = {"ok": False, "error": "客户端提交的计划，跳过评审", "issues": []}
+    else:
+        if not llm.configured():
+            raise HTTPException(503, "LLM 未配置，无法拆解")
+        context_block, context_meta = await _plan_context(body.goal, leader_pool)
+        user = body.goal
+        if context_block.strip():
+            user += ("\n\n## 本地线索（只作拆解参考；引用前回原文核对）\n"
+                     + context_block.strip()[:5000])
+        messages = [{"role": "system", "content": (
+            LEADER_PROMPT
+            .replace("{agents}", ", ".join(sorted(known)) or "jcode")
+            .replace("{default}", default)
+            .replace("{models}", _agent_model_block(_model_choices(known)))
+            .replace("{maxn}", str(_tiers.LEADER_MAXN)))},
+            {"role": "user", "content": user}]
+        try:
+            answer, _ = await asyncio.wait_for(llm.chat_tools_loop(
+                messages, [], None, max_rounds=1, scene="decompose"),
+                timeout=float(os.getenv("PLAN_TIMEOUT_S", "60")))
+            items = _validate_dag(_extract_json_array(answer), known, default, allowed)
+        except HTTPException:
+            raise
+        except asyncio.TimeoutError:
+            raise HTTPException(504, "Leader 拆解超时（PLAN_TIMEOUT_S）；"
+                                     "可重试或换更快的模型")
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(502, f"Leader 拆解失败: {e}")
+
     # 文件重叠闸门必须在 ensure_synthesis **之前**、档位层**之前**：
     #   · 之前（相对汇总节点）：串行化会改 deps，汇总节点的 deps 要按**串行化后的叶子**算，
     #     否则会 dep 到一个已经不是叶子的节点（冗余等待，且掩盖真正缺口）；
     #   · 之前（相对档位层）：叶子才钉最高档，档位层必须看到最终形态。
+    if client_plan:
+        items = _validate_dag(items, known, default, allowed)
     items, file_note = serialize_file_overlaps(items)
     # 汇总节点在 try 之外补：它抛错是**我们的** bug，不该被报成「Leader 拆解失败」。
     items, synth = ensure_synthesis(items, default)
@@ -625,19 +926,45 @@ async def decompose(body: DecomposeIn):
     # 轮次：显式 `rounds` 优先，其次老开关 `auto_rounds`（true→2/false→1），最后默认 1。
     rounds = _tiers.clamp_rounds(
         body.rounds if body.rounds is not None else (2 if body.auto_rounds else 1))
-    auto_rounds = rounds >= 2
+
+    # ── 计划评审（第二次 LLM；客户端提交的计划不重复评）──
+    if not client_plan and body.plan_review:
+        brief_for_review = _brief_text(body.goal, context_block, items, agent_note)
+        review = await _review_plan(body.goal, brief_for_review, items)
+    warnings: List[str] = []
+    if par_note:
+        warnings.append(par_note["warning"])
+    if agent_note.get("warnings"):
+        warnings.extend(agent_note["warnings"])
+    for issue in (review.get("issues") or []):
+        if isinstance(issue, dict):
+            warnings.append("%s: %s" % (issue.get("id") or "plan", issue.get("detail") or ""))
+        else:
+            warnings.append(str(issue))
+    if not (context_meta.get("retrieval") or {}).get("ok", True) and not client_plan:
+        warnings.append("接单线索不可用：%s"
+                        % (context_meta.get("retrieval") or {}).get("error", "unknown"))
+
+    brief = _brief_text(body.goal, context_block, items, agent_note)
+    doc = _plan_doc(plan_id, body.goal, items, brief=brief, context=context_meta,
+                    review=review, warnings=warnings, synthesis=synth, tier_note=tier_note,
+                    pin_note=pin_note, agent_note=agent_note, file_note=file_note,
+                    par_note=par_note, rounds=rounds)
+    # 预览也落一份 brief，方便用户/执行者核对；不落库、不产生 run。
+    brief_path = _write_text(os.path.join(_work_root(), "plans", plan_id, "brief.md"), brief)
+    doc["brief_path"] = brief_path
+
     if body.dry_run:
-        return {"run_id": None, "goal": body.goal, "tasks": items, "running": False,
-                "dry_run": True, "round": 1, "synthesis": synth, "tiers": tier_note,
-                "model_policy": pin_note, "agent_policy": agent_note, "agent_policy": agent_note,
-                "parallelism_warning": (par_note or {}).get("warning"),
-                "file_serialization": file_note,
-                "auto_rounds": auto_rounds, "rounds": rounds, "max_rounds": rounds,
-                "round_choices": list(_tiers.ROUND_CHOICES),
-                "note": "dry_run：只拆解未落库，确认后传 dry_run=false 再调一次"}
+        doc.update({"run_id": None, "running": False, "dry_run": True, "round": 1,
+                    "note": "dry_run：只拆解未落库；确认后把 tasks 原样传回并 dry_run=false"})
+        return doc
+
     run_id = _create_run(body.goal, items, verify_kind=body.verify_kind,
                          budget_ms=body.budget_ms, budget_tokens=body.budget_tokens,
-                         auto_rounds=auto_rounds, max_rounds=rounds)
+                         auto_rounds=rounds >= 2, max_rounds=rounds)
+    run_brief_path = _write_text(os.path.join(_work_root(), run_id, "brief.md"), brief)
+    doc.update({"run_id": run_id, "brief_path": run_brief_path, "running": body.auto_run,
+                "round": 1})
     if body.auto_run:
         _runner._start_runner(run_id)
     if file_note:
@@ -653,10 +980,32 @@ async def decompose(body: DecomposeIn):
                                  0, trace_id=run_id, detail=dict(par_note, run=run_id))
         except Exception:  # noqa: BLE001 —— 留痕失败不得让拆解整体失败
             pass
-    return {"run_id": run_id, "goal": body.goal, "tasks": items,
-            "running": body.auto_run, "round": 1, "synthesis": synth, "tiers": tier_note,
-            "model_policy": pin_note,
-            "parallelism_warning": (par_note or {}).get("warning"),
-            "file_serialization": file_note,
-            "auto_rounds": auto_rounds, "rounds": rounds, "max_rounds": rounds,
-            "round_choices": list(_tiers.ROUND_CHOICES)}
+    return doc
+
+
+class PlanRunIn(BaseModel):
+    """确认后的计划 → 落库执行。
+
+    与 DecomposeIn 的差别只有一点：**不再调 LLM**。计划是用户在预览里改过的，
+    再拆一次等于把用户的修改丢掉。
+    """
+    goal: str = Field(min_length=4, max_length=4000)
+    tasks: List[dict]
+    verify_kind: str = "nonempty"
+    budget_ms: Optional[int] = None
+    budget_tokens: Optional[int] = None
+    rounds: int = 1
+    auto_run: bool = True
+    default_agent: Optional[str] = None
+    model: Optional[str] = None
+    agents: Optional[List[str]] = None
+
+
+@router.post("/api/tasks/plan/run")
+async def plan_run(body: PlanRunIn):
+    """把确认后的计划原样落 run（不重新拆解）。"""
+    return await decompose(DecomposeIn(
+        goal=body.goal, tasks=body.tasks, verify_kind=body.verify_kind,
+        budget_ms=body.budget_ms, budget_tokens=body.budget_tokens,
+        rounds=body.rounds, auto_run=body.auto_run, default_agent=body.default_agent,
+        model=body.model, agents=body.agents, dry_run=False, plan_review=False))

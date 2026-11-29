@@ -763,6 +763,29 @@
         .cb-view { display: none; flex: 1 1 auto; min-height: 0; flex-direction: column;
                    overflow: hidden; }
         .cb-view.on { display: flex; }
+        .cb-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .cb-plan-meta { padding: 8px 12px; border-bottom: 1px solid var(--border);
+            display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .cb-plan { display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+        .cb-card { border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+            padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; }
+        .cb-card-hd { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .cb-card-hd .grow { flex: 1 1 160px; min-width: 120px; }
+        .cb-card textarea, .cb-card input, .cb-card select { width: 100%; box-sizing: border-box; }
+        .cb-card textarea { min-height: 52px; resize: vertical; font-size: var(--fs-xs); }
+        .cb-card .cb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px; }
+        .cb-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px;
+            border-radius: 999px; border: 1px solid var(--border); font-size: var(--fs-xs); }
+        .cb-badge.ok { border-color: #3a7; color: #3a7; }
+        .cb-badge.warn { border-color: #b80; color: #b80; }
+        .cb-badge.bad { border-color: #c44; color: #c44; }
+        .cb-warn { border-left: 3px solid #b80; padding: 6px 8px; background: rgba(187,136,0,.08); }
+        .cb-evidence { width: 100%; border-collapse: collapse; font-size: var(--fs-xs); }
+        .cb-evidence td, .cb-evidence th { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: left; }
+        .cb-result-h { margin: 8px 12px 4px; font-weight: 600; }
+        .cb-result-pre { white-space: pre-wrap; word-break: break-word; font-size: var(--fs-xs);
+            padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+            background: var(--card); max-height: 46vh; overflow: auto; }
         .cb-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px; flex: 0 0 auto; }
         .cb-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 12px 8px; }
         .cb-scrollbox { max-height: 420px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; margin: 8px 0; }
@@ -2466,6 +2489,13 @@
                                 <select id="taskRounds" title="未完成时最多自动重拆几轮"></select>
                             </div>
                             <div class="cb-row">
+                                <select id="cbProfile" title="快速=不评审一轮；平衡=评审+按轮次；深度=评审+至少两轮">
+                                    <option value="balanced">平衡（评审 + 按轮次）</option>
+                                    <option value="fast">快速（不评审，一轮）</option>
+                                    <option value="deep">深度（评审 + 至少两轮）</option>
+                                </select>
+                            </div>
+                            <div class="cb-row">
                                 <select id="taskModel" title="钉死模型只对模型域是网关的 Agent 生效">
                                     <option value="">模型：自动（t1/t2/t3 档位）</option>
                                 </select>
@@ -2475,17 +2505,30 @@
                             </div>
                             <div class="hint" id="taskPreview" style="padding:2px 0">未指定 Agent = 自动混排：模型由难度→档位决定。</div>
                             <div class="cb-actions">
-                                <button class="btn" id="btnDecompose" onclick="decomposeRun()">拆解并启动</button>
-                                <button class="btn ghost" id="btnPreview" onclick="previewRun()">仅预览</button>
+                                <button class="btn" id="btnPreview" onclick="cbPreview()">生成方案</button>
+                                <button class="btn" id="btnDecompose" onclick="cbConfirm()" disabled>确认启动</button>
                                 <button class="btn ghost" onclick="refreshTasks()">刷新</button>
                             </div>
                         </div>
                     </aside>
                     <section class="cb-right">
                         <div class="cb-tabs" id="cbTabs">
-                            <button class="cb-tab on" data-ctab="live">运行中</button>
+                            <button class="cb-tab" data-ctab="plan">方案</button>
+                            <button class="cb-tab on" data-ctab="live">运行</button>
+                            <button class="cb-tab" data-ctab="result">结果</button>
                             <button class="cb-tab" data-ctab="hist">历史</button>
                             <button class="cb-tab" data-ctab="stats">汇总</button>
+                        </div>
+                        <div class="cb-view" data-cpanel="plan">
+                            <div class="cb-plan-meta" id="cbPlanMeta">
+                                <span class="hint">先点左栏「生成方案」：会先拆解、评审，再让你改任务；确认前不会派活。</span>
+                            </div>
+                            <div class="cb-scroll"><div id="cbPlanBody" class="cb-plan"></div></div>
+                            <div class="cb-tools">
+                                <button class="btn" id="cbPlanRunBottom" onclick="cbConfirm()" disabled>确认启动</button>
+                                <button class="btn ghost" onclick="cbPreview()">重新生成</button>
+                                <span class="hint" id="cbPlanHint">未生成方案</span>
+                            </div>
                         </div>
                         <div class="cb-view on" data-cpanel="live">
                             <div class="hint" id="cbLiveEmpty" style="padding:10px 14px">还没有选中的 run。去「历史」里点「查看」。</div>
@@ -2527,6 +2570,11 @@
                                     <button class="btn danger sm" onclick="delRun(currentRun)"><svg class="i xs" aria-hidden="true"><use href="#i-trash"/></svg>删除</button>
                                 </div>
                             </div>
+                        </div>
+                        <div class="cb-view" data-cpanel="result">
+                            <div class="cb-tools"><span class="hint" id="cbResultHint">打开一个 run 后显示汇总与证据</span>
+                                <button class="btn ghost sm" onclick="cbLoadRunSummary(currentRun)">刷新结果</button></div>
+                            <div class="cb-scroll"><div id="cbResultBody"></div></div>
                         </div>
                         <div class="cb-view" data-cpanel="hist">
                             <div class="cb-tools">
@@ -3611,7 +3659,10 @@
                           'renderNav', 'navAccKeydown', 'initSidebar', 'lpQDebounced', 'lpClearFilter', 'ghQDebounced', 'ghClearFilter', 'termTouchBind',
                           /* 2026-11-25：新分片 17-apps.js 的尾部符号。阶梯必须覆盖到产物末尾，
                              否则「响应体被截断」在最后 5% 里恒查不出（该用例会判红）。 */
-                          'loadApps', 'appsRender', 'appsAct']
+                          'loadApps', 'appsRender', 'appsAct',
+                          /* 2026-11-29：18-collab.js 是最后一个分片；尾部符号必须覆盖，否则
+                             最后 5% 的截断查不出（本轮改 UI 后 appsAct 已不在末尾）。 */
+                          'cbPreview', 'cbRenderPlan', 'cbConfirm', 'cbRenderResult', 'cbAutoOpenRunning']
               .map(function (k) { return k + ':' + (typeof window[k] === 'function' ? 1 : 0); }).join(' ') + '\n'
           + (L.length ? '异常清单(前8):\n' + L.slice(0, 8).join('\n') : '异常清单: 无');
       }
@@ -3655,7 +3706,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=e4f3f7c0';
+      var HUB_SRC = '/static/hub.js?v=6182889d';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

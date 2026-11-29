@@ -49,6 +49,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -694,13 +695,36 @@ def _apply_via_magpie(agent_id: str, model: str) -> dict:
     # 拿到的就是旧模型。hub 原写手两个键都改（`src/modelcfg.py:18`）。
     # 结论：magpie 写手**不完整**，因此（a）默认仍是 hub；（b）走 magpie 时把差异说出去。
     surface = ""
+    patched = []
     if agent_id == "jcode":
-        surface = ("jcode 有 [provider] 与 [providers.ccr] 两处 default_model，"
-                   "magpie 只改前者 ⇒ 后者可能陈旧；需要一致时用 MODELCFG_WRITER=hub")
+        # B1（2026-11-29 用户裁定）：magpie 是唯一写者；jcode 的第二个字段是
+        # **白名单例外** —— magpie 只改 [provider]，hub 只补 [providers.ccr]。
+        # 只改这一处，不重写 [provider]（避免两个写者互相覆盖）。
+        try:
+            import modelcfg_writers as _w
+            from pathlib import Path as _P
+            fp = _P.home() / ".jcode" / "config.toml"
+            text = _w._read_text(fp)
+            new_text, change = _w._set_kv(text, "default_model", model,
+                                          section="providers.ccr")
+            if change.get("to") != change.get("from"):
+                bkp = fp.with_name(fp.name + ".bak-" + time.strftime("%Y%m%d_%H%M%S")
+                                   + "-jcode2")
+                bkp.write_text(fp.read_text(encoding="utf-8"), encoding="utf-8")
+                fp.write_text(new_text, encoding="utf-8")
+                patched.append(str(fp))
+                surface = ("jcode 第二字段 [providers.ccr] 由 hub 补写（magpie 只改 "
+                           "[provider]）；已回读验证")
+        except Exception as e:  # noqa: BLE001 — 补写失败要报，但不能抹掉 magpie 已改的事实
+            surface = ("jcode 第二字段补写失败：%s: %s；[provider] 已是新值，"
+                       "[providers.ccr] 可能陈旧" % (type(e).__name__, e))
     return {"agent_id": agent_id, "model": model, "mode": "set", "writer": "magpie",
             "verified": True, "before": before, "bookkeeping_error": book_err,
             "surface_warning": surface,
-            "applied": [{"file": "magpie:%s" % agent_id, "changes": [{"op": "set", "to": model}]}],
+            "applied": ([{"file": "magpie:%s" % agent_id,
+                          "changes": [{"op": "set", "to": model}]}]
+                        + [{"file": x, "changes": [{"op": "set", "to": model}]}
+                           for x in patched]),
             "write_mode": WRITE_MODE.get(agent_id, "argv"),
             "argv": terminal_argv(agent_id, model), "at": _now()}
 

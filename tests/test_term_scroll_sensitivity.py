@@ -240,7 +240,7 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.224"   # 2026-11-28 跟上 main.py（223→224 由另一会话 bump 后本闸门再度恒红）
+    CURRENT_VERSION = "0.13.225"   # 2026-11-29 跟上 main.py（协同 v2）
     #: v0.13.213：本轮改的是「nanobot CLI Apps 字节级迁入」，不是终端滚动；版本钉照常跟版本号走。
     #: 学到的：把上游模块**整套**搬进来时，md5 钉死（tests/test_cliapps_l0.py）才是
     #: 「字节级」的唯一证明；只比文件名/行数会在上游小改时假绿。
@@ -253,6 +253,10 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     VERSION_ROOT_CAUSES["0.13.224"] = (
         "画像驱动三处热点缓存", "build_index 语料指纹单槽",
         "/api/ports 3s TTL", "profiles.which 2s TTL", "零新依赖")
+    #: v0.13.225：本轮改的是「协同 v2」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.225"] = (
+        "Plan 对象", "任务契约", "desired_state", "magpie routing groups",
+        "cost_usd", "五段")
     VERSION_ROOT_CAUSES["0.13.213"] = (
         "agent-app.v1", "CLI Apps", "cli-app-", "vendor/cli_apps",
     )

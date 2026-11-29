@@ -11,9 +11,11 @@ import inspect
 import json
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import adapters.cli_agent as _cli_agent
 
@@ -34,6 +36,42 @@ import tasks_tiers as _tiers
 log = logging.getLogger(__name__)
 
 _runners: Dict[str, asyncio.Task] = {}
+
+#: run 级「期望状态」：重启恢复只续 desired_state=running 的 run。
+#: 没有它，暂停/提交等待的 run 会在下次启动被误续跑（旧恢复只看 status='running'）。
+_RUN_COLS_READY: set = set()
+
+
+def ensure_run_columns() -> list:
+    """幂等补 `task_runs.desired_state`（存量库逐列 ALTER）。"""
+    try:
+        path = db.current_path()
+    except Exception:  # noqa: BLE001
+        path = None
+    if path in _RUN_COLS_READY and path is not None:
+        return []
+    try:
+        have = {r["name"] for r in db.query("PRAGMA table_info(task_runs)")}
+    except Exception:  # noqa: BLE001
+        return []
+    added = []
+    if "desired_state" not in have:
+        try:
+            db.execute("ALTER TABLE task_runs ADD COLUMN desired_state TEXT")
+            added.append("desired_state")
+        except Exception:  # noqa: BLE001 — 并发重复列
+            pass
+    if path is not None:
+        _RUN_COLS_READY.add(path)
+    return added
+
+
+def _set_desired(run_id: str, state: str) -> None:
+    ensure_run_columns()
+    try:
+        db.execute("UPDATE task_runs SET desired_state=? WHERE run_id=?", (state, run_id))
+    except Exception:  # noqa: BLE001 — 状态列是增强，不许带倒调度
+        pass
 
 #: 无 `usage` 时的 token 估算粒度（字符/token）。见 `_estimate_tokens`。
 TOKENS_PER_CHAR = 4
@@ -61,6 +99,18 @@ _TASK_COLUMNS_EXTRA = (
     # 这避免误杀 120-590s 的合法长任务（本轮实测有 15 个成功任务跑在这个区间）。
     ("last_progress_at", "TEXT"),
     ("last_cpu_ticks", "INTEGER"),
+    # —— 2026-11-29 第三轮协同：计划契约 ——
+    # 不是「多存几个字段」，而是把《任务拆解与执行》里的五要素落到可判定的列：
+    # 产物路径、验收条件、回退、checkpoint。没有它们，success 只能靠 nonempty 文本。
+    ("title", "TEXT"),
+    ("action", "TEXT"),
+    ("role", "TEXT"),
+    ("deliverable", "TEXT"),
+    ("accept_json", "TEXT"),
+    ("rollback", "TEXT"),
+    ("checkpoint", "TEXT"),
+    ("model_class", "TEXT"),
+    ("max_minutes", "INTEGER"),
 )
 
 
@@ -235,6 +285,7 @@ def resume_expired_waits(now: Optional[str] = None) -> int:
 
 
 def _start_runner(run_id: str):
+    _set_desired(run_id, "running")
     old = _runners.get(run_id)
     if old and not old.done():
         return  # 已在跑
@@ -326,13 +377,47 @@ async def _prepare_prompt(run_id: str, row: dict) -> str:
     ups = db.query("SELECT task_id,output FROM tasks WHERE run_id=? AND status='success'",
                    (run_id,))
     upstream = {u["task_id"]: u["output"] or "" for u in ups}
-    prompt = row["prompt"]
+    prompt = row.get("action") or row["prompt"]
     dep_outputs = []
     for d in json.loads(row["deps"] or "[]"):
         if d in upstream:
             dep_outputs.append(_tiers.format_upstream(d, upstream[d]))
     if dep_outputs:
         prompt = f"总目标：{row['goal']}\n\n你的子任务：{prompt}\n\n" + "\n\n".join(dep_outputs)
+    elif row.get("goal"):
+        prompt = f"总目标：{row['goal']}\n\n你的子任务：{prompt}"
+
+    # ── 2026-11-29：计划契约 + 共享 brief ──────────────────────────────
+    # 12 个子任务各自带 4000 字上游产物 = 同一段上下文重复计费十几次。
+    # 改成：落一份 run brief，任务只带路径 + 自己那一段。
+    try:
+        from adapters.cli_agent import DEFAULT_CWD
+        root = DEFAULT_CWD
+    except Exception:  # noqa: BLE001
+        root = ""
+    if root:
+        brief_path = os.path.join(root, "work", "collab", str(row.get("run_id") or ""),
+                                  "brief.md")
+        if os.path.isfile(brief_path):
+            prompt = ("共享 run brief：%s（开工前先读；它含目标、任务表与纪律）\n\n"
+                      % brief_path) + prompt
+    accept = row.get("accept_json") or ""
+    if accept:
+        try:
+            accept = json.loads(accept)
+        except (TypeError, ValueError):
+            pass
+    if accept:
+        prompt += "\n\n验收条件（必须给出可核证据）：%s" % (
+            json.dumps(accept, ensure_ascii=False) if not isinstance(accept, str) else accept)
+    if row.get("deliverable"):
+        prompt += "\n\n产物路径：%s" % row["deliverable"]
+    if row.get("rollback"):
+        prompt += "\n失败回退：%s" % row["rollback"]
+    if row.get("checkpoint"):
+        prompt += "\n进度检查点：%s" % row["checkpoint"]
+    prompt += ("\n\n完成时回报：产物路径 + 验收证据（命令输出/引用来源/文件清单）；"
+               "只回“完成”或“已处理”不算完成。")
 
     # ── B3：上一次验证失败的提示（自动重试时带上，否则重跑就是原样再赌一次）──
     attempts_done = int(row.get("attempts") or 0)
@@ -588,6 +673,94 @@ async def _settle_self_failure(run_id: str, row: dict, result: dict, attempts_do
     return False
 
 
+def _check_accept(row: dict, output: str) -> Optional[dict]:
+    """执行契约验收：artifact 存在/大小/子串、text 子串、json 键。返回 verifier 形状。
+
+    与 `artifact_verify` 的分工：它检查 `files` 是否被真实改动（防“说做了没做”）；
+    这里检查任务自己声明的 `deliverable/accept`（防“产物不是交付物”）。
+    两者都只给**确定反证**才判 fail；判不了（无 accept）返回 None，交回原 verdict。
+    """
+    raw = row.get("accept_json") or ""
+    try:
+        accept = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or [])
+    except (TypeError, ValueError):
+        accept = []
+    if not isinstance(accept, list):
+        accept = []
+    deliverable = str(row.get("deliverable") or "").strip()
+    if deliverable and not accept:
+        accept = [{"kind": "artifact", "path": deliverable}]
+    if not accept:
+        return None
+    root = _artifact_cwd()
+    gaps: List[dict] = []
+    checked = 0
+    text = str(output or "")
+    for item in accept:
+        if isinstance(item, str):
+            item = {"kind": "text", "contains": item}
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "artifact").lower()
+        if kind == "artifact":
+            rel = str(item.get("path") or deliverable or "").strip()
+            if not rel:
+                continue
+            checked += 1
+            target = Path(rel)
+            if not target.is_absolute():
+                target = Path(root) / rel
+            try:
+                target.resolve().relative_to(Path(root).resolve())
+            except (ValueError, OSError):
+                gaps.append({"id": "accept_escape", "detail": "%s 不在工作区内" % rel})
+                continue
+            if not target.exists():
+                gaps.append({"id": "accept_missing", "detail": "%s 不存在" % rel})
+                continue
+            try:
+                size = target.stat().st_size
+            except OSError:
+                size = 0
+            min_bytes = int(item.get("min_bytes") or 1)
+            if size < min_bytes:
+                gaps.append({"id": "accept_empty",
+                             "detail": "%s 只有 %d 字节（要求 ≥%d）" % (rel, size, min_bytes)})
+            needle = str(item.get("contains") or "")
+            if needle:
+                try:
+                    body = target.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    body = ""
+                if needle not in body:
+                    gaps.append({"id": "accept_contains",
+                                 "detail": "%s 不含 %r" % (rel, needle)})
+        elif kind in ("text", "contains"):
+            needle = str(item.get("contains") or item.get("path") or "").strip()
+            if not needle:
+                continue
+            checked += 1
+            if needle not in text:
+                gaps.append({"id": "accept_text", "detail": "产物不含 %r" % needle})
+        elif kind == "json":
+            checked += 1
+            try:
+                body = json.loads(re.sub(r"```(?:json)?|```", "", text).strip())
+            except ValueError:
+                gaps.append({"id": "accept_json", "detail": "产物不是合法 JSON"})
+                continue
+            for key in (item.get("keys") or []):
+                if isinstance(body, dict) and key not in body:
+                    gaps.append({"id": "accept_json_key", "detail": "JSON 缺键 %s" % key})
+    if not checked:
+        return None
+    if gaps:
+        return {"status": verifier.STATUS_FAIL, "kind": "accept", "gaps": gaps,
+                "repairable": True, "detail": "; ".join(g["detail"] for g in gaps)}
+    return {"status": verifier.STATUS_PASS, "kind": "accept", "gaps": [],
+            "repairable": False, "detail": "执行契约通过"}
+
+
 async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done: int,
                             exec_agent: str, exec_model, dur: int, spent_tokens: int,
                             used_model) -> None:
@@ -629,6 +802,16 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
                     verdict = av
         except Exception as e:  # noqa: BLE001 —— 校验是增强，异常不得带倒结算
             print("[artifacts] 落地校验失败（按原 verdict 结算）：%s: %s"
+                  % (type(e).__name__, e))
+    # ── 2026-11-29：执行契约（deliverable/accept）──────────────────────
+    # 只有**确定反证**才覆盖：missing/empty/contains 失败 ⇒ fail；无 accept ⇒ 不动。
+    if verdict["status"] == verifier.STATUS_PASS:
+        try:
+            cv = _check_accept(row, str(result.get("response") or ""))
+            if cv and cv.get("status") == verifier.STATUS_FAIL:
+                verdict = cv
+        except Exception as e:  # noqa: BLE001 —— 契约检查是增强，异常不得带倒结算
+            print("[accept] 契约校验失败（按原 verdict 结算）：%s: %s"
                   % (type(e).__name__, e))
     verify_ms = int((asyncio.get_event_loop().time() - v0) * 1000)
     if verdict["status"] == verifier.STATUS_PASS:
@@ -759,6 +942,12 @@ async def _run_task(run_id: str, row: dict):
     prompt = await _attach_retrieval(run_id, row, prompt, exec_agent)
     # 缺陷1：本任务的超时按**它自己的档位**取（A 未落地时回落 TASK_TIMEOUT_S）。
     _tout = _timeout_s_for(row.get("tier"))
+    try:
+        _mm = int(row.get("max_minutes") or 0)
+    except (TypeError, ValueError):
+        _mm = 0
+    if _mm > 0:
+        _tout = min(_tout, _mm * 60)
     # ── P1 命令幂等闸（借鉴 t3code 重放回执，只借逻辑不抄代码；实现见文件末尾
     #    「命令幂等回执」段）──
     # 全链路唯一对外派发点是下面的 `_call_chat`：它调 chat_fn，而 chat_fn 才是
@@ -915,6 +1104,7 @@ async def _execute_run(run_id: str):
                 # 2026-11-27（T3）：run 收敛即回填真实成本。放 return 前最后一步 ——
                 # 账本写入与 hub 记账有秒级错位，由后台线程等几秒再读，绝不阻塞收尾。
                 try:
+                    _set_desired(run_id, "done")
                     _schedule_cost_backfill(run_id)
                 except Exception:  # noqa: BLE001 —— 回填是增强，不许带倒 run 收尾
                     pass
@@ -1031,6 +1221,13 @@ async def _execute_run(run_id: str):
                 if parked or awaiting:
                     # 整条 run 挂起：等外部输入/批准/恢复（parked），或等 `/accept`（submitted）
                     # ⇒ 释放执行资源，不空转、也不算死锁。
+                    # desired_state 只从 running 改为 waiting；paused/cancelled 不覆盖。
+                    try:
+                        db.execute("UPDATE task_runs SET desired_state='waiting'"
+                                   " WHERE run_id=? AND COALESCE(desired_state,'')"
+                                   " NOT IN ('paused','cancelled','done')", (run_id,))
+                    except Exception:  # noqa: BLE001
+                        pass
                     return
                 if pend:
                     db.execute("UPDATE tasks SET status='failed',error='无法调度(疑似悬挂)',"
@@ -1140,11 +1337,22 @@ def recover_interrupted_tasks() -> int:
        一遍「先核对现场」，把注记稀释成噪音。若这次又崩在中途，下一次启动会重新写入
        一条新注记 —— 因为恢复是按 `status='running'` 重新生成的，不依赖旧值。
     """
+    ensure_run_columns()
     rows = db.query("SELECT run_id, task_id FROM tasks WHERE status='running'")
-    if not rows:
-        return 0
     now = _tiers._now()
     runs = set()
+    # 2026-11-29：只恢复 desired_state=running 的 run（旧实现只动 running 行，
+    # 「拆完还没派发就重启」的 pending 任务永远没人拉）。暂停/提交等待不续。
+    try:
+        for r in db.query(
+                "SELECT DISTINCT t.run_id FROM tasks t JOIN task_runs r ON r.run_id=t.run_id"
+                " WHERE t.status IN ('pending','running','verifying')"
+                " AND COALESCE(r.desired_state,'')='running'"):
+            runs.add(r["run_id"])
+    except Exception:  # noqa: BLE001 — 列不存在/旧库：保持旧行为
+        pass
+    if not rows and not runs:
+        return 0
     for r in rows:
         db.execute("UPDATE tasks SET status='pending',recovery_note=?,error=NULL,updated_at=?"
                    " WHERE run_id=? AND task_id=? AND status='running'",

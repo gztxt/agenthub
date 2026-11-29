@@ -29,6 +29,9 @@ ExecStart=/fs/1000/ftp/技术文档/agenthub/venv/bin/python3 /fs/1000/ftp/技�
 Environment=PATH=/home/gztxt/.local/bin:/home/gztxt/.nvm/versions/node/v24.18.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HUB_CATALOG=1
 Environment=CHAIN_JUDGE=1
+# 2026-11-29 用户令 B1：agent 模型配置唯一写者为 magpie（jcode 第二字段白名单例外，
+# 由 hub 补写）。放在 unit 而非 .env：L0 测试跑仓库 .env，写在这里不会改变测试口径。
+Environment=MODELCFG_WRITER=magpie
 # 注意：.env 由应用自身加载（src/config.py 覆盖模式），此处不重复注入，避免双份真值
 Restart=always
 RestartSec=3

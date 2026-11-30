@@ -351,6 +351,19 @@ def _catalog_snapshot() -> tuple:
         return set(), False
 
 
+def _agent_scores() -> dict:
+    """近 N 天各执行者首轮成功率（`tier_perf.agent_perf`）；取不到就空表。
+
+    2026-11-30：升档阶梯与执行者自愈都按它排序 —— 「换谁」应由实测决定，
+    而不是写死顺序。纯增强：任何异常都退化为原序，不许带倒任务。
+    """
+    try:
+        import tier_perf
+        return tier_perf.agent_perf()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _plan_tiers(items: List[dict], pool: set) -> tuple:
     """难度→起始档位的**接线层**：只负责取清单与池子，判断全在 `tiercfg.py`（纯函数）。
 
@@ -489,7 +502,8 @@ def escalate_target(agent_id: str, model_choice: Optional[str], attempts: Any,
                     known: set, ccr_agents: Optional[set] = None,
                     tier: Optional[str] = None, tiers_cfg: Optional[dict] = None,
                     catalog: Optional[set] = None,
-                    catalog_checked: bool = False) -> Dict[str, Any]:
+                    catalog_checked: bool = False,
+                    agent_scores: Optional[dict] = None) -> Dict[str, Any]:
     """失败重试的**升档**目标（纯函数，可单测）。
 
     旧行为（v0.13.174 之前）：重试＝同 agent、同模型原地再跑一遍，只是把上次的
@@ -538,7 +552,17 @@ def escalate_target(agent_id: str, model_choice: Optional[str], attempts: Any,
             return dict(base, agent_id=agent_id, model=m, changed=True,
                         reason="model:%s" % m)
 
-    for cand in _csv_env("TASK_ESCALATE_LADDER", "claude-code,codex"):
+    ladder = list(_csv_env("TASK_ESCALATE_LADDER", "claude-code,codex"))
+    # 2026-11-30：阶梯按**实测首轮成功率**排序（agent_scores 由调用方给），
+    # 写作顺序 `claude-code,codex` 只是无数据时的回退。实测依据：同档位里不同 agent
+    # 成功率差一倍以上时，固定顺序等于拿运气选人。
+    if agent_scores:
+        try:
+            import tier_perf as _perf
+            ladder = _perf.order(ladder, agent_scores)
+        except Exception:  # noqa: BLE001 —— 排序是增强，腐烂不得带倒升档
+            pass
+    for cand in ladder:
         if cand != agent_id and cand in known:
             return dict(base, agent_id=cand, model=None, changed=True,
                         reason="agent:%s" % cand)
@@ -785,6 +809,29 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
         model_like = True
     if attempts_done >= MAX_AUTO_RETRY and not model_like:
         return False
+    # ── ⓪′ 执行者自愈（2026-11-30）──────────────────────────────────
+    # 执行者被摘牌 / CLI 已消失时就换人，**不占验证重试额度**，也不等 attempts 用尽。
+    # 旧实现里「换 agent」只发生在 escalate_target 的阶梯分支，而阶梯只看前两项，
+    # 于是坏 agent 会被反复派发到终态。`known` = 当前派发池（scanner 唯一真相）。
+    known = _known_agent_ids()
+    if known and exec_agent and exec_agent not in known:
+        nxt_agent = pick_healthy_agent(exec_agent, known, _agent_scores())
+        if nxt_agent:
+            db.execute(
+                "UPDATE tasks SET status='pending',agent_id=?,model_planned=NULL,"
+                "model=NULL,model_sent=NULL,tier_reason=?,error=?,verify_reason=?,"
+                "finished_at=NULL,updated_at=? WHERE run_id=? AND task_id=?",
+                (nxt_agent, "agent_selfheal:not_in_pool",
+                 ("执行者不可用（%s 不在派发池），已自愈换人 %s→%s"
+                  % (err[:160], exec_agent, nxt_agent))[:500],
+                 reason[:500], _now(), run_id, row["task_id"]))
+            db.log_profile_event("task_exec", exec_agent, "agent_selfheal", dur,
+                                 trace_id=row["trace_id"],
+                                 detail=dict({"task": row["task_id"],
+                                              "from_agent": exec_agent,
+                                              "to_agent": nxt_agent,
+                                              "pool": sorted(known)}, **(detail or {})))
+            return True
     cat, checked = _catalog_snapshot()
     # ── ⓪ 模型不可用 ⇒ 先换模型（2026-11-21 用户裁定）──────────────────
     # 放在 attempts/升档闸门之前：换模型不占验证失败的重试额度，也不要求「有升档路径」。
@@ -834,9 +881,13 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
         return False
     esc = escalate_target(exec_agent, exec_model, attempts_done + 1,
                           _known_agent_ids(), tier=row.get("tier"),
-                          catalog=cat, catalog_checked=checked)
+                          catalog=cat, catalog_checked=checked,
+                          agent_scores=_agent_scores())
     if not esc.get("changed"):
         return False
+    # ⚠ 不在这里写 agent_id / model_planned：真正的换人换模型发生在派发时的
+    # `_resolve_exec_target`（它按 attempts 再算一次 escalate_target）。这里也写就等于
+    # 一跳两档（2026-11-30 自我纠正）。
     db.execute("UPDATE tasks SET status='pending',attempts=?,error=?,verify_reason=?,"
                "spent_ms=?,spent_tokens=?,model=?,finished_at=NULL,updated_at=?"
                " WHERE run_id=? AND task_id=?",
@@ -855,6 +906,29 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
                                       "escalate_reason": esc.get("reason")},
                                      **(detail or {})))
     return True
+
+
+def pick_healthy_agent(current: str, known: set,
+                       perf: Optional[dict] = None,
+                       exclude: Any = ()) -> Optional[str]:
+    """执行者自愈：从**当前可用池**里挑一个最能成功的替身（纯函数）。
+
+    判据顺序：先去掉 current 与显式排除的，再按近 N 天首轮成功率（Wilson 下界）
+    降序；无实测数据时保持声明顺序。全不可换 ⇒ None（调用方不回退就不动）。
+    为什么需要它：旧实现只在「升档」里换 agent，且只看阶梯前两项；执行者被摘牌/
+    CLI 坏掉时，任务会在同一个坏 agent 上反复失败到 attempts 用尽。
+    """
+    banned = {current} | set(exclude or ())
+    cands = [a for a in sorted(known or ()) if a and a not in banned]
+    if not cands:
+        return None
+    if perf:
+        try:
+            import tier_perf as _perf
+            cands = _perf.order(cands, perf)
+        except Exception:  # noqa: BLE001
+            pass
+    return cands[0]
 
 
 def retrieval_block(rep: Dict[str, Any], limit: int = RETRIEVAL_TRIM) -> str:

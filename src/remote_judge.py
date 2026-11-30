@@ -122,14 +122,16 @@ def _post(body: Dict[str, Any], timeout_s: float) -> Dict[str, Any]:
 
 
 def generate(prompt: str, timeout_s: float = TIMEOUT_S,
-             max_tokens: Optional[int] = None) -> Tuple[str, Dict[str, Any]]:
+             max_tokens: Optional[int] = None,
+             model: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     """纯文本生成（`chain_judge` 的 classify / pick、摘要链复用）。返回 `(text, usage)`。
 
     `max_tokens` 缺省用 `GEN_MAX_TOKENS`（4000，与对照口径一致）；**判定**必须显式
     传小的 `MAX_TOKENS`，否则 reasoning 模型的长输出会白烧配额。
+    `model` 缺省用模块 `MODEL`；显式传入用于判官升级（同一提示词换更强模型重判）。
     """
     body = {
-        "model": MODEL, "stream": False, "temperature": 0.1,
+        "model": model or MODEL, "stream": False, "temperature": 0.1,
         "max_tokens": int(max_tokens or GEN_MAX_TOKENS),
         "messages": [{"role": "user", "content": prompt}],
     }

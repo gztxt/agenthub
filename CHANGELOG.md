@@ -1,3 +1,19 @@
+## v0.13.227 — 判官升级 + 执行者自愈（2026-11-30）
+
+**用户令**：「换更大判官 agent 和模型选择也要自愈 智能重试」。
+
+| 项 | 改动 | 判据 |
+|---|---|---|
+| 判官标签≠实体 | `chain_judge.MODEL` 旧值 `qwen2.5:1.5b` 是 Ollama 时代死值；线上 `judge_json.model` 与实际执行的网关模型分叉 | 现从 `remote_judge.MODEL` 派生，实际调用传入同一值 |
+| 判官自愈升级 | 仅 `off_topic`（拦人）方向换强模型重判；任一档摘到证据即 `completed`，记 `escalated_from`/`models_tried`；`completed` 不重判 | `CHAIN_JUDGE_ESCALATE`（默认 `dumate/qwen3.8-max,workbuddy/glm-5.4`）+ `CHAIN_JUDGE_ESCALATE_MAX=2` |
+| 主判官换大 | `.env` `JUDGE_MODEL=workbuddy/deepseek-v4-pro`（实测能对 t8 摘到证据） | `tests/test_judge_escalate_l0.py` 6 条 |
+| 执行者自愈 | 执行者不在派发池 ⇒ 立刻换人（不占 `attempts`）、清 `model_planned` 让新 agent 用自己模型域 | `_schedule_exec_retry` ⓪′ 分支 |
+| 智能排序 | 换人/升档阶梯按近 30 天首轮成功率（Wilson 下界）降序，无数据保持原序 | `tier_perf.agent_perf()` + `tasks_tiers.pick_healthy_agent()` |
+
+**取证**：2026-11-30 对 t7/t8 真实产物做 4 模型 A/B（glm-5.3 / glm-5.4 /
+ deepseek-v4-pro / qwen3.8-max）——同一对输入四个模型结论不一致，默认判官对两个**已交付**
+任务都回 `NONE` ⇒ 单模型把任务判死不可接受，升级链是必需而非舒适项。
+
 ## v0.13.226 — 协同 run 自动续跑（2026-11-30）
 
 **现象**（实测 run `acfcc06995`）：派发中的任务不自动继续、跑到一半中断；整条 run 停在

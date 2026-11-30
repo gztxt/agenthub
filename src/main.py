@@ -129,7 +129,16 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.226"
+VERSION = "0.13.227"
+
+# v0.13.227（2026-11-30）：判官升级 + 执行者自愈（用户令「换更大判官 agent 和模型选择也要自愈、智能重试」）——
+#   ① 判官模型标签与实体统一：`chain_judge.MODEL` 从 `remote_judge.MODEL` 派生（旧值
+#      `qwen2.5:1.5b` 是 Ollama 时代死标签，线上 judge_json 与实际判官分叉）；
+#   ② 判官**自愈升级** `CHAIN_JUDGE_ESCALATE`：只在 `off_topic`（拦人）方向换更强模型重判，
+#      任一档摘到证据即放行；`completed` 不重判（单向，不白烧钱）；
+#   ③ 主模型改 `workbuddy/deepseek-v4-pro`（`.env` JUDGE_MODEL）；
+#   ④ 执行者**自愈**：`_schedule_exec_retry` 发现 agent 不在派发池就换人，不占 attempts；
+#      阶梯与换人按 `tier_perf.agent_perf()` 的 Wilson 下界排序，不靠写死顺序。
 
 # v0.13.226（2026-11-30）：协同 run **自动续跑**（用户报「派发任务不自动继续执行 / 中途中断」）——
 #   ① 依赖交付口径：`submitted` 有产物即算交付（DEP_OK_STATUSES），下游照常派发；

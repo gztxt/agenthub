@@ -73,6 +73,43 @@ def model_perf(days: int = DAYS, min_n: int = MIN_N, db=None) -> Dict[str, Dict[
     return out
 
 
+def agent_perf(days: int = DAYS, min_n: int = MIN_N, db=None) -> Dict[str, Dict[str, float]]:
+    """近 N 天各**执行者**的首轮成败 → `{agent: {n, ok, rate, score}}`（2026-11-30）。
+
+    与 `model_perf` 同口径（首轮 = `attempts` 为 0）：重试成功不得把一个首轮必败的
+    执行者抬上去。用途：升档阶梯/执行者自愈时按**实测成功率**排序，而不是写死
+    `claude-code,codex` 的顺序。数据不够（n < min_n）的 agent 不入表 ⇒ 保持原序。
+    """
+    try:
+        import db as _db
+    except Exception:  # noqa: BLE001 —— 纯增强，导入失败即不排序
+        return {}
+    conn = db or _db
+    try:
+        rows = conn.query(
+            "SELECT COALESCE(NULLIF(agent_id,''),'-') a,"
+            "       COUNT(*) n,"
+            "       SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) ok"
+            "  FROM tasks"
+            " WHERE created_at > datetime('now', ?)"
+            "   AND status IN ('success','failed','blocked')"
+            "   AND COALESCE(attempts,0)=0"
+            " GROUP BY a",
+            ("-%d day" % int(days),))
+    except Exception:  # noqa: BLE001
+        return {}
+    out: Dict[str, Dict[str, float]] = {}
+    for r in rows or []:
+        a = str(r.get("a") or "").strip()
+        n = int(r.get("n") or 0)
+        ok = int(r.get("ok") or 0)
+        if not a or a == "-" or n < min_n:
+            continue
+        out[a] = {"n": n, "ok": ok, "rate": ok / float(n),
+                  "score": round(wilson_lower(ok, n), 6)}
+    return out
+
+
 def order(models, perf: Optional[Dict[str, Dict[str, float]]] = None):
     """按实测分数降序重排；无实测（或分数并列）的保持原序（稳定排序）。"""
     perf = perf or {}

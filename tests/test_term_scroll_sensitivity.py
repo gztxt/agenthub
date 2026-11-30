@@ -240,7 +240,11 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.226"   # 2026-11-30 跟上 main.py（协同自动续跑）
+    CURRENT_VERSION = "0.13.227"   # 2026-11-30 跟上 main.py（判官升级 + 执行者自愈）
+    #: v0.13.227：本轮改的是「判官升级与执行者自愈」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.227"] = (
+        "判官升级", "CHAIN_JUDGE_ESCALATE", "deepseek-v4-pro",
+        "执行者自愈", "agent_perf")
     #: v0.13.226：本轮改的是「协同 run 自动续跑」，不是终端滚动；版本钉照常跟版本号走。
     #: 根因取自实测 run acfcc06995：submitted 被当挂起 + blocked 是终态 + 档位超时当硬墙。
     VERSION_ROOT_CAUSES["0.13.226"] = (

@@ -83,7 +83,23 @@ MAX_CANDIDATES = 4
 #: 排队等待上限（秒）。等不到就别等——这一次不判比把任务拖 100s 好。
 QUEUE_WAIT_S = float(os.getenv("CHAIN_JUDGE_QUEUE_WAIT", "5"))
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-MODEL = os.getenv("CHAIN_JUDGE_MODEL", "qwen2.5:1.5b")
+
+#: 判官模型（2026-11-30 换大）。旧默认 `qwen2.5:1.5b` 是**本机 Ollama 已删除**时代
+#: 留下的死值：remote 后端下它只是**标签**（实际跑 `remote_judge.MODEL`），
+#: 所以线上 judge_json 写着 1.5b、真判官却另有其人 —— 标签与实体分叉是这轮的根因之一。
+#: 现在标签与实体统一从 `remote_judge.MODEL` 派生，可被本变量显式覆盖。
+MODEL = os.getenv("CHAIN_JUDGE_MODEL", "").strip() or remote_judge.MODEL
+
+#: 判官**自愈升级链**（2026-11-30）：只在一个方向上多花钱 —— 判官说 `off_topic`
+#: （=拦人）时，换更强模型重判；任一档摘到证据即按 `completed` 处置。
+#: 反向（`completed`）不升级：那本来就是旧行为，多问一次只白烧钱。
+#: 实测依据（2026-11-30，t7/t8 真实产物）：默认判官 2/2 判 `off_topic` 且 evidence=null；
+#: `workbuddy/deepseek-v4-pro` 2/2 摘到证据 ⇒ 单靠一个模型不可靠是常态。
+ESCALATE_MODELS = [m.strip() for m in os.getenv(
+    "CHAIN_JUDGE_ESCALATE", "dumate/qwen3.8-max,workbuddy/glm-5.4").split(",")
+    if m.strip()]
+#: 最多升几档（含首个升级模型）。判官必须**放弃得快**：拦不下就放行，不把任务拖死。
+ESCALATE_MAX = int(os.getenv("CHAIN_JUDGE_ESCALATE_MAX", "2"))
 
 _SEM = threading.BoundedSemaphore(1)
 
@@ -102,19 +118,22 @@ def _fail(why: str, ms: int = 0, skipped: bool = False) -> Dict[str, Any]:
             "model": None, "evidence": None}
 
 
-def _gen(prompt: str, timeout_s: Optional[float] = None) -> str:
-    """一次文本生成。后端跟随 `local_judge.BACKEND`（默认 remote=deepseek-flash）。
+def _gen(prompt: str, timeout_s: Optional[float] = None,
+         model: Optional[str] = None) -> str:
+    """一次文本生成。后端跟随 `local_judge.BACKEND`（默认 remote=网关模型）。
 
+    `model` 缺省用本模块 `MODEL`；判官升级链传更强模型重判同一提示词。
     异常交给 `_call` 统一处理（主链上必须自包）。Ollama 分支保留但已无服务可用：
     走它必然抛 URLError ⇒ `_fail` ⇒ 调用方按「没判成」走旧行为。
     """
     if local_judge.BACKEND == "remote":
         txt, _usage = remote_judge.generate(
             prompt, timeout_s or TIMEOUT_S,
-            max_tokens=int(os.getenv("CHAIN_JUDGE_MAX_TOKENS", "1200")))
+            max_tokens=int(os.getenv("CHAIN_JUDGE_MAX_TOKENS", "1200")),
+            model=model or MODEL)
         return txt
     body = json.dumps({
-        "model": MODEL, "stream": False, "prompt": prompt,
+        "model": model or MODEL, "stream": False, "prompt": prompt,
         "options": {"temperature": 0.1, "num_ctx": 4096},
     }).encode("utf-8")
     req = urllib.request.Request(OLLAMA_URL + "/api/generate", data=body,
@@ -159,22 +178,51 @@ def classify_output(task: str, output: str,
               "请只从产物里摘录一句能直接证明任务已完成的原文（必须逐字摘录，不许改写）。"
               "如果产物与任务无关、或没有完成，只输出 NONE。"
               % (task, body[:OUTPUT_CHARS]))
-    return _call(_classify_once, prompt, body, timeout_s)
+    return _classify_escalating(prompt, body, timeout_s)
 
 
-def _classify_once(prompt: str, body: str, timeout_s: Optional[float]) -> Dict[str, Any]:
+def _classify_escalating(prompt: str, body: str,
+                         timeout_s: Optional[float]) -> Dict[str, Any]:
+    """判官自愈：先主模型判；仅当它说 `off_topic`（拦人）时换更强模型重判。
+
+    判据（不是拍的）：2026-11-30 实测同一对（任务/产物）在四个模型上结论不一致，
+    默认判官对 t7/t8 两个**实际完成**的任务都给了 `NONE`；`deepseek-v4-pro` 则摘到了证据。
+    模型间分歧是常态 ⇒ 单模型把任务判死不可接受。升级方向刻意单向：
+    `completed` 不重判（那是旧行为，重判只白烧钱）；只有「要拦人」才需要第二意见。
+    """
+    first = _call(_classify_once, prompt, body, timeout_s, None)
+    if first.get("label") != "off_topic" or not first.get("ok"):
+        return first
+    tried = [first.get("model") or MODEL]
+    for m in ESCALATE_MODELS[:max(0, ESCALATE_MAX)]:
+        if m in tried:
+            continue
+        r = _call(_classify_once, prompt, body, timeout_s, m)
+        tried.append(m)
+        if r.get("label") == "completed" and r.get("ok"):
+            r["escalated_from"] = first.get("model") or MODEL
+            r["models_tried"] = tried
+            return r
+    first["models_tried"] = tried
+    first["escalated"] = len(tried) > 1
+    return first
+
+
+def _classify_once(prompt: str, body: str, timeout_s: Optional[float],
+                   model: Optional[str] = None) -> Dict[str, Any]:
     t0 = time.monotonic()
-    txt = _gen(prompt, timeout_s)
+    txt = _gen(prompt, timeout_s, model)
     ms = int((time.monotonic() - t0) * 1000)
+    used = model or MODEL
     if not txt or txt.strip().upper().startswith("NONE"):
         local_judge.record(True, ms, kind="chain")
         return {"ok": True, "label": "off_topic", "evidence": None,
-                "ms": ms, "model": MODEL, "why": "", "skipped": False}
+                "ms": ms, "model": used, "why": "", "skipped": False}
     ev = txt.strip().strip("`\"'“”‘’")
     if _norm(ev) and _norm(ev) in _norm(body):
         local_judge.record(True, ms, kind="chain")
         return {"ok": True, "label": "completed", "evidence": ev[:300],
-                "ms": ms, "model": MODEL, "why": "", "skipped": False}
+                "ms": ms, "model": used, "why": "", "skipped": False}
     # 摘出来的句子产物里没有 ⇒ 幻觉，不能据此判定（也不许当成 off_topic 去拦人）
     local_judge.record(False, ms, "evidence_not_in_output", kind="chain")
     return _fail("摘录不在产物里（疑似幻觉），本次不判", ms=ms)

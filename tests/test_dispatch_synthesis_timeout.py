@@ -126,5 +126,28 @@ class TestChatTimeout(unittest.TestCase):
         self.assertNotIn("ClientTimeout(total=120)", src)
 
 
+class TestSynthesisPick(unittest.TestCase):
+    """结果页的「汇总答案」必须能找到结论（实测 run f5ab16d2f5 的 t7）。"""
+
+    def setUp(self):
+        import tasks
+        self.t = tasks
+
+    def test_leader_written_aggregate_is_picked(self):
+        rows = [{"task_id": "t1", "deps": "[]", "status": "success", "output": "a"},
+                {"task_id": "t7", "deps": '["t1"]', "status": "success",
+                 "output": "汇总正文", "role": "implement"}]
+        self.assertEqual(self.t._pick_synthesis(rows), ("t7", "汇总正文"))
+
+    def test_explicit_t_sum_wins(self):
+        rows = [{"task_id": "t_sum", "deps": '["t1"]', "status": "success",
+                 "output": "sum", "role": "synthesize"},
+                {"task_id": "t1", "deps": "[]", "status": "success", "output": "a"}]
+        self.assertEqual(self.t._pick_synthesis(rows)[0], "t_sum")
+
+    def test_empty_run_does_not_crash(self):
+        self.assertEqual(self.t._pick_synthesis([]), ("", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

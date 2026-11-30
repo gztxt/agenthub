@@ -129,7 +129,40 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.228"
+VERSION = "0.13.231"
+
+# v0.13.231（2026-11-30）：协同「结果」页的汇总答案不再空白（用户问「总结在哪看」）——
+#   ① 病根：结论出口由**前端猜**（只认 `t_sum*` / `role=synthesize`），而 Leader 自己写的
+#      聚合节点实测是 `t7`（role=implement）⇒ run 全绿，结果页仍写「还没有汇总产物」；
+#   ② 修法：`/api/tasks/{id}/summary` 新增 `synthesize_task_id` + `summary_text`（后端唯一口径：
+#      显式汇总 → 唯一叶子且 deps 非空 → 最后一个 success）；前端只读这两个字段；
+#   ③ 汇总不是持久化文件，是现算聚合 + 汇总任务本身的 output；导出/存档仍需另做。
+
+# v0.13.230（2026-11-30）：产物校验支持「子仓根」相对路径（实测 run f5ab16d2f5 的 t6）——
+#   ① 病根：派发 cwd = 工作区根 `/fs/1000/ftp/技术文档`，而任务/执行者把
+#      `docs/optimization-draft.md` 当**仓根**相对路径写进 `技术文档/agenthub/docs/`
+#      （文件真实存在 34KB）⇒ 旧实现只认根下一条路径 ⇒ `missing` + repairable
+#      ⇒ 重试升档 + 下游 blocked，这是第三类假红；
+#   ② 修法：根下不在 ⇒ 在工作区根的直接子目录里找同一相对路径（上限 200 个、只 stat
+#      不递归）；恰好命中 1 处 ⇒ 采信；≥2 处同名 ⇒ `ambiguous` + insufficient（不拿歧义当失败）。
+#      越界检查仍在**回落之前**做，不会 stat 到工作区外。
+
+# v0.13.229（2026-11-30）：适配器超时透传 + runner 静默死亡自愈（实测 run f5ab16d2f5）——
+#   ① 根因一：`main.py` 的 chat_fn lambda 没声明 `timeout_s` ⇒ `_accepts_kwarg` 判 False
+#      ⇒ 适配器一律回落内置 600s，v0.13.226 的外层 1800s 墙钟永远轮不到（死代码），
+#      长任务在第 600s 被拦腰砍断（t2 两次 `timeout(600s)`）；
+#   ② 修法：两处 lambda 补 `timeout_s=None` 并透传，`_call_chat` 改传本次派发的真实
+#      墙钟 `_tout` + 60（adapter 必须晚于外层，归因才落在「超时熔断」而不是 adapter）；
+#   ③ 根因二：`_execute_run` 是 fire-and-forget 协程，一次未捕获异常就静默死掉，
+#      `desired_state=running` 仍在却无人重拉 ⇒ 用户侧「不自动继续」；
+#   ④ 修法：`sweep_stale_tasks` 每 30s 用 `runs_needing_runner()` 自愈重拉，事件 `runner_revive`；
+#   ⑤ 根因三：`/retry`、`/resume`、等待态唤醒只改 status 不动 attempts ⇒ `_command_id_for`
+#      不变 ⇒ 命中上次派发回执 ⇒ 0 秒变 failed（人工重跑被幂等闸吞掉）；
+#   ⑥ 修法：新增 `tasks.dispatch_seq`，人工/唤醒路径 +1 并进 command_id（重启恢复不动它）；
+#   ⑦ 根因四：blocked 复活循环在「全终态 ⇒ return」之后 ⇒ 上游恢复恰是本轮最后动作时就
+#      永远不执行，t6/t7 在 t2 成功后再也不动；
+#   ⑧ 修法：复活前移到收敛判定之前（事件 `blocked_revive`），并让 `runs_needing_runner()`
+#      按数据现状找到「已收敛但 blocked 依赖已全部交付」的 run，每 30s 重拉（paused/cancelled 除外）。
 
 # v0.13.228（2026-11-30）：只读任务的“读目标不存在”不再判失败（实测 run f5ab16d2f5）——
 #   ① artifact 验收新增 strict 口径：写类 / 意图未知（prompt 空）仍按旧严格判定；
@@ -1628,9 +1661,13 @@ async def startup():
     modelcalls_mod.ensure_schema()   # 2026-11-07 模型调用计量表（幂等）
     users_mod.ensure_superadmin()   # 2026-11-07 内置超管 gztxt（幂等；pw 走 HUB_SUPERADMIN_PW env）
     users_mod.seed_menu_items()     # 2026-11-07 菜单配置表首灌（幂等；只插不存在的行）
+    # ⚠ `timeout_s` 必须显式声明并透传（2026-11-30）：`tasks_runner._call_chat` 用
+    # `inspect.signature` 判「这个 chat_fn 收不收 timeout_s」。旧 lambda 没收这个键 ⇒
+    # 判 False ⇒ 适配器一律回落内置 600s ⇒ 外层 1800s 墙钟（v0.13.226）永远轮不到，
+    # 长任务在第 600s 被拦腰砍断（实测 run f5ab16d2f5 的 t2 两次都是 timeout(600s)）。
     tasks_mod.set_context(
-        chat_fn=lambda a, m, s=None, mo=None, tr=None, tag=None, trace_id=None:
-            _chat_dispatch(a, m, s, mo, tr, trace_id=trace_id, tag=tag),
+        chat_fn=lambda a, m, s=None, mo=None, tr=None, tag=None, trace_id=None, timeout_s=None:
+            _chat_dispatch(a, m, s, mo, tr, trace_id=trace_id, tag=tag, timeout_s=timeout_s),
         # 派发目标取**可执行池**而非菜单：① `AgentDiscovery` 从来没有
         # `all_configs()`（2026-10-27 实弹 500 的根因，单测因注入假 ctx 全绿）；
         # ② 菜单里 20 张卡只有 claude/jcode 能真跑 chat()，把菜单当池子
@@ -1669,8 +1706,8 @@ async def startup():
     _spawn(mcpgw_mod.mcpregistry.sync_loop())
     cronjobs_mod.ensure_schema()
     cronjobs_mod.set_context(
-        chat_fn=lambda a, m, s=None, mo=None, tr=None, tag=None, trace_id=None:
-            _chat_dispatch(a, m, s, mo, tr, trace_id=trace_id, tag=tag))
+        chat_fn=lambda a, m, s=None, mo=None, tr=None, tag=None, trace_id=None, timeout_s=None:
+            _chat_dispatch(a, m, s, mo, tr, trace_id=trace_id, tag=tag, timeout_s=timeout_s))
     cronjobs_mod.start_engine()
     # 外框统一注入代理（用户 09-20 方案 b）：:3103 → qwenpaw :8088，HTML 出栈前插 <style>。
     # 起不来也不能影响 hub 本体：裹 try/except，顶多外框不统一（嵌入视图仍直连可用）。

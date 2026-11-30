@@ -99,6 +99,12 @@ _TASK_COLUMNS_EXTRA = (
     # 这避免误杀 120-590s 的合法长任务（本轮实测有 15 个成功任务跑在这个区间）。
     ("last_progress_at", "TEXT"),
     ("last_cpu_ticks", "INTEGER"),
+    # 2026-11-30：人工重跑 / 等待态唤醒的**派发序号**。
+    #   病根：`_command_id_for` 只带 (run,task,attempt,model)，而 `/retry`、`/resume`、
+    #   等待态唤醒都只是把 status 改回 pending，attempts 不动 ⇒ 重跑命中上一次的派发
+    #   回执 ⇒ 任务当场被写成 failed（实测 t2 点「继续执行」后 0 秒变 failed）。
+    #   这个序列只在**人工/唤醒路径** +1；重启恢复刻意不动它，以保证「重启只派一次」。
+    ("dispatch_seq", "INTEGER DEFAULT 0"),
     # —— 2026-11-29 第三轮协同：计划契约 ——
     # 不是「多存几个字段」，而是把《任务拆解与执行》里的五要素落到可判定的列：
     # 产物路径、验收条件、回退、checkpoint。没有它们，success 只能靠 nonempty 文本。
@@ -280,6 +286,12 @@ def resume_expired_waits(now: Optional[str] = None) -> int:
       而不是无限期地当一个看似正常的中间态。
     """
     now = now or _tiers._now()
+    # 存量库可能还没补 `dispatch_seq`（新版本首次派发才 ALTER）⇒ 先幂等补齐，
+    # 否则这里是**静默失败**：异常被 sweep 的 try/except 吞掉，等待态永远不会自愈。
+    try:
+        ensure_task_columns()
+    except Exception:  # noqa: BLE001 — 补列失败走旧行为（不静默改结论）
+        pass
     ph = ",".join("?" * len(_tiers.PARKED_STATUSES))
     rows = db.query("SELECT run_id, task_id, wake_count FROM tasks"
                     " WHERE status IN (%s) AND wait_until IS NOT NULL AND wait_until <= ?" % ph,
@@ -295,12 +307,61 @@ def resume_expired_waits(now: Optional[str] = None) -> int:
                         r["run_id"], r["task_id"]))
         else:
             db.execute("UPDATE tasks SET status='pending',error=NULL,wait_until=NULL,"
-                       "wake_count=COALESCE(wake_count,0)+1,updated_at=?"
+                       "wake_count=COALESCE(wake_count,0)+1,"
+                       "dispatch_seq=COALESCE(dispatch_seq,0)+1,updated_at=?"
                        " WHERE run_id=? AND task_id=?", (now, r["run_id"], r["task_id"]))
             resumed_runs.add(r["run_id"])
     for rid in resumed_runs:
         _start_runner(rid)
     return len(rows)
+
+
+def runs_needing_runner() -> list:
+    """有活干、期望在跑、但**没有活着的 runner 协程**的 run（自愈候选）。
+
+    为什么需要（2026-11-30）：`_execute_run` 是 fire-and-forget 协程，一次未捕获
+    异常（DB 忙 / 适配器意外）就让它静默死掉，而 run 行的 `desired_state` 仍是
+    `running`、任务仍是 pending/running ⇒ 没有任何路径会重新拉起它。用户侧看到的
+    就是「协同任务中途不跑了，也不自己继续」，只能重启 hub 或手点重试。
+
+    只认 `desired_state='running'`：正常收敛的 run 在 return 前被置 `done`；暂停/取消、
+    等待态分别是 `paused`/`cancelled`/`waiting`，都不在自愈面内（重启也不续）。
+    """
+    try:
+        rows = db.query(
+            "SELECT DISTINCT t.run_id FROM tasks t JOIN task_runs r ON r.run_id=t.run_id"
+            " WHERE t.status IN ('pending','running')"
+            " AND COALESCE(r.desired_state,'')='running'")
+    except Exception:  # noqa: BLE001 — 旧库/列缺失：不自愈也不报错
+        return []
+    out = {r["run_id"] for r in rows}
+    # 另一种停摆：run 已收敛（desired_state=done）但仍有 `上游失败` 的 blocked 行，
+    # 而它们的依赖现在全部交付（人工 accept / 修复重跑之后）。只靠循环内复活救不了 ——
+    # 收尾后那个循环已经不在了。这里按**数据现状**找出它们并重拉一次：
+    # 真的还有上游失败 ⇒ 重拉的循环会立即重新置 blocked，不会假绿。
+    try:
+        blocked = db.query("SELECT t.run_id,t.task_id,t.deps,COALESCE(r.desired_state,'') ds"
+                           " FROM tasks t LEFT JOIN task_runs r ON r.run_id=t.run_id"
+                           " WHERE t.status='blocked' AND t.error='上游失败'")
+        if blocked:
+            st = {(r["run_id"], r["task_id"]): r["status"]
+                  for r in db.query("SELECT run_id,task_id,status FROM tasks")}
+            for r in blocked:
+                if r.get("ds") in ("paused", "cancelled"):
+                    continue   # 人主动停的 run 不擅自拉起
+                deps = json.loads(r["deps"] or "[]")
+                if deps and all(st.get((r["run_id"], d)) in _tiers.DEP_OK_STATUSES
+                                for d in deps):
+                    out.add(r["run_id"])
+    except Exception:  # noqa: BLE001 — 增强路径：解析/查询失败就当没发现
+        pass
+    live_out = []
+    for rid in out:
+        t = _runners.get(rid)
+        if t is not None and not t.done():
+            continue
+        live_out.append(rid)
+    return live_out
 
 
 def _start_runner(run_id: str):
@@ -357,7 +418,8 @@ def _third_param_name(fn) -> str:
 
 
 async def _call_chat(chat_fn, agent_id: str, prompt: str, tag: str,
-                     model: Optional[str], tier=None, trace_id: Optional[str] = None):
+                     model: Optional[str], tier=None, trace_id: Optional[str] = None,
+                     exec_timeout_s: Optional[float] = None):
     """按 chat_fn 的实际签名决定要不要把选型模型/派发标签传下去。
 
     传不下去时**不报错**（拆解意图不等于执行契约），但这条事实是可查的：
@@ -374,7 +436,14 @@ async def _call_chat(chat_fn, agent_id: str, prompt: str, tag: str,
     kw: Dict[str, Any] = {}
     if _accepts_kwarg(chat_fn, "timeout_s"):
         # 2026-11-03 缺陷1：adapter 侧超时按档位走（tier 未知 ⇒ 回落 TASK_TIMEOUT_S）。
-        kw["timeout_s"] = _timeout_s_for(tier) + 30
+        # 2026-11-30 缺陷5（本轮）：**必须用本次派发的真实墙钟** `_tout`（无预算时
+        # = TASK_HARD_TIMEOUT_S=1800），而不是档位超时（t3=900）。旧写法让 adapter
+        # 的 900+30 先杀，外层 1800 永远不触发 ⇒ v0.13.226 的「墙钟兜底」是死代码。
+        # 余量 60s：adapter 必须晚于外层 `wait_for`，这样归因落在「超时熔断 Ns」而不是
+        # 「adapter 超时」——后者会被误读成执行者的错。
+        base = exec_timeout_s if (exec_timeout_s or 0) > 0 else _timeout_s_for(tier)
+        margin = 60 if exec_timeout_s else 30
+        kw["timeout_s"] = base + margin
     third = _third_param_name(chat_fn)
     # 第三方 chat_fn 的第三位有的叫 session_id、有的叫 trace_id：按名字给值，
     # 否则「tag 占位 + trace_id 关键字」会在 `trace_id` 形参上撞成 TypeError。
@@ -983,7 +1052,8 @@ async def _run_task(run_id: str, row: dict):
         result = await asyncio.wait_for(
             _call_chat(chat_fn, exec_agent, prompt,
                        f"task-{row['trace_id']}-{row['task_id']}",
-                       exec_model, row.get("tier"), trace_id=row.get("trace_id")),
+                       exec_model, row.get("tier"), trace_id=row.get("trace_id"),
+                       exec_timeout_s=_tout),
             timeout=_tout)
         dur = int((asyncio.get_event_loop().time() - t0) * 1000)
         spent_tokens = int(((result.get("usage") or {}).get("total_tokens")) or 0)
@@ -1104,6 +1174,38 @@ async def _execute_run(run_id: str):
         while True:
             rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at", (run_id,))
             status = {r["task_id"]: r["status"] for r in rows}
+            # ── 上游恢复 ⇒ 被阻塞的下游自动复活（2026-11-30）────────────────
+            # `blocked` 属终态集合，此前只有 `POST /retry` 能解 ⇒ 上游一失败，整条 run
+            # 永久停在 blocked/pending（实测 acfcc06995：t1 超时后 t2..t11 全死）。
+            # 这里每轮重算：依赖已全部交付（success/submitted）的 blocked 行回 pending。
+            # 只复活 error='上游失败' 的行 —— 其他 blocked（人工否决/契约不满足）保持原样。
+            #
+            # ⚠ 位置必须在「收敛判定」**之前**（2026-11-30 实测 run f5ab16d2f5）：放到后面时，
+            # 上游恢复恰好是本轮最后一个动作 ⇒ `finished` 先为 True ⇒ 直接 return，
+            # 复活循环永远不执行 ⇒ t6/t7 在 t2 成功后再也不动（用户侧：上游好了下游还不动）。
+            self_healed = 0
+            for r in rows:
+                if r["status"] != "blocked":
+                    continue
+                if (r.get("error") or "") != "上游失败":
+                    continue
+                deps = json.loads(r["deps"] or "[]")
+                if not deps:
+                    continue
+                if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
+                    db.execute("UPDATE tasks SET status='pending',error=NULL,"
+                               "finished_at=NULL,updated_at=? WHERE run_id=? AND task_id=?",
+                               (_tiers._now(), run_id, r["task_id"]))
+                    status[r["task_id"]] = "pending"
+                    # 本轮 `rows` 是派发循环的唯一输入：不同步改它 ⇒ 下一段还会按旧
+                    # status='blocked' 跳过，随后被「无法调度(疑似悬挂)」误杀。
+                    r["status"] = "pending"
+                    r["error"] = None
+                    self_healed += 1
+            if self_healed:
+                db.log_profile_event("task_run", "runner", "blocked_revive", 0,
+                                     trace_id=run_id,
+                                     detail={"run": run_id, "revived": self_healed})
             finished = all(s in _tiers.TERMINAL_STATUSES for s in status.values())
             if finished:
                 # 2026-10-27 全链路编排：收敛后若本轮声明了 `auto_rounds`，在这里接下一轮。
@@ -1131,28 +1233,7 @@ async def _execute_run(run_id: str):
                 except Exception:  # noqa: BLE001 — 回收失败不得带倒 run 收尾
                     pass
                 return
-            # ── 上游恢复 ⇒ 被阻塞的下游自动复活（2026-11-30）────────────────
-            # `blocked` 属终态集合，此前只有 `POST /retry` 能解 ⇒ 上游一失败，整条 run
-            # 永久停在 blocked/pending（实测 acfcc06995：t1 超时后 t2..t11 全死）。
-            # 这里每轮重算：依赖已全部交付（success/submitted）的 blocked 行回 pending。
-            # 只复活 error='上游失败' 的行 —— 其他 blocked（人工否决/契约不满足）保持原样。
-            for r in rows:
-                if r["status"] != "blocked":
-                    continue
-                if (r.get("error") or "") != "上游失败":
-                    continue
-                deps = json.loads(r["deps"] or "[]")
-                if not deps:
-                    continue
-                if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
-                    db.execute("UPDATE tasks SET status='pending',error=NULL,"
-                               "finished_at=NULL,updated_at=? WHERE run_id=? AND task_id=?",
-                               (_tiers._now(), run_id, r["task_id"]))
-                    status[r["task_id"]] = "pending"
-                    # 本轮 `rows` 是派发循环的唯一输入：不同步改它 ⇒ 下一段还会按旧
-                    # status='blocked' 跳过，随后被「无法调度(疑似悬挂)」误杀。
-                    r["status"] = "pending"
-                    r["error"] = None
+            # ── 上游恢复的复活已在收敛判定之前完成（见循环顶部），这里不重复 ──
             for r in rows:
                 if r["task_id"] in live or r["status"] != "pending":
                     continue
@@ -1335,7 +1416,8 @@ def _command_id_for(run_id: str, row: dict) -> str:
     """
     attempt = int(row.get("attempts") or 0)
     model = str(row.get("model_planned") or row.get("model_choice") or "-")
-    return "task-dispatch:%s:%s:%d:%s" % (run_id, row["task_id"], attempt, model)
+    seq = int(row.get("dispatch_seq") or 0)
+    return "task-dispatch:%s:%s:%d:%s:%d" % (run_id, row["task_id"], attempt, model, seq)
 
 
 def claim_command(command_id: str, run_id: str, action: str) -> Tuple[bool, dict]:
@@ -1438,5 +1520,11 @@ async def sweep_stale_tasks():
             # §7-②：等待态自愈（过期唤醒 / 到顶失败）——挂在这里是为了共用这个已有的心跳，
             # 不为等待态另起一个 loop。
             resume_expired_waits()
+            # 2026-11-30：runner 协程静默死掉 ⇒ 自动续跑。与上面「超时兜底」同一个心跳，
+            # 不另起 loop；已有活着的 runner 的 run 不会被重复拉起（runs_needing_runner 过滤）。
+            for rid in runs_needing_runner():
+                _start_runner(rid)
+                db.log_profile_event("task_run", "sweep", "runner_revive", None,
+                                     trace_id=rid, detail={"run": rid})
         except Exception:  # noqa: BLE001
             pass

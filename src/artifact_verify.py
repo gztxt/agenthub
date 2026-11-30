@@ -99,6 +99,43 @@ def _inside(root: Path, p: Path) -> bool:
         return False
 
 
+#: 子仓回落的扫描上限（工作区根的直接子目录数）。只 stat 不递归，防扫大盘。
+_MAX_SUBDIRS = 200
+
+
+def _resolve(rel: str, root: Path):
+    """相对路径 → (命中的绝对路径, 同名额)。
+
+    为什么需要第二层（2026-11-30 实测 run `f5ab16d2f5` 的 t6）：派发 cwd 是工作区根
+    `/fs/1000/ftp/技术文档`，而任务与执行者把 `docs/optimization-draft.md` 当**仓根**
+    相对路径写进了 `技术文档/agenthub/docs/`（文件真实存在 34KB）。旧实现只认根下一条
+    路径 ⇒ 判 `missing` + repairable ⇒ 重试升档 + 下游 blocked，**又一次假红**。
+
+    口径：根下不在 ⇒ 在工作区根的直接子目录里找**同一相对路径**；
+    恰好命中 1 处 ⇒ 采信；命中 ≥2 处（同名歧义）⇒ 返回 None + 多说一句，
+    调用方按「判不了」处理（不拿歧义当失败）。
+    """
+    direct = root / rel
+    if direct.exists():
+        return direct, False
+    hits = []
+    try:
+        children = sorted(p for p in root.iterdir() if p.is_dir()
+                          and not p.name.startswith("."))[:_MAX_SUBDIRS]
+    except OSError:
+        children = []
+    for d in children:
+        cand = d / rel
+        try:
+            if cand.exists():
+                hits.append(cand)
+        except OSError:  # noqa: BLE001 — 单个子目录不可读不影响其余
+            continue
+    if len(hits) == 1:
+        return hits[0], False
+    return None, len(hits) > 1
+
+
 def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = None,
           prompt: Optional[str] = None) -> dict:
     """校验声明的产物。返回 verifier 形状的 verdict。
@@ -120,22 +157,33 @@ def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = Non
     strict = (not prompt_given) or write_task
     gaps: List[dict] = []
     absent: List[str] = []
+    ambiguous: List[str] = []
     touched = 0
     seen = 0
     for rel in paths:
         target = Path(rel)
-        if not target.is_absolute():
+        is_abs = target.is_absolute()
+        if not is_abs:
             target = root / rel
         if not _inside(root, target):
             return _verdict(STATUS_INSUFFICIENT,
                             [_gap("escape", "%s 解析后不在工作区内" % rel)],
                             False, "产物路径越界，判不了")
         if not target.exists():
-            if strict:
+            resolved, is_amb = (None, False)
+            if not is_abs:
+                resolved, is_amb = _resolve(rel, root)
+            if is_amb:
+                ambiguous.append(rel)       # 同名多处：不拿歧义当失败
+                continue
+            if resolved is not None:
+                target = resolved
+            elif strict:
                 gaps.append(_gap("missing", "%s 不存在" % rel))
+                continue
             else:
                 absent.append(rel)          # 只读：“文件本来就不在”也是一条结论
-            continue
+                continue
         seen += 1
         try:
             size = target.stat().st_size if target.is_file() else 1
@@ -159,6 +207,12 @@ def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = Non
                               "只读任务声明的读目标一个都不在：%s（不判失败）"
                               % ", ".join(absent[:5]))],
                         False, "读目标缺失不可作为反证，交回文本判据")
+    if ambiguous and not seen:
+        return _verdict(STATUS_INSUFFICIENT,
+                        [_gap("ambiguous",
+                              "声明的产物在多个子目录下同名：%s（不判失败）"
+                              % ", ".join(ambiguous[:5]))],
+                        False, "同名歧义不可作为反证，交回文本判据")
     return _verdict(STATUS_PASS, [], False,
                     "产物齐全（%d 个路径，%d 个在任务内更新）" % (seen, touched))
 

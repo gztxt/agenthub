@@ -240,7 +240,17 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.228"   # 2026-11-30 跟上 main.py（只读任务缺读目标不判失败）
+    CURRENT_VERSION = "0.13.231"   # 2026-11-30 跟上 main.py（汇总答案后端归一）
+    #: v0.13.231：本轮改的是「结果页汇总出口」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.231"] = (
+        "synthesize_task_id", "summary_text", "t_sum", "结论出口", "f5ab16d2f5")
+    #: v0.13.230：本轮改的是「产物路径解析」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.230"] = (
+        "子仓根", "optimization-draft.md", "ambiguous", "直接子目录", "f5ab16d2f5")
+    #: v0.13.229：本轮改的是「超时链路与 runner 自愈」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.229"] = (
+        "timeout_s", "_accepts_kwarg", "600s", "runner_revive",
+        "runs_needing_runner", "f5ab16d2f5")
     #: v0.13.228：本轮改的是「artifact 验收的 strict 口径」，不是终端滚动。
     VERSION_ROOT_CAUSES["0.13.228"] = (
         "读目标不存在", "insufficient", "strict", "假红", "f5ab16d2f5")

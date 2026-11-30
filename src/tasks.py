@@ -1030,6 +1030,50 @@ async def get_run(run_id: str):
             "rounds_ceiling": _tiers.ROUNDS_CEILING}
 
 
+def _pick_synthesis(rows: list):
+    """从一条 run 的任务行里挑出「结论出口」（汇总答案的载体）。
+
+    优先顺序（与前端旧实现兼容，但只在这一处定义）：
+      ① `role='synthesize'` 或 id 以 `t_sum` 开头（ensure_synthesis 落的汇总节点）；
+      ② **唯一叶子且 deps 非空**（Leader 自己写的聚合节点——实测 run f5ab16d2f5 的收尾
+         任务是 `t7`，role 写的是 implement，旧前端只认 t_sum/role ⇒ 结果页写「还没有
+         汇总产物」，人看不到结论）；
+      ③ 最后一个 success 的任务（至少别让用户看到空白）。
+    返回 `(task_id, text)`；无可用 ⇒ `("", "")`。
+    """
+    if not rows:
+        return "", ""
+
+    def _text(r):
+        return str((r.get("output") or r.get("error") or "") or "")
+
+    def _deps(r):
+        d = r.get("deps") or "[]"
+        if isinstance(d, str):
+            try:
+                d = json.loads(d)
+            except (ValueError, TypeError):
+                d = []
+        return d or []
+
+    for r in rows:
+        tid = str(r.get("task_id") or "")
+        if str(r.get("role") or "") == "synthesize" or tid.startswith("t_sum"):
+            return tid, _text(r)
+    depended = set()
+    for r in rows:
+        for d in _deps(r):
+            depended.add(d)
+    leaves = [r for r in rows if r.get("task_id") not in depended]
+    if len(leaves) == 1 and _deps(leaves[0]):
+        return str(leaves[0]["task_id"]), _text(leaves[0])
+    ok = [r for r in rows if str(r.get("status") or "") == "success"]
+    if ok:
+        last = sorted(ok, key=lambda r: str(r.get("finished_at") or r.get("updated_at") or ""))[-1]
+        return str(last["task_id"]), _text(last)
+    return "", ""
+
+
 @router.get("/api/tasks/{run_id}/summary")
 async def run_summary(run_id: str):
     """一条 run 的收尾口径：进度 / 三桶成功 / 成本三态 / 证据 / 失败桶。
@@ -1047,6 +1091,7 @@ async def run_summary(run_id: str):
     credits = cost_usd = 0.0
     exact = approx = unmatched = 0
     flash_n = 0
+    synth_id, synth_text = _pick_synthesis(rows)
     for r in rows:
         st = str(r.get("status") or "")
         counts[st] = counts.get(st, 0) + 1
@@ -1104,6 +1149,7 @@ async def run_summary(run_id: str):
             "flash": {"observed": flash_n, "total": total,
                       "ratio": round(flash_n / total, 3) if total else None},
             "failures": failures, "evidence": evidence,
+            "synthesize_task_id": synth_id, "summary_text": synth_text,
             "max_rounds": (run.get("max_rounds") or _tiers.MAX_ROUNDS),
             "rounds_ceiling": _tiers.ROUNDS_CEILING}
 
@@ -1130,12 +1176,19 @@ async def retry_run(run_id: str, body: RetryIn):
     sql_where = ("run_id=? AND task_id=?" if body.task_id
                  else "run_id=? AND status IN ('failed','blocked')")
     args = (run_id, body.task_id) if body.task_id else (run_id,)
+    # 存量 run 可能还没补 `dispatch_seq` 列（它在新版本首次派发时才 ALTER）——
+    # 不在这里补，人工重跑会在 UPDATE 上直接炸 no such column。幂等且内存缓存。
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001 — 补列失败交给后续 UPDATE 报错，不静默改行为
+        pass
     rows = db.query("SELECT * FROM tasks WHERE " + sql_where, args)
     reassigned = []
     for row in rows:
         now = _tiers._now()
         if not body.reassign:
-            db.execute("UPDATE tasks SET status='pending',error=NULL,updated_at=? "
+            db.execute("UPDATE tasks SET status='pending',error=NULL,"
+                       "dispatch_seq=COALESCE(dispatch_seq,0)+1,updated_at=? "
                        "WHERE run_id=? AND task_id=?", (now, run_id, row["task_id"]))
             continue
         nxt = _tiers.reassign_for_retry(row)
@@ -1146,6 +1199,7 @@ async def retry_run(run_id: str, body: RetryIn):
             "UPDATE tasks SET status='pending',error=NULL,updated_at=?,"
             " agent_id=?,model_planned=?,model=NULL,model_sent=NULL,"
             " tier=?,tier_reason=?,attempts=?,models_tried=?,"
+            " dispatch_seq=COALESCE(dispatch_seq,0)+1,"
             " escalated_from_agent=?,escalated_from_model=?"
             " WHERE run_id=? AND task_id=?",
             (now, nxt["agent_id"], (nxt["model"] or None), nxt.get("tier"),
@@ -1227,10 +1281,15 @@ def requeue_waiting(run_id: str) -> int:
     「有界」就名存实亡。
     """
     now = _tiers._now()
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001 — 同上：补列失败不静默改行为
+        pass
     ph = ",".join("?" * len(_tiers.PARKED_STATUSES))
     return db.execute(
         "UPDATE tasks SET status='pending',error=NULL,wait_until=NULL,"
-        "wake_count=COALESCE(wake_count,0)+1,updated_at=? "
+        "wake_count=COALESCE(wake_count,0)+1,"
+        "dispatch_seq=COALESCE(dispatch_seq,0)+1,updated_at=? "
         "WHERE run_id=? AND status IN (%s)" % ph,
         (now, run_id, *_tiers.PARKED_STATUSES))
 

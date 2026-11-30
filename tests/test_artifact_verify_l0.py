@@ -149,6 +149,40 @@ class TestSwitch(unittest.TestCase):
                 os.environ["HUB_VERIFY_ARTIFACTS"] = old
 
 
+class TestSubrepoRoot(unittest.TestCase):
+    """任务把 `docs/x.md` 当**仓根**相对路径写进子目录时不得判 missing（实测 t6）。"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.root = Path(self.td.name)
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def _write(self, rel):
+        p = self.root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ok")
+        return p
+
+    def test_falls_back_to_the_only_subrepo_hit(self):
+        self._write("agenthub/docs/draft.md")
+        v = av.check(["docs/draft.md"], cwd=self.root, prompt="写入 docs/draft.md",
+                     since=time.time() - 60)
+        self.assertEqual(v["status"], av.STATUS_PASS, v)
+
+    def test_same_name_in_two_subrepos_is_insufficient_not_fail(self):
+        self._write("a/docs/draft.md")
+        self._write("b/docs/draft.md")
+        v = av.check(["docs/draft.md"], cwd=self.root, prompt="写入 docs/draft.md")
+        self.assertEqual(v["status"], av.STATUS_INSUFFICIENT, v)
+        self.assertIn("ambiguous", [g["id"] for g in v["gaps"]])
+
+    def test_truly_absent_still_fails_for_write_task(self):
+        v = av.check(["docs/nope.md"], cwd=self.root, prompt="写入 docs/nope.md")
+        self.assertEqual(v["status"], av.STATUS_FAIL)
+
+
 class TestVerdictShape(unittest.TestCase):
     def test_shape_matches_verifier(self):
         v = av.check(None)

@@ -463,8 +463,15 @@ function cbRenderResult(sum, detail) {
   var host = $('cbResultBody');
   if (!host) return;
   var tasks = (detail && detail.tasks) || [];
-  var synth = tasks.find(function (t) { return t.id && t.id.indexOf('t_sum') === 0; })
+  // 结论出口由**后端**给定（/summary 的 synthesize_task_id + summary_text）：
+  // 旧前端只认 `t_sum*` / role=synthesize，而 Leader 自己写的聚合节点常常是 `t7`
+  // 且 role=implement ⇒ 跑完了还写「还没有汇总产物」（实测 run f5ab16d2f5）。
+  var synthId = sum.synthesize_task_id || '';
+  var synth = (synthId && tasks.find(function (t) { return t.task_id === synthId; }))
+    || tasks.find(function (t) { return t.id && t.id.indexOf('t_sum') === 0; })
     || tasks.find(function (t) { return t.role === 'synthesize'; });
+  var synthText = sum.summary_text
+    || (synth && (synth.output || synth.error)) || '';
   var s = sum.success || {}, c = sum.cost || {}, f = sum.flash || {};
   var html = '<div style="padding:8px 12px">'
     + '<span class="cb-badge ok">成功 ' + (s.n || 0) + '</span> '
@@ -476,8 +483,9 @@ function cbRenderResult(sum, detail) {
     + '<span class="cb-badge ' + ((c.unmatched || 0) ? 'warn' : '') + '">未回填 ' + (c.unmatched || 0) + '</span> '
     + '<span class="cb-badge">flash ' + (f.ratio == null ? '?' : Math.round(f.ratio * 100) + '%') + '</span>'
     + '</div>';
-  html += '<div class="cb-result-h">汇总答案</div>';
-  html += '<div class="cb-result-pre">' + cbEsc((synth && (synth.output || synth.error)) || '（还没有汇总产物）') + '</div>';
+  html += '<div class="cb-result-h">汇总答案'
+    + (synthId ? ' <span class="hint">(' + cbEsc(synthId) + ')</span>' : '') + '</div>';
+  html += '<div class="cb-result-pre">' + cbEsc(synthText || '（还没有汇总产物）') + '</div>';
   if ((sum.failures || []).length) {
     html += '<div class="cb-result-h">失败 / 阻塞</div>';
     html += '<div class="cb-result-pre">' + sum.failures.map(function (x) {

@@ -1,3 +1,59 @@
+## v0.13.231 — 结果页汇总答案不再空白（2026-11-30）
+
+**用户问**：「任务执行完成后是否有任务总结，总结在哪里看」。实测 run `f5ab16d2f5` 全绿后，
+协同页「结果」页签仍写「（还没有汇总产物）」—— 总结其实有，是前端找不到它。
+
+| 根因 | 证据 | 修法 |
+|---|---|---|
+| 结论出口由前端猜 | 只认 `t_sum*` / `role=synthesize`；该 run 的聚合节点是 `t7`、role=`implement` | `/summary` 新增 `synthesize_task_id` + `summary_text`：显式汇总 → 唯一叶子且 deps 非空 → 最后一个 success |
+| 前端两处分叉 | `18-collab.js` 两处各自找 synth | 只读后端两个字段，旧逻辑降为回退 |
+
+**在哪里看**（回答用户）：协同页 → 「结果」页签 → 「汇总答案」（标题旁会显示来源任务 id，如 `t7`）；
+机读走 `GET /api/tasks/{run_id}/summary` 的 `summary_text`。⚠ 汇总**没有持久化文件**，
+是现算聚合 + 汇总任务的 output；要归档得另存。
+
+**判据**：`tests/test_dispatch_synthesis_timeout.py` 新增 3 条（t7 形态能选中 / t_sum 优先 /
+空 run 不炸）；`test_hubjs_split` 11 条保拼接一致。
+
+## v0.13.230 — 产物校验支持「子仓根」相对路径（2026-11-30）
+
+**现象**（同一条 run `f5ab16d2f5` 自动复活后的 t6）：执行者把 `docs/optimization-draft.md`
+当**仓根**路径写进 `技术文档/agenthub/docs/`（文件真实存在 34KB），校验却按工作区根
+`/fs/1000/ftp/技术文档` 找 ⇒ 判 `missing` ⇒ 重试升档 + t7 blocked。这是第三类假红。
+
+| 根因 | 证据 | 修法 |
+|---|---|---|
+| 产物校验只认一个固定根 | 文件在 `agenthub/docs/`，`技术文档/docs/` 不存在 | 根下不在 ⇒ 在工作区根的直接子目录中找同一相对路径（≤200 个，只 stat 不递归） |
+| 同名多处 | — | 恰好 1 处 ⇒ 采信；≥2 处 ⇒ `ambiguous` + `insufficient`（不拿歧义当失败） |
+| 越界 | — | `_inside` 检查仍在回落**之前**，不 stat 到工作区外 |
+
+**判据**：`tests/test_artifact_verify_l0.py` 新增 3 条（唯一子仓命中 ⇒ pass / 同名两处 ⇒ insufficient /
+真缺失仍 fail）。原 4 条只读口径不动。
+
+## v0.13.229 — 适配器超时透传 + runner 静默死亡自愈（2026-11-30）
+
+**现象**（同一句用户报障的第三轮回溯，实测 run `f5ab16d2f5`）：任务跑到 600s 整被砍断
+（t2 `timeout(600s)：进程组已终止`），下游 t6/t7 全 `blocked`；且一旦 runner 协程意外退出，
+没有任何路径会把它拉起来 —— 用户侧就是「不自动继续、跑到一半中断」。
+
+| 根因 | 证据 | 修法 |
+|---|---|---|
+| `main.py` 的 `chat_fn` lambda 没声明 `timeout_s` | `_accepts_kwarg` 判 False ⇒ 适配器一律回落内置 600s；v0.13.226 的外层 1800s 墙钟永远轮不到（死代码） | 两处 lambda 补 `timeout_s=None` 并透传 `_chat_dispatch` |
+| `_call_chat` 传的是**档位**超时（t3=900+30） | 即使透传成功，adapter 930s 先杀，外层 1800 仍不触发 | 改传本次派发的真实墙钟 `_tout + 60`（adapter 必须晚于外层） |
+| runner 协程 fire-and-forget | `_execute_run` 一次未捕获异常就静默死掉，`desired_state` 仍是 `running`，无人重拉 | `sweep_stale_tasks` 每 30s 自愈：`runs_needing_runner()` + `_start_runner`，事件 `runner_revive` |
+| 人工重跑被回执吞掉 | `/retry`、`/resume`、等待态唤醒只改 status，`attempts` 不动 ⇒ `_command_id_for` 不变 ⇒ 命中上次派发回执 ⇒ 任务 0 秒变 failed（实测 t2 点「继续执行」后当场 failed） | 新增 `tasks.dispatch_seq`：人工/唤醒路径 +1 并进 command_id；**重启恢复不动它**，仍只派一次 |
+| blocked 复活被收敛判定抢跑 | 复活循环放在「全终态 ⇒ return」之后 ⇒ 上游恢复恰是本轮最后动作时（t2 成功瞬间）直接 return，t6/t7 永停 | 复活循环前移到收敛判定**之前**；事件 `blocked_revive` |
+| 已收敛 run 的 blocked 无人再拉 | 循环已退出，`desired_state=done` ⇒ 只有人工点重试才动 | `runs_needing_runner()` 按数据现状找「blocked 且依赖已全交付」的 run，每 30s 重拉（`paused`/`cancelled` 除外） |
+
+**判据**：`tests/test_task_continue_l0.py` 新增 9 条（无 runner 的 running run 被复活 / 有活 runner 不重复拉起 /
+`done` 不在自愈面 / 已收敛但有可复活 blocked ⇒ 重拉 / paused 不拉 / adapter 超时 > 外层 1800 /
+人工重跑拿新 command_id / 重启重放仍去重 / 上游最后恢复也复活）；`tests/test_dispatch_synthesis_timeout.py` 原 6 条不动。
+
+**生产取证**（v0.13.229 重启后）：对 `f5ab16d2f5` 的 t2 点「继续执行」——旧版本 0 秒变 failed（回执命中），
+本次 `running → success`，**实际跑 402s**。⚠ 该次未穿过 600s，所以 `timeout(600s)` 这道墙的
+**生产级**证明仍待一个真长任务（单测已钉住 adapter 超时 1860 > 外层 1800）。
+真止损仍是心跳判据（CPU ticks 120s 不增长），墙钟只是兜底。
+
 ## v0.13.228 — 只读任务的“读目标不存在”不判失败（2026-11-30）
 
 **现象**（实测 run `f5ab16d2f5`，v0.13.227 之后）：t1/t3 交了完整分析报告，却因计划声明的

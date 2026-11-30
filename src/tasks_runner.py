@@ -193,6 +193,25 @@ def _timeout_s_for(tier) -> int:
     return _tiers.TASK_TIMEOUT_S
 
 
+def _exec_timeout_s(tier, max_minutes) -> int:
+    """派发墙钟超时（纯函数，便于 L0 钉死方向）。
+
+    · 显式 `max_minutes` ⇒ **收紧**到它（尊重计划里的预算）；
+    · 无预算（0/None）⇒ 档位超时只当下限，兜底到 `TASK_HARD_TIMEOUT_S`。
+      旧实现把档位超时当硬墙（t2=600s）⇒ 还在干活的长任务被拦腰砍断：
+      2026-11-30 实测 run acfcc06995 的 t1 在 kill 前 4s 心跳 ticks 仍在增长。
+      真正的止损仍是心跳判据（CPU ticks 不增长才杀），墙钟只是防野跑的兜底。
+    """
+    t = _timeout_s_for(tier)
+    try:
+        mm = int(max_minutes or 0)
+    except (TypeError, ValueError):
+        mm = 0
+    if mm > 0:
+        return min(t, mm * 60)
+    return max(t, _tiers.TASK_HARD_TIMEOUT_S)
+
+
 def _prev_tier_of(tier) -> Optional[str]:
     """降一档。`tiercfg.prev_tier` 缺失/抛异常/已触底 ⇒ None（调用方保持原档）。"""
     mod = _tiercfg_mod()
@@ -941,13 +960,7 @@ async def _run_task(run_id: str, row: dict):
     exec_agent, exec_model = _resolve_exec_target(run_id, row, attempts_done)
     prompt = await _attach_retrieval(run_id, row, prompt, exec_agent)
     # 缺陷1：本任务的超时按**它自己的档位**取（A 未落地时回落 TASK_TIMEOUT_S）。
-    _tout = _timeout_s_for(row.get("tier"))
-    try:
-        _mm = int(row.get("max_minutes") or 0)
-    except (TypeError, ValueError):
-        _mm = 0
-    if _mm > 0:
-        _tout = min(_tout, _mm * 60)
+    _tout = _exec_timeout_s(row.get("tier"), row.get("max_minutes"))
     # ── P1 命令幂等闸（借鉴 t3code 重放回执，只借逻辑不抄代码；实现见文件末尾
     #    「命令幂等回执」段）──
     # 全链路唯一对外派发点是下面的 `_call_chat`：它调 chat_fn，而 chat_fn 才是
@@ -1118,6 +1131,28 @@ async def _execute_run(run_id: str):
                 except Exception:  # noqa: BLE001 — 回收失败不得带倒 run 收尾
                     pass
                 return
+            # ── 上游恢复 ⇒ 被阻塞的下游自动复活（2026-11-30）────────────────
+            # `blocked` 属终态集合，此前只有 `POST /retry` 能解 ⇒ 上游一失败，整条 run
+            # 永久停在 blocked/pending（实测 acfcc06995：t1 超时后 t2..t11 全死）。
+            # 这里每轮重算：依赖已全部交付（success/submitted）的 blocked 行回 pending。
+            # 只复活 error='上游失败' 的行 —— 其他 blocked（人工否决/契约不满足）保持原样。
+            for r in rows:
+                if r["status"] != "blocked":
+                    continue
+                if (r.get("error") or "") != "上游失败":
+                    continue
+                deps = json.loads(r["deps"] or "[]")
+                if not deps:
+                    continue
+                if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
+                    db.execute("UPDATE tasks SET status='pending',error=NULL,"
+                               "finished_at=NULL,updated_at=? WHERE run_id=? AND task_id=?",
+                               (_tiers._now(), run_id, r["task_id"]))
+                    status[r["task_id"]] = "pending"
+                    # 本轮 `rows` 是派发循环的唯一输入：不同步改它 ⇒ 下一段还会按旧
+                    # status='blocked' 跳过，随后被「无法调度(疑似悬挂)」误杀。
+                    r["status"] = "pending"
+                    r["error"] = None
             for r in rows:
                 if r["task_id"] in live or r["status"] != "pending":
                     continue
@@ -1126,8 +1161,9 @@ async def _execute_run(run_id: str):
                     db.execute("UPDATE tasks SET status='blocked',error='上游失败',finished_at=?,"
                                "updated_at=? WHERE run_id=? AND task_id=?",
                                (_tiers._now(), _tiers._now(), run_id, r["task_id"]))
+                    status[r["task_id"]] = "blocked"
                     continue
-                if all(status.get(d) == "success" for d in deps):
+                if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
                     # §7-③ run 级预算：在**派发前**查累计消耗（事后算 = 已经花完了）。
                     # 放内层（逐 pending）而非整轮 continue：不为预算引入新的循环出口，
                     # 避免与 parked/submitted 的挂起逻辑打架。
@@ -1218,10 +1254,13 @@ async def _execute_run(run_id: str):
                 parked = [t for t, s in status.items() if s in _tiers.PARKED_STATUSES]
                 awaiting = [t for t, s in status.items() if s in _tiers.SUBMITTED_STATUSES]
                 pend = [t for t, s in status.items() if s == "pending"]
-                if parked or awaiting:
-                    # 整条 run 挂起：等外部输入/批准/恢复（parked），或等 `/accept`（submitted）
+                if parked:
+                    # 整条 run 挂起：等外部输入/批准/恢复（parked）
                     # ⇒ 释放执行资源，不空转、也不算死锁。
                     # desired_state 只从 running 改为 waiting；paused/cancelled 不覆盖。
+                    # ⚠️ `submitted` **不在此列**（2026-11-30）：它有产物、只等复核，
+                    # 以前把它也算挂起 ⇒ 一次 off_topic 误判让整条 run 静默停摆，
+                    # 重启也不续（desired_state=waiting 不在恢复面内）。
                     try:
                         db.execute("UPDATE task_runs SET desired_state='waiting'"
                                    " WHERE run_id=? AND COALESCE(desired_state,'')"
@@ -1230,9 +1269,16 @@ async def _execute_run(run_id: str):
                         pass
                     return
                 if pend:
+                    # 依赖既非交付也非失败 ⇒ 真悬挂（正常调度到不了这里）
                     db.execute("UPDATE tasks SET status='failed',error='无法调度(疑似悬挂)',"
                                "updated_at=? WHERE run_id=? AND status='pending'", (_tiers._now(), run_id))
                     return
+                if awaiting:
+                    # 只剩待复核产物、没有待跑的活 ⇒ 收敛（保留 submitted 供人工 accept/reject）
+                    try:
+                        _set_desired(run_id, "done")
+                    except Exception:  # noqa: BLE001
+                        pass
                 return
             done = [tid for tid, t in live.items() if t.done()]
             for tid in done:
@@ -1369,13 +1415,22 @@ async def sweep_stale_tasks():
     while True:
         await asyncio.sleep(30)
         try:
-            cutoff = datetime.now(timezone.utc).timestamp() - (_tiers.TASK_TIMEOUT_S + 120)
-            stale = db.query("SELECT run_id,task_id,started_at FROM tasks WHERE status='running'")
+            # 兜底截止必须宽于真正的墙钟上限，否则会把**合法在跑**的任务判成超时：
+            # 2026-11-30 起无显式预算的任务墙钟放宽到 TASK_HARD_TIMEOUT_S，这里同步取 max。
+            stale = db.query("SELECT run_id,task_id,started_at,max_minutes FROM tasks"
+                             " WHERE status='running'")
             for r in stale:
                 try:
                     started = datetime.fromisoformat(r["started_at"]).timestamp()
                 except (TypeError, ValueError):
                     continue
+                try:
+                    mm = int(r.get("max_minutes") or 0)
+                except (TypeError, ValueError):
+                    mm = 0
+                budget_s = min(mm * 60, _tiers.TASK_HARD_TIMEOUT_S) if mm > 0 \
+                    else _tiers.TASK_HARD_TIMEOUT_S
+                cutoff = datetime.now(timezone.utc).timestamp() - (budget_s + 120)
                 if started < cutoff:
                     db.execute("UPDATE tasks SET status='failed',error='超时兜底',finished_at=?,"
                                "updated_at=? WHERE run_id=? AND task_id=?",

@@ -60,6 +60,17 @@ PARKED_STATUSES = ("waiting_input", "waiting_approval", "paused")
 #: 或 `/reject`→failed。混进 PARKED_STATUSES 会被 `requeue_waiting` 误置回 pending。
 SUBMITTED_STATUSES = ("submitted",)
 
+#: 下游依赖「已交付」的状态集合（2026-11-30）。`submitted` = 产物已过 verifier 但待人工
+#: 复核 —— 它**有产物**，不该把整条 run 卡死在等人。旧实现只认 success ⇒ 一次主链判定
+#: 误判（acfcc06995 的 t7/t8 被判 off_topic）就让 12 个任务线全线 blocked/pending 永久停摆。
+#: 与 PARKED_STATUSES 区分：parked 是「没有产物、等外部输入」，那种才真该挂起。
+DEP_OK_STATUSES = ("success", "submitted")
+
+#: 无显式 `max_minutes` 的任务的墙钟兜底上限（秒）。档位超时（t2=600s）原被当硬墙 ⇒
+#: 仍在干活的长任务被拦腰砍断（acfcc06995 的 t1：kill 前 4s 心跳 ticks 仍在增长）。
+#: 真止损仍是心跳判据（`HEARTBEAT_STALL_S`=120s，CPU ticks 不增长才杀）。
+TASK_HARD_TIMEOUT_S = int(os.getenv("TASK_HARD_TIMEOUT_S", "1800"))
+
 
 #: B1（2026-10-22）：子任务派发前是否跑一次接单前置检索，把线索拼进 prompt。
 #: 默认开；`TASK_RETRIEVAL=0` 关掉（回归对比 / 离线跑测用）。

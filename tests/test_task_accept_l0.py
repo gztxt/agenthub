@@ -8,7 +8,8 @@
    不是 `success`（负向：直接置 success 就红）。
 2. **只有 `submitted` 可被接受**：重复接受 / 接受 failed-running-pending 一律 404，
    不得把任何行洗成 success。
-3. **run 在 submitted 上挂起但不误判死锁**：下游 pending 不得被标「疑似悬挂」。
+3. **`submitted` 不挂起整条 run**（2026-11-30 改判）：submitted 有产物 ⇒ 下游继续；
+   只剩待复核产物时收敛 done。旧实现挂起等 `/accept`，实测导致整条 run 永久停摆。
 4. **接受后下游就绪**：accept → `_execute_run` 能把下游跑起来。
 5. **默认行为不变**：`AUTO_ACCEPT` 默认为 1（旧行为），且此时也写 submitted_at/accepted_at
    （于是「提交→接受」时延在两种模式下都可度量）。
@@ -166,7 +167,14 @@ class TestManualAcceptance(_Base):
         self.assertEqual(self._row("t2")["status"], "failed")
 
 
-class TestRunParksOnSubmitted(_Base):
+class TestSubmittedDoesNotPark(_Base):
+    """2026-11-30 改判（原 `TestRunParksOnSubmitted`）：`submitted` 有产物 ⇒ **不挂起整条 run**。
+
+    旧判据「submitted 时 run 挂起等 /accept」在实测 run acfcc06995 上失效：两次主链判定
+    误判 off_topic 就让 12 个任务线永久停摆，重启也不续（desired_state=waiting 不在恢复面内）。
+    新判据：submitted 满足下游依赖，下游照常跑；待复核产物留给人工 accept/reject。
+    """
+
     def test_pending_downstream_not_marked_deadlocked(self):
         tiers.AUTO_ACCEPT = False
         self._insert("p1", "t1")
@@ -174,8 +182,13 @@ class TestRunParksOnSubmitted(_Base):
         self._set_chat()
         self._run_once("p1")
         self.assertEqual(self._row("t1")["status"], "submitted")
-        self.assertEqual(self._row("t2")["status"], "pending",
-                         "下游 pending 是被上游等待，不得被标「疑似悬挂」")
+        t2 = self._row("t2")
+        self.assertNotIn(t2["status"], ("failed", "blocked"),
+                         "下游不得被判死锁")
+        self.assertEqual(t2["status"], "submitted",
+                         "submitted 有产物 ⇒ 下游照常调度（旧实现停在 pending 等 accept，"
+                         "2026-11-30 改为自动继续）")
+        self.assertIsNotNone(t2["submitted_at"], "下游必须真的跑过")
 
     def test_accept_then_downstream_runs(self):
         tiers.AUTO_ACCEPT = False
@@ -183,7 +196,8 @@ class TestRunParksOnSubmitted(_Base):
         self._insert("p2", "t2", deps=["t1"])
         self._set_chat()
         self._run_once("p2")
-        self.assertEqual(self._row("t2")["status"], "pending")
+        # 2026-11-30：下游在 t1 停在 submitted 时就应已跑出候选产物（不再等 accept）。
+        self.assertEqual(self._row("t2")["status"], "submitted")
         asyncio.run(tasks.accept_run("p2", tasks.AcceptIn(
             task_id="t1", proof="work/artifacts/p2/t1/report.md")))
         self.assertEqual(self._row("t1")["status"], "success")
@@ -192,7 +206,7 @@ class TestRunParksOnSubmitted(_Base):
         # ⚠ 断言不能写 "success"：手动接受模式下**下游自己也会停在 submitted**。
         # 要证的是「下游被调度并跑出了候选产物」—— submitted + submitted_at 正好是这个证据。
         self.assertEqual(t2["status"], "submitted",
-                         "接受上游后下游必须就被跑起来（并同样停在待接受）")
+                         "接受上游后下游仍是被跑起来并停在待接受")
         self.assertIsNotNone(t2["submitted_at"])
 
 

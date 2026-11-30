@@ -1,3 +1,21 @@
+## v0.13.226 — 协同 run 自动续跑（2026-11-30）
+
+**现象**（实测 run `acfcc06995`）：派发中的任务不自动继续、跑到一半中断；整条 run 停在
+`submitted`/`blocked`/`pending` 混合态，重启 hub 也不续。
+
+| 根因 | 证据 | 修法 |
+|---|---|---|
+| 依赖只认 `success` | t1 超时失败 ⇒ t2~t6、t9、t10 全 `blocked`；t7/t8 停在 `submitted` ⇒ t9~t11 永不派发 | `DEP_OK_STATUSES=(success,submitted)`：有产物即算交付 |
+| `submitted` 被当挂起 | 主链判定（qwen2.5:1.5b）把 t7/t8 判 `off_topic`（evidence=null）⇒ `desired_state=waiting` | submitted 不再 park run；只剩待复核产物时收敛 `done` |
+| `blocked` 是终态 | 只有 `POST /retry` 能解，上游恢复后下游仍死 | 每轮重算：依赖已交付的 blocked 行自动回 `pending` |
+| 档位超时当硬墙 | t1 被 `600s` 砍断，kill 前 4s 心跳 ticks 仍在增长 | 无 `max_minutes` ⇒ 兜底 `TASK_HARD_TIMEOUT_S=1800s`（`_exec_timeout_s`）；sweep 截止同步放宽 |
+
+**判据**：`tests/test_task_continue_l0.py`（8 条）；`test_task_accept_l0` 两条改判为
+「submitted 不挂起」；超时注入改打 `_exec_timeout_s` seam。全量 L0：4429 ran / 0 skipped / 0 failed。
+
+**未改**：主链判定仍 enforce（`CHAIN_JUDGE=1` + 1.5b 模型，本 run 2/2 误判）。
+是否降回 shadow 或换更大判官，待用户裁定——本次只保证误判不再阻塞整条 run。
+
 ## v0.13.225
 
 **2026-11-29**：

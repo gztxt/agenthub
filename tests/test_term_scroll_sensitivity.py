@@ -240,7 +240,12 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.225"   # 2026-11-29 跟上 main.py（协同 v2）
+    CURRENT_VERSION = "0.13.226"   # 2026-11-30 跟上 main.py（协同自动续跑）
+    #: v0.13.226：本轮改的是「协同 run 自动续跑」，不是终端滚动；版本钉照常跟版本号走。
+    #: 根因取自实测 run acfcc06995：submitted 被当挂起 + blocked 是终态 + 档位超时当硬墙。
+    VERSION_ROOT_CAUSES["0.13.226"] = (
+        "自动续跑", "DEP_OK_STATUSES", "blocked 自动复活",
+        "TASK_HARD_TIMEOUT_S", "心跳判据")
     #: v0.13.213：本轮改的是「nanobot CLI Apps 字节级迁入」，不是终端滚动；版本钉照常跟版本号走。
     #: 学到的：把上游模块**整套**搬进来时，md5 钉死（tests/test_cliapps_l0.py）才是
     #: 「字节级」的唯一证明；只比文件名/行数会在上游小改时假绿。

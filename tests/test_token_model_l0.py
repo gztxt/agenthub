@@ -342,7 +342,7 @@ class TestTimeoutMarkerRealDB(_TmpDB):
         async def slow(*a, **k):
             await asyncio.sleep(5)
         tasks.set_context(chat_fn=slow)
-        with mock.patch.object(r, "_timeout_s_for", return_value=0.05), \
+        with mock.patch.object(r, "_exec_timeout_s", return_value=0.05), \
                 mock.patch.object(r._tiers, "_catalog_snapshot",
                                   return_value=(("m3",), True)), \
                 mock.patch.object(tiercfg.timeout_for_tier, "__call__", create=True):

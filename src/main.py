@@ -129,7 +129,17 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.225"
+VERSION = "0.13.226"
+
+# v0.13.226（2026-11-30）：协同 run **自动续跑**（用户报「派发任务不自动继续执行 / 中途中断」）——
+#   ① 依赖交付口径：`submitted` 有产物即算交付（DEP_OK_STATUSES），下游照常派发；
+#      旧口径只认 success ⇒ 一次 off_topic 误判（run acfcc06995 的 t7/t8）让整条 run 停摆；
+#   ② **blocked 自动复活**：上游恢复（accept / retry / 自动重试成功）后，依赖满足的
+#      blocked 行回 pending 继续跑；旧实现只有 POST /retry 能解，且 blocked 属终态；
+#   ③ submitted 不再把 run 置 waiting（重启恢复只续 desired_state=running ⇒ 等于永久停摆）；
+#      只剩待复核产物时收敛 done，产物仍留给人工 accept/reject；
+#   ④ 墙钟兜底 `TASK_HARD_TIMEOUT_S`=1800s：无显式 max_minutes 时超时取 max(档位, 该值)，
+#      主止损仍是**心跳判据**（CPU ticks 不增长 120s 才杀）；sweep 兜底同步放宽。
 
 # v0.13.225（2026-11-29）：协同 v2（用户令 A1/B1/C1/D1/E1）——
 #   ① Plan 对象：dry_run 预览 → 可编辑任务卡 → /api/tasks/plan/run 确认后落库（不重拆）；

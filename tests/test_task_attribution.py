@@ -38,6 +38,7 @@ import db      # noqa: E402
 import tasks   # noqa: E402
 import tasks_tiers as tiers    # noqa: E402 —— 常量定义处（打桩必须打在原件）
 import verifier  # noqa: E402
+import tasks_runner as runner  # noqa: E402 —— `_exec_timeout_s` 定义处（超时 seam）
 
 
 class _Base(unittest.TestCase):
@@ -220,9 +221,14 @@ class TestVerdictPersistence(_Base):
         self._insert("r9", "t_to")
         self._saved_to = tiers.TASK_TIMEOUT_S
         tiers.TASK_TIMEOUT_S = 0.05
+        # 2026-11-30：无预算任务的墙钟现由 `_exec_timeout_s` 兜底（>=1800s），
+        # 所以超时注入必须打在**新的 seam** 上，否则测的就不是超时路径了。
+        _saved_exec = runner._exec_timeout_s
+        runner._exec_timeout_s = lambda *a, **k: 0.05
         try:
             self._run_task_once("t_to")
         finally:
+            runner._exec_timeout_s = _saved_exec
             tiers.TASK_TIMEOUT_S = self._saved_to
         r = self._row("t_to")
         self.assertEqual("failed", r["status"])

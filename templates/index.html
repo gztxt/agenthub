@@ -877,6 +877,9 @@
         .run-sub-txt { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere;
                        line-height: var(--lh-base); }
         .run-sub-hint { padding-left: 34px; color: var(--muted); font-style: normal; }
+        /* 2026-11-30：历史展开区的「总结摘要」—— 结论正文保留换行（汇总常是 Markdown 列表）。 */
+        .run-sub-sum { display: block; white-space: pre-wrap; overflow-wrap: anywhere;
+                       line-height: var(--lh-base); margin: 2px 0 8px; }
         .runs-empty { padding: 14px 12px; color: var(--muted); font-size: var(--fs-sm); }
         /* ── t4：执行结果汇总「按 agent 分组」手风琴的徽章与展开内容 ──
            结构复用上面 .run-item/.run-hd/.run-caret/.run-subs（箭头与展开态视觉一致），
@@ -3706,7 +3709,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=60173bdf';
+      var HUB_SRC = '/static/hub.js?v=bd16b452';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

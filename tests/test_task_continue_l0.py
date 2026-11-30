@@ -252,5 +252,19 @@ class TestAdapterTimeoutInheritsWallClock(unittest.TestCase):
         self.assertIn("timeout_s=timeout_s", src)
 
 
+class TestRunSummaryArchivedOnConverge(_Base):
+    """run 收敛即归档总结（用户令：全部完成后存档到历史）。"""
+
+    def test_converged_run_writes_summary(self):
+        import run_summary as rs
+        self._insert_run("r6")
+        self._insert("r6", "t1", status="success", output="结论A")
+        self._set_chat()
+        self._run_once("r6")
+        got = rs.stored("r6")
+        self.assertIsNotNone(got, "收敛时必须落库，而不是等前端来读")
+        self.assertEqual(got["summary_text"], "结论A")
+
+
 if __name__ == "__main__":
     unittest.main()

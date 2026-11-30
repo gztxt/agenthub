@@ -1,0 +1,124 @@
+"""run 级「总结摘要」的唯一口径 + **持久化**（2026-11-30，用户令「存档到历史任务的总结」）。
+
+【为什么需要这一层】
+汇总是**现算**的：`/api/tasks/{id}/summary` 每次从 tasks 表聚合，而结论正文是汇总任务
+（`t_sum` 或结构上的唯一叶子）的 output。问题有三个，都不是"加点日志"能解决的：
+
+  ① 汇总任务的行被清理/重拆后，结论就没地方取了；
+  ② 历史列表（`/api/tasks/runs`）要显示「这条会话到底得出了什么」得逐条回算，
+     一次列表 20 条 = 20 次全表聚合；
+  ③ 口径分叉：前端曾自己猜结论出口（只认 `t_sum*`/`role=synthesize`），而 Leader 自己
+     写的聚合节点实测是 `t7`（role=implement）⇒ run 全绿，结果页仍写「还没有汇总产物」。
+
+所以：**挑出口、算摘要、落库**只在这一处定义；runner 在 run 收敛时写一次，
+`/summary` 读时若还没有（存量 run）就补写一次（lazy backfill），历史列表直接读列。
+
+【落位】
+`task_runs.summary_text / summary_task_id / summary_at`（幂等 ALTER，见
+`tasks_runner.ensure_run_columns`）。不另建表：一条 run 一份摘要，天然 1:1。
+"""
+import json
+from typing import Any, Dict, List, Optional, Tuple
+
+import db
+
+#: 摘要正文的落库上限（字符）。汇总任务正文实测 1.5k~3k；超过这个量级
+#: 多半是把整份文档塞回来了 —— 截断并留显式标记，不静默丢内容。
+MAX_CHARS = 20000
+
+
+def _text(r: Dict[str, Any]) -> str:
+    return str((r.get("output") or r.get("error") or "") or "")
+
+
+def _deps(r: Dict[str, Any]) -> List[str]:
+    d = r.get("deps") or "[]"
+    if isinstance(d, str):
+        try:
+            d = json.loads(d)
+        except (ValueError, TypeError):
+            d = []
+    return [str(x) for x in (d or [])]
+
+
+def pick_synthesis(rows: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """挑「结论出口」并返回 `(task_id, text)`。
+
+    优先顺序（只在**这一处**定义，前后端都读它的结果）：
+      ① `role='synthesize'` 或 id 以 `t_sum` 开头（`ensure_synthesis` 落的汇总节点）；
+      ② **唯一叶子且 deps 非空** —— Leader 自己写的聚合节点就是这种形态（实测
+         run `f5ab16d2f5` 的收尾任务是 `t7`，role 写的是 implement）；
+      ③ 最后一个 success 的任务（至少不让历史里出现空白）。
+    无可用 ⇒ `("", "")`。
+    """
+    if not rows:
+        return "", ""
+    for r in rows:
+        tid = str(r.get("task_id") or "")
+        if str(r.get("role") or "") == "synthesize" or tid.startswith("t_sum"):
+            return tid, _text(r)
+    depended = set()
+    for r in rows:
+        depended.update(_deps(r))
+    leaves = [r for r in rows if r.get("task_id") not in depended]
+    if len(leaves) == 1 and _deps(leaves[0]):
+        return str(leaves[0]["task_id"]), _text(leaves[0])
+    ok = [r for r in rows if str(r.get("status") or "") == "success"]
+    if ok:
+        last = sorted(ok, key=lambda r: str(r.get("finished_at") or r.get("updated_at") or ""))[-1]
+        return str(last["task_id"]), _text(last)
+    return "", ""
+
+
+def _now() -> str:
+    import tasks_tiers as _tiers
+    return _tiers._now()
+
+
+def stored(run_id: str) -> Optional[Dict[str, Any]]:
+    """读已归档的摘要；没有（存量 run / 未收敛）⇒ None。"""
+    try:
+        rows = db.query("SELECT summary_text,summary_task_id,summary_at FROM task_runs"
+                        " WHERE run_id=?", (run_id,))
+    except Exception:  # noqa: BLE001 — 列未补（老库）：当没有，由调用方现算
+        return None
+    if not rows:
+        return None
+    r = dict(rows[0] or {})
+    if not (r.get("summary_at") or r.get("summary_text")):
+        return None
+    return r
+
+
+def persist(run_id: str, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """算一次摘要并落库（幂等：重复调用只是覆盖成同样的值）。
+
+    失败**不抛**：归档是增强层，不许带倒 run 收尾或接口响应。返回
+    `{"summary_task_id","summary_text","summary_at","persisted":bool}`。
+    """
+    try:
+        if rows is None:
+            rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at, task_id",
+                            (run_id,))
+        tid, text = pick_synthesis(rows or [])
+        full_len = len(text)
+        if full_len > MAX_CHARS:
+            text = text[:MAX_CHARS] + "\n…（已截断，原文 %d 字符）" % full_len
+        at = _now()
+        db.execute("UPDATE task_runs SET summary_text=?,summary_task_id=?,summary_at=?"
+                   " WHERE run_id=?", (text, tid, at, run_id))
+        return {"summary_task_id": tid, "summary_text": text, "summary_at": at,
+                "persisted": True}
+    except Exception as e:  # noqa: BLE001
+        return {"summary_task_id": "", "summary_text": "", "summary_at": "",
+                "persisted": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def ensure(run_id: str, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """读：有归档就用归档，没有就现算并补写（存量 run 的第一次访问会落库）。"""
+    got = stored(run_id)
+    if got:
+        return {"summary_task_id": got.get("summary_task_id") or "",
+                "summary_text": got.get("summary_text") or "",
+                "summary_at": got.get("summary_at") or "", "persisted": True}
+    return persist(run_id, rows)

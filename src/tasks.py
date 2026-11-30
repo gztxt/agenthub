@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 # `tasks.verifier.verify` 上；它们是**同一个模块对象**，删了就是静默改打桩面。
 import db
 import verifier
+import run_summary as _run_summary   # 2026-11-30：run 级总结的唯一口径 + 持久化
 
 router = APIRouter()
 
@@ -716,6 +717,29 @@ async def list_runs(limit: int = Query(default=20, ge=1, le=100),
                     seen.add(v)
                     out.append(v)
             r[k] = ",".join(out)
+    # 2026-11-30（用户令「存档到历史任务的总结」）：历史列表直接读归档列。
+    # 不逐条回算：一页 20 条就是 20 次全表聚合，且未收敛的 run 现在也该显示空。
+    ids = set()
+    for r in rows:
+        for k in ("run_id", "root_run_id"):
+            v = r.get(k)
+            if v:
+                ids.add(v)
+    sums = {}
+    if ids:
+        ph = ",".join("?" * len(ids))
+        try:
+            for s in db.query("SELECT run_id,summary_text,summary_task_id,summary_at"
+                              " FROM task_runs WHERE run_id IN (%s)" % ph, tuple(ids)):
+                sums[s["run_id"]] = s
+        except Exception:  # noqa: BLE001 — 列未补（老库）：不给摘要也不报错
+            sums = {}
+    for r in rows:
+        s = sums.get(r.get("run_id")) or sums.get(r.get("root_run_id")) or {}
+        txt = " ".join(str(s.get("summary_text") or "").split())
+        r["summary"] = txt[:280]
+        r["summary_task_id"] = s.get("summary_task_id") or ""
+        r["summary_at"] = s.get("summary_at") or ""
     return {"runs": rows, "total": total, "limit": limit, "offset": offset,
             "has_more": offset + len(rows) < total,
             "filters": {"q": q, "state": state, "agent": agent, "model": model, "days": days}}
@@ -1031,47 +1055,12 @@ async def get_run(run_id: str):
 
 
 def _pick_synthesis(rows: list):
-    """从一条 run 的任务行里挑出「结论出口」（汇总答案的载体）。
+    """结论出口的唯一口径 —— 实现在 `run_summary.pick_synthesis`（run 归档与这里同源）。
 
-    优先顺序（与前端旧实现兼容，但只在这一处定义）：
-      ① `role='synthesize'` 或 id 以 `t_sum` 开头（ensure_synthesis 落的汇总节点）；
-      ② **唯一叶子且 deps 非空**（Leader 自己写的聚合节点——实测 run f5ab16d2f5 的收尾
-         任务是 `t7`，role 写的是 implement，旧前端只认 t_sum/role ⇒ 结果页写「还没有
-         汇总产物」，人看不到结论）；
-      ③ 最后一个 success 的任务（至少别让用户看到空白）。
-    返回 `(task_id, text)`；无可用 ⇒ `("", "")`。
+    保留这个名字是为了既有单测/调用点不漂移；逻辑**不再**在本文件重复一份。
     """
-    if not rows:
-        return "", ""
-
-    def _text(r):
-        return str((r.get("output") or r.get("error") or "") or "")
-
-    def _deps(r):
-        d = r.get("deps") or "[]"
-        if isinstance(d, str):
-            try:
-                d = json.loads(d)
-            except (ValueError, TypeError):
-                d = []
-        return d or []
-
-    for r in rows:
-        tid = str(r.get("task_id") or "")
-        if str(r.get("role") or "") == "synthesize" or tid.startswith("t_sum"):
-            return tid, _text(r)
-    depended = set()
-    for r in rows:
-        for d in _deps(r):
-            depended.add(d)
-    leaves = [r for r in rows if r.get("task_id") not in depended]
-    if len(leaves) == 1 and _deps(leaves[0]):
-        return str(leaves[0]["task_id"]), _text(leaves[0])
-    ok = [r for r in rows if str(r.get("status") or "") == "success"]
-    if ok:
-        last = sorted(ok, key=lambda r: str(r.get("finished_at") or r.get("updated_at") or ""))[-1]
-        return str(last["task_id"]), _text(last)
-    return "", ""
+    import run_summary as _rs
+    return _rs.pick_synthesis(rows or [])
 
 
 @router.get("/api/tasks/{run_id}/summary")
@@ -1091,7 +1080,14 @@ async def run_summary(run_id: str):
     credits = cost_usd = 0.0
     exact = approx = unmatched = 0
     flash_n = 0
-    synth_id, synth_text = _pick_synthesis(rows)
+    # 2026-11-30：优先读**归档**（run 收敛时落库）；存量 run 首次访问时补写。
+    try:
+        _runner.ensure_run_columns()   # 老库没有 summary_* 列：先幂等补齐再读
+    except Exception:  # noqa: BLE001 — 补列失败就让 ensure() 走现算
+        pass
+    _arch = _run_summary.ensure(run_id, rows)
+    synth_id = _arch.get("summary_task_id") or ""
+    synth_text = _arch.get("summary_text") or ""
     for r in rows:
         st = str(r.get("status") or "")
         counts[st] = counts.get(st, 0) + 1
@@ -1150,6 +1146,7 @@ async def run_summary(run_id: str):
                       "ratio": round(flash_n / total, 3) if total else None},
             "failures": failures, "evidence": evidence,
             "synthesize_task_id": synth_id, "summary_text": synth_text,
+            "summary_at": _arch.get("summary_at") or "",
             "max_rounds": (run.get("max_rounds") or _tiers.MAX_ROUNDS),
             "rounds_ceiling": _tiers.ROUNDS_CEILING}
 

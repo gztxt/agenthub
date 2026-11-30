@@ -61,6 +61,16 @@ def ensure_run_columns() -> list:
             added.append("desired_state")
         except Exception:  # noqa: BLE001 — 并发重复列
             pass
+    # 2026-11-30（用户令「存档到历史任务的总结」）：run 收敛时把**结论正文**写进
+    # task_runs，不再只靠现算。三列 1:1 落在 task_runs 上，不另建表。
+    for col in ("summary_text", "summary_task_id", "summary_at"):
+        if col in have:
+            continue
+        try:
+            db.execute("ALTER TABLE task_runs ADD COLUMN %s TEXT" % col)
+            added.append(col)
+        except Exception:  # noqa: BLE001 — 并发重复列
+            pass
     if path is not None:
         _RUN_COLS_READY.add(path)
     return added
@@ -1220,8 +1230,11 @@ async def _execute_run(run_id: str):
                 # 账本写入与 hub 记账有秒级错位，由后台线程等几秒再读，绝不阻塞收尾。
                 try:
                     _set_desired(run_id, "done")
+                    # 2026-11-30：结论正文随收敛一起归档（失败不阻收尾）。
+                    import run_summary as _rs
+                    _rs.persist(run_id, rows)
                     _schedule_cost_backfill(run_id)
-                except Exception:  # noqa: BLE001 —— 回填是增强，不许带倒 run 收尾
+                except Exception:  # noqa: BLE001 —— 回填/归档是增强，不许带倒 run 收尾
                     pass
                 try:
                     import adapters.cli_agent as _cli

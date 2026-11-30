@@ -129,7 +129,15 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.231"
+VERSION = "0.13.232"
+
+# v0.13.232（2026-11-30）：协同总结摘要**归档**（用户令「存档到历史任务的总结摘要」）——
+#   ① 病根：汇总一直是现算（/summary 每次聚合），结果页关掉就散，历史列表看不到任何结论；
+#   ② 修法：`src/run_summary.py` 是唯一口径（挑出口 + 算摘要 + 落库），
+#      `task_runs` 新增 `summary_text/summary_task_id/summary_at`（幂等 ALTER）；
+#   ③ runner 在 run 收敛时写一次；`/summary` 对存量 run 懒补写（ensure）；
+#   ④ 历史列表 `/api/tasks/runs` 直接读归档列给 280 字摘要，展开行首块显示全文；
+#   ⑤ 超长摘要截断并带 `已截断` 显式标记（不静默丢内容）。
 
 # v0.13.231（2026-11-30）：协同「结果」页的汇总答案不再空白（用户问「总结在哪看」）——
 #   ① 病根：结论出口由**前端猜**（只认 `t_sum*` / `role=synthesize`），而 Leader 自己写的

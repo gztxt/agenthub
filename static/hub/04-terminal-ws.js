@@ -3169,6 +3169,9 @@ var statsOpenSet = Object.create(null);
 function accOpenSet(hostId) { return hostId === 'statsAgents' ? statsOpenSet : runOpenSet; }
 var runSubsCache = Object.create(null);
 var runSubsInFlight = Object.create(null);
+/* 2026-11-30（用户令「存档到历史任务的总结」）：run 级总结摘要。
+   后端在 run 收敛时就写进 task_runs（见 src/run_summary.py），这里只读。 */
+var runSumCache = Object.create(null);
 
 /* ── 协同页卡头手风琴（2026-11-03）────────────────────────────────────
    用户报「协同页点开后要整页滚动，鼠标很难控制」。照左侧菜单（提交 7150fef）的做法：
@@ -3255,6 +3258,15 @@ function runSubsHtml(runId) {
      现在每条子任务分两行：行1 = 编号 + 状态 + 执行者·模型·耗时；行2 = 指令全文（可折行）；
      失败时再加一行原因（截断，title 带全文）。数据全部来自同一份 /api/tasks/{runId}。 */
   var head = '<div class="run-subs-h">共 ' + tasks.length + ' 个子任务（拆解结果）</div>';
+  /* 2026-11-30：结论排在最前面 —— 用户展开历史行，第一个要知道的就是「这条得出了什么」。
+     没有归档（未收敛/旧 run 且现算也空）就不占位，不写「还没有汇总产物」这种噪音。 */
+  var sum = runSumCache[runId];
+  if (sum && sum.summary_text) {
+    var sid = sum.synthesize_task_id ? ' <span class="hint">(' + escapeHtml(sum.synthesize_task_id) + ')</span>' : '';
+    head = '<div class="run-subs-h">总结摘要' + sid + '</div>'
+      + '<div class="run-sub run-sub-sum">' + escapeHtml(String(sum.summary_text)) + '</div>'
+      + head;
+  }
   return head + tasks.map(function (t) {
     var p = t.prompt || '(无 prompt)';
     var who = [t.agent_id || '-',
@@ -3308,6 +3320,13 @@ async function loadRunSubs(runId) {
   try {
     var d = await api('/api/tasks/' + encodeURIComponent(runId));
     runSubsCache[runId] = d.tasks || [];
+    /* 总结摘要是**归档值**（run 收敛时落库），与 tasks 分两个端点：
+       一个失败不能把另一半带倒 —— 拆解列表比摘要更重要。 */
+    try {
+      runSumCache[runId] = await api('/api/tasks/' + encodeURIComponent(runId) + '/summary');
+    } catch (e2) {
+      runSumCache[runId] = null;
+    }
   } catch (e) {
     runSubsCache[runId] = [];
     if (box) box.innerHTML = '<div class="run-sub run-sub-hint">副标题加载失败：' + escapeHtml(e.message || '') + '</div>';

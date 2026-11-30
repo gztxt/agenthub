@@ -6,8 +6,15 @@
 却从没参与判定。本模块把 `files` 变成**可证伪**的判据：
 
   · 写类任务（prompt 含写入/创建/修改/删除/生成…）：声明文件必须存在、非空、
-    **且至少一个在任务开始后被改过**（mtime >= since-5s）⇒ 否则是"说了没做"。
+    **且至少一个在任务开始后被改过**（mtime >= since-5s）⇒ 否则是“说了没做”。
   · 只读类任务（prompt 无写动词）：只要求声明文件存在（读的目标本来就在）。
+
+【2026-11-30 修正：只读任务的“读目标不存在”不判失败】
+拆解 LLM 会把本仓不存在的路径当读目标（任务原文常带“若存在”）。实测 run
+`f5ab16d2f5`：t1/t3 交了完整报告，却因 `pyproject.toml` / `src/agenthub/*` 不在
+被判 `failed`，下游 t2/t5/t6/t7 全 blocked —— 这是**假红**，比假绿更烧钱。
+现口径：只读任务缺读目标 ⇒ `insufficient`（判不了），交回文本判据；
+写类任务与意图未知（prompt 为空）仍按旧严格判定，不放松“说做了但没做”的防线。
 
 【为什么不是「一律要求改动」】
 `LEADER_PROMPT` 的 files 语义是「会**读或写**」，纯检索/校验类子任务声明的是读目标。
@@ -103,8 +110,16 @@ def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = Non
         return _verdict(STATUS_INSUFFICIENT, [_gap("no_files", "子任务没声明 files")],
                         False, "没有声明产物，判不了")
     root = Path(cwd or os.getcwd())
+    # 2026-11-30（实测 run `f5ab16d2f5`）：**只读任务的“读目标不存在”不得判失败**。
+    # 拆解 LLM 会把 `pyproject.toml`/`src/agenthub/*` 这类**本仓不存在**的路径当读目标
+    # （任务原文常写“若存在”）；旧实现一律按 `missing` 判 fail ⇒ 任务明明交了完整报告却
+    # 被砍成 failed，下游全 blocked（该 run t1/t3 就是这么死的）。
+    # 口径：只有「写类」或「意图未知」才按旧严格判定；明确只读时缺文件只是“判不了”。
+    prompt_given = bool(str(prompt or "").strip())
     write_task = is_write_task(prompt)
+    strict = (not prompt_given) or write_task
     gaps: List[dict] = []
+    absent: List[str] = []
     touched = 0
     seen = 0
     for rel in paths:
@@ -116,7 +131,10 @@ def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = Non
                             [_gap("escape", "%s 解析后不在工作区内" % rel)],
                             False, "产物路径越界，判不了")
         if not target.exists():
-            gaps.append(_gap("missing", "%s 不存在" % rel))
+            if strict:
+                gaps.append(_gap("missing", "%s 不存在" % rel))
+            else:
+                absent.append(rel)          # 只读：“文件本来就不在”也是一条结论
             continue
         seen += 1
         try:
@@ -125,7 +143,7 @@ def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = Non
         except OSError as e:  # noqa: BLE001
             gaps.append(_gap("unreadable", "%s 读不到（%s）" % (rel, type(e).__name__)))
             continue
-        if size < _MIN_BYTES:
+        if size < _MIN_BYTES and strict:
             gaps.append(_gap("empty", "%s 是空文件" % rel))
         if since and mtime + _MTIME_SLACK_S >= since:
             touched += 1
@@ -135,6 +153,12 @@ def check(files: Any, *, cwd: Optional[str] = None, since: Optional[float] = Non
     if gaps:
         return _verdict(STATUS_FAIL, gaps, True,
                         "产物未落地：%s" % "; ".join(g["id"] for g in gaps))
+    if not strict and not seen:
+        return _verdict(STATUS_INSUFFICIENT,
+                        [_gap("absent_read_targets",
+                              "只读任务声明的读目标一个都不在：%s（不判失败）"
+                              % ", ".join(absent[:5]))],
+                        False, "读目标缺失不可作为反证，交回文本判据")
     return _verdict(STATUS_PASS, [], False,
                     "产物齐全（%d 个路径，%d 个在任务内更新）" % (seen, touched))
 

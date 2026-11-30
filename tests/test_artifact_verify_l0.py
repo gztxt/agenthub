@@ -91,6 +91,38 @@ class TestCheck(unittest.TestCase):
         self.assertEqual(v["status"], av.STATUS_PASS,
                          "只读子任务声明的是读目标，一律要求改动会假红")
 
+    def test_read_task_with_absent_targets_is_not_fail(self):
+        """2026-11-30 实测 run f5ab16d2f5：只读任务的读目标不存在 ⇒ 不得判失败。
+
+        拆解 LLM 会把本仓不存在的路径当读目标（任务原文常写“若存在”）。旧实现按
+        `missing` 判 fail ⇒ 任务交了完整报告也被砍死，下游全 blocked。假红比假绿更烧钱。
+        """
+        v = av.check(["pyproject.toml", "src/agenthub/scheduler.py"],
+                     cwd=self.root,
+                     prompt="勘察仓库结构，读取 pyproject.toml（若存在），输出目录职责表")
+        self.assertEqual(v["status"], av.STATUS_INSUFFICIENT, "缺读目标只能判不了，不能判失败")
+        self.assertFalse(v["repairable"], "不可修复 ⇒ 不许触发自动重试升档")
+        self.assertNotIn("missing", [g["id"] for g in v["gaps"]])
+
+    def test_read_task_mixed_present_and_absent_passes(self):
+        """部分读目标存在 ⇒ 正常 pass（不存在的那几个只是「本来就不在」）。"""
+        self._write("README.md", b"doc")
+        v = av.check(["README.md", "pyproject.toml"], cwd=self.root,
+                     prompt="读 README 与 pyproject.toml（若存在）并总结")
+        self.assertEqual(v["status"], av.STATUS_PASS)
+        self.assertFalse(v["repairable"])
+
+    def test_write_task_absent_target_still_fails(self):
+        """负向对照：写类任务声明要产出的文件不存在 ⇒ 仍必须判失败。"""
+        v = av.check(["out.md"], cwd=self.root, prompt="把报告写入 out.md")
+        self.assertEqual(v["status"], av.STATUS_FAIL)
+        self.assertIn("missing", [g["id"] for g in v["gaps"]])
+
+    def test_unknown_intent_keeps_strict_behavior(self):
+        """prompt 为空 = 意图未知 ⇒ 保持旧严格判定（不拿“不确定”放松防线）。"""
+        v = av.check(["out.txt"], cwd=self.root)
+        self.assertEqual(v["status"], av.STATUS_FAIL)
+
     def test_escape_path_is_insufficient(self):
         v = av.check(["../../etc/passwd"], cwd=self.root, prompt="写入 x")
         self.assertEqual(v["status"], av.STATUS_INSUFFICIENT)

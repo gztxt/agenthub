@@ -129,7 +129,14 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.227"
+VERSION = "0.13.228"
+
+# v0.13.228（2026-11-30）：只读任务的“读目标不存在”不再判失败（实测 run f5ab16d2f5）——
+#   ① artifact 验收新增 strict 口径：写类 / 意图未知（prompt 空）仍按旧严格判定；
+#      明确只读且声明目标一个都不在 ⇒ `insufficient`（判不了），交回文本判据；
+#   ② 根因：拆解 LLM 把本仓不存在的路径（pyproject.toml / src/agenthub/*）当读目标，
+#      旧实现一律 `missing` 判 fail ⇒ t1/t3 交了完整报告仍被判死，下游全 blocked；
+#   ③ 假红比假绿更烧钱：它触发重试 + 升档 + 下游阻塞，且用户侧看到的就是“任务中断”。
 
 # v0.13.227（2026-11-30）：判官升级 + 执行者自愈（用户令「换更大判官 agent 和模型选择也要自愈、智能重试」）——
 #   ① 判官模型标签与实体统一：`chain_judge.MODEL` 从 `remote_judge.MODEL` 派生（旧值

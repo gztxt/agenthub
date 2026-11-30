@@ -1,3 +1,18 @@
+## v0.13.228 — 只读任务的“读目标不存在”不判失败（2026-11-30）
+
+**现象**（实测 run `f5ab16d2f5`，v0.13.227 之后）：t1/t3 交了完整分析报告，却因计划声明的
+`pyproject.toml`、`src/agenthub/*`（本仓不存在）被判 `failed` ⇒ t2/t5/t6/t7 全部 `blocked`。
+用户侧就是「任务又中断了、下游不动」。
+
+| 根因 | 证据 | 修法 |
+|---|---|---|
+| artifact 验收对**只读任务**也按 `missing` 判 fail | t1 error=`missing: pyproject.toml 不存在; missing: docs/2026-11-06-...md 不存在`；t3 同类 | `check()` 分 strict / 只读：只读缺目标 ⇒ `insufficient`，不拦不重试 |
+| 拆解 LLM 把不存在的路径当读目标 | 任务原文写「读取 pyproject.toml（若存在）」 | 不改拆解；缺读目标是合法结论 |
+| 假红触发重试+升档 | t1 attempts=1（codex→claude-code 重复一轮） | `repairable=False` for insufficient ⇒ 不占重试额度 |
+
+**判据**：`tests/test_artifact_verify_l0.py` 新增 4 条（只读全缺 ⇒ insufficient、只读部分存在 ⇒ pass、
+写类缺目标仍 fail、意图未知仍严格）。写类/未知不许放松「说做了但没做」的防线。
+
 ## v0.13.227 — 判官升级 + 执行者自愈（2026-11-30）
 
 **用户令**：「换更大判官 agent 和模型选择也要自愈 智能重试」。

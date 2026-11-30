@@ -240,7 +240,19 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.232"   # 2026-11-30 跟上 main.py（总结摘要归档）
+    CURRENT_VERSION = "0.13.236"   # 2026-11-30 跟上 main.py（阻断/建议两档）
+    #: v0.13.236：本轮改的是「提醒分档」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.236"] = (
+        "advisories", "warnings", "死锁", "cbPlanClean")
+    #: v0.13.235：本轮改的是「零提醒可达性」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.235"] = (
+        "autofill_contracts", "仅重新评审", "deliverable", "cbPlanClean")
+    #: v0.13.234：本轮改的是「评审模型选择」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.234"] = (
+        "PLAN_REVIEW_MODEL", "hy4flash-free", "237s", "21.4s", "一次性短任务")
+    #: v0.13.233：本轮改的是「计划评审与重新生成」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.233"] = (
+        "PLAN_REVIEW_TIMEOUT_S", "fix_warnings", "第二次机会", "确认启动")
     #: v0.13.232：本轮改的是「总结归档落库」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.232"] = (
         "run_summary", "summary_text", "懒补写", "已截断", "task_runs")

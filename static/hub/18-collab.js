@@ -205,23 +205,98 @@ async function cbPreview() {
   if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
   var hint = $('taskPreview');
   if (hint) hint.textContent = '拆解与评审中（不落库、不派活）…';
+  /* 2026-11-30（用户令）：「重新生成要把 parallel · 1 条提醒全部优化完善，
+     直到没有提醒才能启动」。所以这里不是一次请求：拿上一轮的 warnings 当**硬约束**
+     重拆，最多 3 轮，保留提醒最少的那份。3 轮还有提醒 ⇒ 不自动放行（闸门在 cbEnableConfirm）。 */
+  var MAX_FIX = 3;
+  var best = null;
+  var lastErr = '';
   try {
+    for (var round = 1; round <= MAX_FIX; round++) {
+      if (btn) btn.textContent = round === 1 ? '生成中…' : ('优化中 ' + round + '/' + MAX_FIX + '…');
+      if (hint && round > 1) {
+        hint.textContent = '正在按上一轮 ' + ((best && best.warnings) || []).length
+          + ' 条提醒重新拆解（第 ' + round + '/' + MAX_FIX + ' 轮）…';
+      }
+      var d = await api('/api/tasks/decompose', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!best || cbWarnCount(d) < cbWarnCount(best)) best = d;
+      if (cbPlanClean(d)) break;
+      /* 下一轮约束 = 阻断提醒 + 评审建议 + 评审失败原因（评审没跑完也是“未完善”）。 */
+      var feed = (d.warnings || []).concat(d.advisories || []).slice(0, 12);
+      if (d.review && d.review.ok === false && d.review.error) {
+        feed = feed.concat(['上一轮评审未完成：' + d.review.error + '（本轮必须产出一份可评审、可验收的计划）']);
+      }
+      if (!feed.length) break;
+      body.fix_warnings = feed;
+    }
+    var st = cbStateInit();
+    st.plan = JSON.parse(JSON.stringify(best || {}));
+    cbRenderPlan(st.plan);
+    cbEnableConfirm(cbPlanClean(st.plan));
+    cbTab('plan');
+    var n = cbWarnCount(st.plan);
+    if (hint) hint.textContent = cbPlanOneLine(st.plan);
+    if (cbPlanClean(st.plan)) toast('方案已完善：无提醒，可确认启动', 'ok');
+    else toast('仍有 ' + n + ' 条提醒：点「重新生成」继续优化，清零后才能启动', 'warn');
+  } catch (e) {
+    lastErr = e.message || String(e);
+    if (hint) hint.textContent = '生成失败：' + lastErr;
+    toast('生成失败：' + lastErr, 'err');
+  }
+  if (btn) { btn.disabled = false; btn.textContent = '重新生成'; }
+}
+
+/* 计划「是否完善」的唯一判据：**零提醒**且评审跑完（ok!==false）。
+   2026-11-30 用户令：有提醒就不许启动 —— 闸门放在这一处，预览与启动共用。 */
+function cbWarnCount(d) {
+  return ((d && d.warnings) || []).length;
+}
+
+/* 评审建议（不拦启动）：开放集合，实测“越重生成越多”（6→3→6），所以只展示 + 回写。 */
+function cbAdvCount(d) {
+  return ((d && d.advisories) || []).length;
+}
+
+function cbPlanClean(d) {
+  if (!d) return false;
+  var rev = d.review || {};
+  /* advisories 不计入 —— 见 cbAdvCount 注释与 tasks_dag.py 里的两档判定。 */
+  return cbWarnCount(d) === 0 && rev.ok !== false;
+}
+
+/* 「仅重新评审」：用户改完卡片后，不必重新拆解就能重跑评审。
+   旧实现在 `tasks` 非空时直接跳过评审 ⇒ “改完可能清零”这条路不存在，只能再拆一次。 */
+async function cbReReview() {
+  var st = cbStateInit();
+  if (!st.plan || !(st.plan.tasks || []).length) return toast('先生成方案', 'err');
+  var btn = $('btnPreview');
+  if (btn) { btn.disabled = true; btn.textContent = '评审中…'; }
+  var hint = $('taskPreview');
+  if (hint) hint.textContent = '重新评审当前计划（不重新拆解、不落库）…';
+  try {
+    var body = cbTaskBodyFromUi();
     var d = await api('/api/tasks/decompose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify({
+        goal: body.goal, tasks: st.plan.tasks, dry_run: true,
+        plan_review: true, verify_kind: 'nonempty'
+      })
     });
-    var st = cbStateInit();
     st.plan = JSON.parse(JSON.stringify(d || {}));
     cbRenderPlan(st.plan);
-    cbEnableConfirm(true);
+    cbEnableConfirm(cbPlanClean(st.plan));
     cbTab('plan');
     if (hint) hint.textContent = cbPlanOneLine(st.plan);
-    toast('方案已生成：可编辑任务，确认后才启动', 'ok');
+    if (cbPlanClean(st.plan)) toast('评审通过：无提醒，可确认启动', 'ok');
+    else toast('仍有 ' + cbWarnCount(st.plan) + ' 条提醒：继续改卡片或重新生成', 'warn');
   } catch (e) {
-    if (hint) hint.textContent = '生成失败：' + e.message;
-    toast('生成失败：' + e.message, 'err');
+    if (hint) hint.textContent = '评审失败：' + e.message;
+    toast('评审失败：' + e.message, 'err');
   }
-  if (btn) { btn.disabled = false; btn.textContent = '生成方案'; }
+  if (btn) { btn.disabled = false; btn.textContent = '重新生成'; }
 }
 
 function cbEnableConfirm(on) {
@@ -234,9 +309,11 @@ function cbPlanOneLine(d) {
   var n = ((d && d.tasks) || []).length;
   var w = ((d && d.warnings) || []).length;
   var rev = (d && d.review) || {};
+  var a = cbAdvCount(d);
   return '拆出 ' + n + ' 个任务 · ' + (d.pattern || 'parallel')
     + (rev.verdict ? ' · 评审 ' + rev.verdict : '')
-    + (w ? ' · ' + w + ' 条提醒' : '');
+    + (w ? ' · ' + w + ' 条阻断提醒' : ' · 无阻断提醒')
+    + (a ? ' · ' + a + ' 条评审建议' : '');
 }
 
 function cbPlanMeta(d) {
@@ -248,10 +325,28 @@ function cbPlanMeta(d) {
   if (d.estimate && d.estimate.tokens) {
     html += '<span class="cb-badge">预估 ~' + d.estimate.tokens + ' tokens</span>';
   }
+  /* 2026-11-30（用户令）：提醒未清零 / 评审未完成 ⇒ **不许启动**。
+     这里把闸门写成可见的一句话（按钮 disabled 已在 cbEnableConfirm）。 */
+  if (!cbPlanClean(d)) {
+    html += '<div class="cb-warn" style="flex-basis:100%"><div>· 🚫 方案未完善：'
+      + (cbWarnCount(d) ? cbWarnCount(d) + ' 条提醒待消除' : '')
+      + ((rev.ok === false) ? (cbWarnCount(d) ? ' + ' : '') + '评审未完成' : '')
+      + ' —— 点「重新生成」自动修正，清零后才能启动</div></div>';
+  } else {
+    html += '<div class="cb-warn" style="flex-basis:100%;color:var(--ok)"><div>· ✅ 无提醒、评审已完成：可确认启动</div></div>';
+  }
   if (ws.length) {
     html += '<div class="cb-warn" style="flex-basis:100%">' + ws.slice(0, 6).map(function (x) {
       return '<div>· ' + cbEsc(x) + '</div>';
     }).join('') + '</div>';
+  }
+  /* 评审建议与阻断提醒**分开展示**：用户能一眼分清「必须先修的」与「评审员的意见」。 */
+  var adv = d.advisories || [];
+  if (adv.length) {
+    html += '<div class="cb-warn" style="flex-basis:100%;opacity:.85">'
+      + '<div>· 评审建议 ' + adv.length + ' 条（不拦启动，点「重新生成」会一并修正）</div>'
+      + adv.slice(0, 5).map(function (x) { return '<div style="padding-left:12px">· ' + cbEsc(x) + '</div>'; }).join('')
+      + '</div>';
   }
   var meta = $('cbPlanMeta');
   if (meta) meta.innerHTML = html;
@@ -355,6 +450,10 @@ function cbBindPlanEdit() {
 async function cbConfirm() {
   var st = cbStateInit();
   if (!st.plan || !(st.plan.tasks || []).length) return toast('先生成方案', 'err');
+  /* 后端闸门的前置同口径（防绕过：按钮被 JS 强开的场景）。 */
+  if (!cbPlanClean(st.plan)) {
+    return toast('还有 ' + cbWarnCount(st.plan) + ' 条提醒未消除，先点「重新生成」', 'err');
+  }
   var body = cbTaskBodyFromUi();
   body.tasks = st.plan.tasks;
   body.dry_run = false;

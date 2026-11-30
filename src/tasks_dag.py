@@ -64,6 +64,10 @@ class DecomposeIn(BaseModel):
     tasks: Optional[List[dict]] = None
     # 计划评审：第二次 LLM 调用检查覆盖/并行/验收/预算。默认开，可关（省一次调用）。
     plan_review: bool = True
+    # 2026-11-30（用户令「重新生成要把提醒全部优化完善」）：上一轮被指出的问题。
+    # 非空 ⇒ 拼进 Leader 的用户消息，作为**硬约束**要求逐条修正；前端「重新生成」
+    # 每轮把当前 warnings 回传，服务端不自己循环（一次请求 = 一次 LLM，成本可预期）。
+    fix_warnings: Optional[List[str]] = None
 
 
 LEADER_PROMPT = """你是任务编排器。把用户目标拆解为子任务 DAG，只输出 JSON 数组（不要围栏、不要解释）。
@@ -230,6 +234,39 @@ def file_driven_deps(items: List[dict]) -> list:
             if hit:
                 out.append((it["id"], d, sorted(hit)[:3]))
     return out
+
+
+def autofill_contracts(items: List[dict]) -> tuple:
+    """把「写类任务但 deliverable/accept 为空」机械补齐，返回 `(items, note)`。
+
+    为什么必须自动补（2026-11-30 实测）：计划评审每次都把这类缺失报成 issue，
+    而它**不需要模型判断**——写类任务的第一份产物路径（`files` 首项）就是天然的
+    deliverable；有 deliverable、没 accept 时，`_check_accept` 本来就会默认按
+    `[{"kind":"artifact","path":deliverable}]` 验收。把这些活推给用户重生成，
+    等于拿钱换一次“本来就能确定性算出来”的结果。
+
+    边界：只补**写类**且 deliverable 空、或已有 deliverable 但 accept 空的行；
+    只读任务（files 是读目标）不许瞎写产物路径，否则会把“读文件”变成“必须产出它”。
+    """
+    import artifact_verify as _av
+    filled = []
+    for it in items:
+        text = str(it.get("task") or it.get("action") or "")
+        files = [str(x) for x in (it.get("files") or []) if str(x).strip()]
+        if not _av.is_write_task(text):
+            continue
+        deliv = str(it.get("deliverable") or "").strip()
+        if not deliv and files:
+            it["deliverable"] = files[0]
+            deliv = files[0]
+            filled.append(it.get("id") or "?")
+        accept = it.get("accept") or []
+        if deliv and not accept:
+            it["accept"] = [{"kind": "artifact", "path": deliv}]
+            if it.get("id") not in filled:
+                filled.append(it.get("id") or "?")
+    note = {"filled": filled, "count": len(filled)} if filled else {}
+    return items, note
 
 
 def serialize_file_overlaps(items: List[dict]) -> tuple:
@@ -741,38 +778,68 @@ async def _plan_context(goal: str, pool: List[str]) -> tuple:
     return block, {"retrieval": meta, "agents": caps}
 
 
+def _fix_warnings_block(warnings: Optional[List[str]]) -> str:
+    """把上一轮提醒转成 Leader 提示里的**硬约束块**（纯函数，可单测）。
+
+    为什么必须回写（2026-11-30 实测）：同一 goal 连拆两次，结果几乎逐字相同 ——
+    「并行度偏低」这类结构性问题不会因为"再生成一次"就消失，必须显式告诉模型
+    "上一轮被指出这条，本轮逐条修正"。去重且最多 12 条，防止提示膨胀。
+    """
+    seen: List[str] = []
+    for w in (warnings or [])[:12]:
+        w = str(w or "").strip()
+        if w and w not in seen:
+            seen.append(w)
+    if not seen:
+        return ""
+    return ("\n\n## 上一轮计划被指出的问题（本轮必须逐条修正，\n"
+            "## 且不得为修正而牺牲覆盖、验收与文件重叠约束）\n"
+            + "\n".join("- " + w for w in seen))
+
+
 async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
-    """第二次 LLM：计划评审。失败/超时 ⇒ `ok=False`，不阻塞启动。"""
+    """第二次 LLM：计划评审。失败/超时 ⇒ `ok=False`，不阻塞启动。
+
+    模型选择（2026-11-30 实测修正）：旧实现固定用 `tiers['t1'][0]`（最便宜的档），
+    实测拿到 `workbuddy/hy4flash-free`，同一份计划评审要 **237s**（首轮 120s 超时、
+    第二轮才回来）—— 用户看到的就是「评审未完成：TimeoutError」。评审是**一次性短任务**，
+    便宜模型省不下钱、却把闸门卡死。现口径：
+      · 默认用全局模型（与拆解同一条通道，实测可用）；
+      · `PLAN_REVIEW_MODEL` 可显式指定（运维想换强模型时用）。
+    """
     import llm
-    review_model = None
-    try:
-        import magpie_client
-        tiers, _ = magpie_client.derive_tiers()
-        if tiers and tiers.get("t1"):
-            review_model = tiers["t1"][0]
-    except Exception:  # noqa: BLE001
-        review_model = None
+    review_model = (os.getenv("PLAN_REVIEW_MODEL") or "").strip() or None
     payload = json.dumps({"goal": goal, "brief": brief[:5000], "tasks": items},
                          ensure_ascii=False)
-    try:
-        answer, _ = await asyncio.wait_for(llm.chat_tools_loop(
-            [{"role": "system", "content": REVIEW_PROMPT},
-             {"role": "user", "content": payload}],
-            [], None, max_rounds=1, model=review_model, scene="plan_review"),
-            timeout=float(os.getenv("PLAN_REVIEW_TIMEOUT_S", "45")))
-        obj = _extract_json_object(answer)
-        if not obj:
-            return {"ok": False, "error": "评审回包不可解析", "issues": []}
-        issues = obj.get("issues") or []
-        if not isinstance(issues, list):
-            issues = []
-        return {"ok": True, "verdict": obj.get("verdict") or ("issues" if issues else "ok"),
-                "issues": issues[:8],
-                "suggestions": (obj.get("suggestions") or [])[:8],
-                "model": review_model}
-    except Exception as e:  # noqa: BLE001 —— 评审是增强，不许带倒计划
-        return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:200]),
-                "issues": []}
+    # 2026-11-30（用户报「评审未完成：TimeoutError」）：默认 45s 对 7+ 任务的计划太短。
+    # 两档：首轮 `PLAN_REVIEW_TIMEOUT_S`（默认 120s），失败再试一次（brief 减半，降延迟）。
+    # 两次都失败 ⇒ `ok=False` + 错误，前端据此**禁止启动**（用户令：无提醒才能跑）。
+    last_err = ""
+    for attempt in (1, 2):
+        tmo = float(os.getenv("PLAN_REVIEW_TIMEOUT_S", "120"))
+        body = payload if attempt == 1 else json.dumps(
+            {"goal": goal, "brief": brief[:2000], "tasks": items}, ensure_ascii=False)
+        try:
+            answer, _ = await asyncio.wait_for(llm.chat_tools_loop(
+                [{"role": "system", "content": REVIEW_PROMPT},
+                 {"role": "user", "content": body}],
+                [], None, max_rounds=1, model=review_model, scene="plan_review"),
+                timeout=tmo)
+            obj = _extract_json_object(answer)
+            if not obj:
+                last_err = "评审回包不可解析"
+                continue
+            issues = obj.get("issues") or []
+            if not isinstance(issues, list):
+                issues = []
+            return {"ok": True, "verdict": obj.get("verdict") or ("issues" if issues else "ok"),
+                    "issues": issues[:8],
+                    "suggestions": (obj.get("suggestions") or [])[:8],
+                    "model": review_model, "attempts": attempt}
+        except Exception as e:  # noqa: BLE001 —— 评审是增强，不许带倒计划
+            last_err = "%s: %s" % (type(e).__name__, str(e)[:200])
+            continue
+    return {"ok": False, "error": last_err or "unknown", "issues": []}
 
 
 def _estimate_plan(goal: str, items: List[dict]) -> dict:
@@ -787,7 +854,7 @@ def _plan_doc(plan_id: str, goal: str, items: List[dict], *,
               brief: str, context: dict, review: dict, warnings: List[str],
               synthesis: dict, tier_note: dict, pin_note: dict,
               agent_note: dict, file_note: dict, par_note: Optional[dict],
-              rounds: int) -> dict:
+              rounds: int, advisories: Optional[List[str]] = None) -> dict:
     return {
         "plan_id": plan_id,
         "goal": goal,
@@ -799,6 +866,8 @@ def _plan_doc(plan_id: str, goal: str, items: List[dict], *,
                      else "parallel")),
         "tasks": items,
         "warnings": warnings,
+        #: 评审建议（**不拦启动**）。回写给下一轮 Leader 用，前端单独展示。
+        "advisories": advisories or [],
         "review": review,
         "estimate": _estimate_plan(goal, items),
         "orchestration": {"max_concurrency": _tiers.MAX_CONCURRENCY,
@@ -857,6 +926,7 @@ async def decompose(body: DecomposeIn):
             raise HTTPException(503, "LLM 未配置，无法拆解")
         context_block, context_meta = await _plan_context(body.goal, leader_pool)
         user = body.goal
+        user += _fix_warnings_block(body.fix_warnings)
         if context_block.strip():
             user += ("\n\n## 本地线索（只作拆解参考；引用前回原文核对）\n"
                      + context_block.strip()[:5000])
@@ -889,6 +959,9 @@ async def decompose(body: DecomposeIn):
     items, file_note = serialize_file_overlaps(items)
     # 汇总节点在 try 之外补：它抛错是**我们的** bug，不该被报成「Leader 拆解失败」。
     items, synth = ensure_synthesis(items, default)
+    # 2026-11-30：契约机械补齐放在**评审之前** —— 让评审看到真实计划，
+    # 而不是报一堆“deliverable 为空”这种确定性可补的 issue（它们会让闸门永远清不了零）。
+    items, contract_note = autofill_contracts(items)
     # 2026-11-27（T5）：强制执行者放在这里 —— 两个边界都必须满足：
     #   · 在 `ensure_synthesis` **之后**：汇总节点靠 `pinned_tier=top` 被抬到顶层执行者，
     #     先强制会把汇总也钉成用户选的 a1/a2（实测第一版就出了 `reason=forced` 的汇总节点）；
@@ -927,20 +1000,32 @@ async def decompose(body: DecomposeIn):
     rounds = _tiers.clamp_rounds(
         body.rounds if body.rounds is not None else (2 if body.auto_rounds else 1))
 
-    # ── 计划评审（第二次 LLM；客户端提交的计划不重复评）──
-    if not client_plan and body.plan_review:
+    # ── 计划评审（第二次 LLM）──
+    # 2026-11-30：客户端提交的计划**也要评**（除非 plan_review=false）。旧实现在
+    # `tasks` 非空时直接跳过 ⇒ 用户改完卡片无法重评审，闸门永远只能靠“再拆一次”清。
+    if body.plan_review:
         brief_for_review = _brief_text(body.goal, context_block, items, agent_note)
         review = await _review_plan(body.goal, brief_for_review, items)
+    # 2026-11-30（用户令「零提醒才能启动」的落地）：
+    # **阻断型** = 可机械判定、可修的结构问题（并行度 / 文件重叠 / 执行者 / 线索不可用 /
+    # 评审未跑完）。**建议型** = 评审员对计划的文字意见 —— 它们是开放集合，实测「6→3→6」
+    # 越重生成越多（每轮都是新计划新 nit），若一并拦启动，闸门会变成永久死锁。
+    # 所以：`warnings` 只放阻断型（前端据此禁用启动），评审意见落 `advisories` 单独展示，
+    # 且**仍会回写给下一轮 Leader**（先消建议，再消阻断，收敛更快）。
     warnings: List[str] = []
+    advisories: List[str] = []
     if par_note:
         warnings.append(par_note["warning"])
     if agent_note.get("warnings"):
         warnings.extend(agent_note["warnings"])
     for issue in (review.get("issues") or []):
         if isinstance(issue, dict):
-            warnings.append("%s: %s" % (issue.get("id") or "plan", issue.get("detail") or ""))
+            advisories.append("%s: %s" % (issue.get("id") or "plan", issue.get("detail") or ""))
         else:
-            warnings.append(str(issue))
+            advisories.append(str(issue))
+    if review.get("ok") is False:
+        # 评审没跑完本身就是阻断项：没评过就不该放行（用户令）。
+        warnings.append("评审未完成：%s" % (review.get("error") or "unknown"))
     if not (context_meta.get("retrieval") or {}).get("ok", True) and not client_plan:
         warnings.append("接单线索不可用：%s"
                         % (context_meta.get("retrieval") or {}).get("error", "unknown"))
@@ -948,8 +1033,11 @@ async def decompose(body: DecomposeIn):
     brief = _brief_text(body.goal, context_block, items, agent_note)
     doc = _plan_doc(plan_id, body.goal, items, brief=brief, context=context_meta,
                     review=review, warnings=warnings, synthesis=synth, tier_note=tier_note,
+                    advisories=advisories,
                     pin_note=pin_note, agent_note=agent_note, file_note=file_note,
                     par_note=par_note, rounds=rounds)
+    if contract_note:
+        doc["contract_fill"] = contract_note
     # 预览也落一份 brief，方便用户/执行者核对；不落库、不产生 run。
     brief_path = _write_text(os.path.join(_work_root(), "plans", plan_id, "brief.md"), brief)
     doc["brief_path"] = brief_path

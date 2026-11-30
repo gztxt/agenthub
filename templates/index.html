@@ -2530,6 +2530,7 @@
                             <div class="cb-tools">
                                 <button class="btn" id="cbPlanRunBottom" onclick="cbConfirm()" disabled>确认启动</button>
                                 <button class="btn ghost" onclick="cbPreview()">重新生成</button>
+                                <button class="btn ghost" onclick="cbReReview()">仅重新评审</button>
                                 <span class="hint" id="cbPlanHint">未生成方案</span>
                             </div>
                         </div>
@@ -3709,7 +3710,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=bd16b452';
+      var HUB_SRC = '/static/hub.js?v=52eceaf9';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

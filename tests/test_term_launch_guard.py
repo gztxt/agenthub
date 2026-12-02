@@ -213,7 +213,7 @@ class TestResumeArgvHostile(unittest.TestCase):
 
     def test_unknown_agent_rejected(self):
         with self.assertRaises(ValueError):
-            sessions_store.resume_argv("pi", "01a0c91d-eb84-7130-9767-479821ef336c", "/tmp")
+            sessions_store.resume_argv("cloudcli", "01a0c91d-eb84-7130-9767-479821ef336c", "/tmp")
 
     def test_argv_is_always_a_list_of_str(self):
         """返回形状：pty execvpe 要求全 str，混进 None/路径对象会直接崩在子进程"""

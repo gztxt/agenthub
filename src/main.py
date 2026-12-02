@@ -129,7 +129,16 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.239"
+VERSION = "0.13.240"
+
+# v0.13.240（2026-12-02）：pi 续聊命令用错选项 —— `--resume` 是无参开关 ——
+#   ① 用户报障「pi agent 无法在 agenthub 中正常运行，在浏览器运行正常」；
+#   ② 实测 pi 0.85.1 的 `--resume,-r` 原文是「Pick a session to resume」（无参数），
+#      续接指定会话的选项是 `--session <path|id>`。session_store 写的是
+#      `pi --resume {id}` ⇒ id 变位置参数，pi 进 Resume Session 选择器：列表停在
+#      Loading 且每帧全量重绘（80×24 pty 实测 6s 759 行 / 8s 3541 行），hub 里就是
+#      「点了没反应、满屏乱码」；`pi --session <uuid>` 9 行内直接进会话（同机实测）；
+#   ③ omp 的 `--resume=<value>` 是真带值的另一套 CLI，逐家按 `--help` 取证，不照抄。
 
 # v0.13.239（2026-12-02）：层级收敛 —— 最上级只给**主任务结果**，过程一律折叠 ——
 #   ① 用户令：「协同子任务执行过程和执行情况不需要在最上级显示，点击详细任务详情再展示；

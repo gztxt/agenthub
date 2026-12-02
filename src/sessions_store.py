@@ -741,7 +741,11 @@ def _t_omp(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
 # ── pi（earendil-works/pi-coding-agent）专用助手 ────────────────────────────────
 #: pi 会话仓库：``~/.pi/agent/sessions/<compressed-cwd>/<iso-timestamp>_<uuid>.jsonl``
 #: 与 omp 同构：文件名格式 `<timestamp>_<uuid>.jsonl`，UUID 在文件名末尾。
-#: resume 命令：`pi --resume <uuid>`（官方支持 UUID 前缀匹配）。
+#: resume 命令：`pi --session <uuid>`。⚠️ **不能写 `--resume <uuid>`**：pi 的
+#: `--resume,-r` 是**无参开关**（`pi --help` 原文 `Pick a session to resume`），
+#: 续接指定会话的选项叫 `--session <path|id>`。旧写法把 uuid 当位置参数 ⇒ pi 打开
+#: 「Resume Session」选择器并每帧全量重绘（实测 8s 内 3.5k 行、列表 Loading 卡住），
+#: hub 终端里表现为「pi 起不来」。omp 的 `--resume=<value>` 是另一回事，不要照抄。
 PI_SESSIONS = HOME / ".pi" / "agent" / "sessions"
 PI_FILENAME_UUID_RE = OMP_FILENAME_UUID_RE  # 同构格式，复用正则
 
@@ -903,8 +907,9 @@ SESSION_STORES: Dict[str, dict] = {
     # resume 接裸 uuid（`omp --resume <uuid>`），与 dsh 同形。
     "omp":      {"kind": "omp_jsonl",    "id_re": UUID_RE,      "resume": ["/home/gztxt/.local/bin/omp", "--resume", "{id}"], "fn": _t_omp},
     # pi（@earendil-works/pi-coding-agent）：~/.pi/agent/sessions/<桶>/<时间戳>_<uuid>.jsonl
-    # resume 接裸 uuid（`pi --resume <uuid>`），与 omp 同形。
-    "pi":       {"kind": "pi_jsonl",     "id_re": UUID_RE,      "resume": ["pi", "--resume", "{id}"],      "fn": _t_pi},
+    # resume 用 `--session <uuid>`（裸 uuid 即 full/partial ID）。⚠️ 不是 omp 的
+    # `--resume <uuid>`：pi 的 `--resume` 无参、只负责弹选择器（见 _t_pi 上方注释）。
+    "pi":       {"kind": "pi_jsonl",     "id_re": UUID_RE,      "resume": ["pi", "--session", "{id}"],      "fn": _t_pi},
     # prime-agent（Prime Intellect RLM）：私有 HOME 下的平铺 <uuid>.jsonl。
     # 命令写**裸名**而不是绝对路径：实装入口 ~/.local/bin/prime-agent 是指向
     # /vol1/prime-agent/prime-agent launcher 的软链，launcher 自己 export 私有 HOME；

@@ -316,6 +316,18 @@ class TestOmpPiStore(unittest.TestCase):
                     cwd="/fs/1000/ftp/技术文档/agenthub")
         self._assert_common("pi")
 
+    def test_pi_resume_argv_uses_session_flag(self):
+        """pi 的续接选项是 `--session <id>`；无参的 `--resume` 只会弹选择器。
+
+        2026-12-02 实测（hub 终端 80×24）：`pi --resume <uuid>` 忽略 uuid、打开
+        Resume Session 选择器并在 6~8s 内全量重绘 700+ 屏（列表停在 Loading），
+        hub 里表现就是「pi 起不来」；`pi --session <uuid>` 9 行内直接进会话。
+        """
+        self._write("pi", title="", first="首句就在这里",
+                    cwd="/fs/1000/ftp/技术文档/agenthub")
+        self.assertEqual(ss.resume_argv("pi", self.SID, "/fallback"),
+                         ["pi", "--session", self.SID])
+
     def test_omp_real_title_wins(self):
         self._write("omp", title="它自己起的标题", first="首句就在这里",
                     cwd="/fs/1000/ftp/技术文档/agenthub")
@@ -434,7 +446,7 @@ class TestResumeArgv(unittest.TestCase):
 
     def test_unsupported_agent(self):
         with self.assertRaises(ValueError):
-            ss.resume_argv("pi", "01a0c91d-eb84-7130-9767-479821ef336c", CWD)
+            ss.resume_argv("cloudcli", "01a0c91d-eb84-7130-9767-479821ef336c", CWD)
 
 
 class TestCursorTitleSource(unittest.TestCase):

@@ -1,3 +1,17 @@
+## v0.13.240 — pi 续聊用错选项：`--resume` 是无参开关，不是「续接指定会话」（2026-12-02）
+
+**用户报障**：「pi agent 无法在 agenthub 中正常运行，在浏览器运行正常」。
+
+| # | 事实（实测） | 影响 |
+|---|---|---|
+| 1 | `pi --help`：`--resume, -r   Pick a session to resume`（**无参数**）；续接指定会话是 `--session <path\|id>` | `SESSION_STORES["pi"]` 写的 `["pi","--resume","{id}"]` 把 uuid 变成位置参数 |
+| 2 | 80×24 pty 跑 `pi --resume <uuid>`：进入 Resume Session 选择器，列表停在 `Loading`，每帧全量重绘 —— 6s 759 行 / 8s 3541 行 | hub 终端里 = 满屏滚动、无法操作，用户判为「pi 起不来」 |
+| 3 | 同机跑 `pi --session <uuid>`：9 行内直接进会话，无选择器 | 修复形态 |
+| 4 | omp 是 `--resume=<value>`（`omp --help` 原文），确实带值 | 不能照抄，逐家按 `--help` 取证 |
+
+**改法**：`src/sessions_store.py` 的 pi 模板 `--resume` → `--session`；两处注释同步纠正（原注释写「与 omp 同形」，正是这次误抄的来源）。
+**判据**：`tests/test_sessions_store.py::TestOmpPiStore::test_pi_resume_argv_uses_session_flag`（断言 argv）+ 真机 pty 复跑（无 `Resume Session` 字样）。
+
 ## v0.13.239 — 层级收敛：最上级只给主任务结果，过程一律折叠（2026-12-02）
 
 **用户令**：「协同子任务执行过程和执行情况不需要在最上级显示，点击详细任务详情再展示；

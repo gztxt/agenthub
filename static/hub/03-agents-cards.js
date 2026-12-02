@@ -1354,6 +1354,7 @@ function termConnect(sid, agent, opts) {
     try { term.clearSelection(); } catch (e) {}
   }
   termConnecting(true);
+  termEmptyHide();   // 有会话了：撤掉「还没有会话」覆盖层（见 04-terminal-ws.js 的 termEmptyShow）
   termDecodeReset();   // 上一连接可能残留半个 UTF-8 字符，别带进新会话
   const ws = new WebSocket(wsUrl('/ws/term/' + sid));
   ws.binaryType = 'arraybuffer';

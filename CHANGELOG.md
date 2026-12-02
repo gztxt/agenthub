@@ -1,3 +1,22 @@
+## v0.13.241 — 无会话时终端全黑且写着「已连接」：提示改 DOM 覆盖层（2026-12-02）
+
+**用户二次报障**：「重启后在 agenthub 中 pi agent 还是打不开」。
+
+**实测（真 chromium，LAN origin 172.16.3.227:3102）**：
+
+| 状态 | 画面 | 状态栏 |
+|---|---|---|
+| 名下无活会话（pi/codex/grok 同样） | `.xterm canvas` 非黑像素 **0/1068600**，resize 也不补 | **「已连接」**（`termDetach → termConnecting(false)` 的产物） |
+| 有活会话 | 正常渲染 | 已连接 |
+
+原实现用 `term.write('\x1b[90m提示：点「新会话」…')` 兜底，但 **canvas 渲染器上这行字一个像素都不出**（全 agent 通用缺陷，非 pi 专有）。用户看到的就是「一块黑屏」=「打不开」。
+
+**改法**：`static/hub/04-terminal-ws.js` 新增 `termEmptyShow/termEmptyHide` —— DOM 覆盖层建在既有 `.term-body`（position:relative）里，文案「还没有 X 的终端会话」+「＋ 启动新会话」按钮；状态栏同步改「无会话」。`static/hub/03-agents-cards.js` 在 `termConnect` 处撤层。零模板改动、零 CSS 预算增长；`static/hub.js` 由 `scripts/build_hubjs.sh` 重建（md5 `07b24ef6`，`?v=` 已同步）。
+
+**并发/闪烁取舍**：`termAutoAttach` 会被多次并行调用，早先那次空清单的结果晚到会把刚连上的会话盖回「无会话」⇒ 加 400ms 延迟 + 「此刻有活线就不铺」守卫（实测三态：有活会话 overlay=false／删光后 overlay=true+无会话／点按钮拉起后 overlay=false+已连接）。
+
+**不重启即可生效**：纯静态文件，`code_stale=true` 属设计意图。
+
 ## v0.13.240 — pi 续聊用错选项：`--resume` 是无参开关，不是「续接指定会话」（2026-12-02）
 
 **用户报障**：「pi agent 无法在 agenthub 中正常运行，在浏览器运行正常」。

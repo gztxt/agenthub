@@ -129,7 +129,18 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.240"
+VERSION = "0.13.241"
+
+# v0.13.241（2026-12-02）：pi 在 hub 里「打不开」的第二根因 —— 无会话时终端全黑 + 状态骗人 ——
+#   ① 用户二次报障「重启后还是打不开」；实测真 chromium：名下没有活会话时
+#      `.xterm canvas` 非黑像素 0/1068600、状态栏却写「已连接」（termDetach→termConnecting(false)）；
+#   ② 原实现的提示走 `term.write('\x1b[90m提示…')`，**canvas 渲染器上一个像素都不出**
+#      （resize 也不补），所以用户只能看到一块黑屏 —— 与「打不开」不可区分；
+#   ③ 改为 DOM 覆盖层（#termEmpty，JS 建在 .term-body 里，零模板/CSS 预算改动）：
+#      「还没有 X 的终端会话」+「＋ 启动新会话」按钮；状态栏同步改「无会话」；
+#      挂 400ms 延迟 + 活线守卫，避免刷新时闪一下；termConnect 处撤层。
+#   ④ 判据：真 chromium（LAN origin）三态实测 —— 有活会话 overlay=false；删光后 overlay=true + 无会话；
+#      点覆盖层按钮拉起后 overlay=false + 已连接；hub.js 由 build_hubjs.sh 重建（md5 07b24ef6）。
 
 # v0.13.240（2026-12-02）：pi 续聊命令用错选项 —— `--resume` 是无参开关 ——
 #   ① 用户报障「pi agent 无法在 agenthub 中正常运行，在浏览器运行正常」；

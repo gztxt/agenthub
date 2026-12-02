@@ -26,6 +26,46 @@ async function termRefreshList() {
   // 取不到清单不能把好好一块画面抹掉
 }
 
+/* ── 空会话占位（v0.13.241）──────────────────────────────────────────────
+   用户报障「pi 在 agenthub 里打不开」：名下没有活会话时，终端区就是一块全黑的
+   xterm，而状态栏还写着「已连接」（termDetach→termConnecting(false) 的产物）。
+   本文档原来用 `term.write(提示…)` 解决，但 **canvas 渲染器上实测一个像素都不出**
+   （真 chromium 取 .xterm canvas 像素：0/1068600 非黑，resize 也不补），
+   所以提示必须走 DOM 覆盖层，不能依赖 xterm 写入。
+   覆盖层由 JS 建在 .term-body 里（position:relative 的既有容器）⇒ 纯静态改动，
+   不需要改模板/CSS 预算，也不必重启服务。 */
+function termEmptyShow(agent) {
+  const host = $('termEl') && $('termEl').parentElement;
+  if (!host) return;
+  let el = $('termEmpty');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'termEmpty';
+    el.style.cssText = 'position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;'
+      + 'align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;'
+      + 'background:var(--term-bg,#0b0b0c);color:var(--text-2,#9aa0a6);font-size:13px';
+    const tip = document.createElement('div');
+    tip.className = 'term-empty-tip';
+    const btn = document.createElement('button');
+    btn.className = 'btn sm';
+    btn.textContent = '＋ 启动新会话';
+    btn.addEventListener('click', () => { termNew(); });
+    el.appendChild(tip); el.appendChild(btn);
+    host.appendChild(el);
+  }
+  const a = (typeof entityById === 'function') ? entityById(agent) : null;
+  const tip = el.querySelector('.term-empty-tip');
+  if (tip) tip.textContent = '还没有 ' + ((a && a.name) || agent || '该 agent') + ' 的终端会话';
+  el.hidden = false;
+  const st = $('termStatus'), tx = $('termStatusTxt');
+  if (st) st.className = 'term-status st-off';
+  if (tx) tx.textContent = '无会话';
+}
+function termEmptyHide() {
+  const el = $('termEmpty');
+  if (el) el.hidden = true;
+}
+
 function termAutoAttach(live) {
   // 只接本实体的活会话；没有就清屏给提示（确保不残留上一实体画面）
   // live = termRefreshList() 已经拿到的清单，别再为同一件事发第二个 GET
@@ -47,6 +87,16 @@ function termAutoAttach(live) {
     const a = entityById(chatPick);
     term.write('\x1b[90m' + chatPick + ' · ' + (a?.name || chatPick) + ' 终端\x1b[0m\r\n');
     term.write('\x1b[90m提示：点「新会话」拉起 ' + (a?.name || chatPick) + ' 的原生终端\x1b[0m\r\n');
+    /* 只有「此刻确实没有活线」才铺覆盖层：termAutoAttach 可能被并发调用，
+       早先那次空清单的结果晚到，会把刚连上的会话盖回「无会话」（实测）。
+       再加 400ms 延迟：刷新页面时先到的那次清单可能早于自动挂载完成，
+       不延迟就会闪一下覆盖层再被 termConnect 撤掉。 */
+    const _askAgent = chatPick;
+    setTimeout(() => {
+      if (chatPick !== _askAgent) return;
+      if (termSid && termWs && termWs.readyState === 1) return;
+      termEmptyShow(_askAgent);
+    }, 400);
   }).catch(e => { termAuthWarn(e); });
   // 这条 .catch 不是装饰：termAutoAttach 会为拿不到清单而自己补发一次 GET，
   // 无 catch 就只剩控制台里一条没人认领的 rejection，用户侧表现为「什么都没发生」

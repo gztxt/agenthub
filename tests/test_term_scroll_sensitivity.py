@@ -240,7 +240,13 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.236"   # 2026-11-30 跟上 main.py（阻断/建议两档）
+    CURRENT_VERSION = "0.13.238"   # 2026-12-02 跟上 main.py（总结可见性 + 空归档不自锁）
+    #: v0.13.238：本轮改的是「总结摘要的可见性与归档判据」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.238"] = (
+        "summary_at", "空归档", "runDetailSum", "r.summary")
+    #: v0.13.237：本轮改的是「拆解 JSON 解析」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.237"] = (
+        "PLAN_MAX_TOKENS", "Expecting ',' delimiter", "badjson", "截断回收")
     #: v0.13.236：本轮改的是「提醒分档」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.236"] = (
         "advisories", "warnings", "死锁", "cbPlanClean")

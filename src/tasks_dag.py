@@ -129,12 +129,197 @@ def _agent_model_block(models: Optional[List[str]]) -> str:
     return "（模型清单暂不可用：省略 model 字段，用该 agent 的默认模型）"
 
 
-def _extract_json_array(text: str) -> list:
-    text = re.sub(r"```(?:json)?|```", "", text)
-    s, e = text.find("["), text.rfind("]")
-    if s < 0 or e <= s:
-        raise ValueError("LLM 未返回 JSON 数组")
-    return json.loads(text[s:e + 1])
+#: Leader 拆解 / 重拆的 token 预算（JSON 产物场景专用，**不改全局 MAX_TOKENS**）：
+#: 4096 对「多任务 × 多字段」的 DAG 太紧，截断在半个对象上时 json 报的错是
+#: 「Expecting ',' delimiter」，看起来像模型写错 —— 2026-12-01 生产 502 即此。
+PLAN_MAX_TOKENS = int(os.getenv("PLAN_MAX_TOKENS", "8192"))
+
+
+def _scan_container(text: str, open_ch: str, close_ch: str):
+    """从第一个 `open_ch` 起扫到配对闭合。**字符串内的括号不计深度**。
+
+    返回 `(片段, truncated)`：`truncated=True` 指扫到结尾仍未闭合（典型是
+    max_tokens 截断在半个对象上）。旧实现用 `rfind("]")` 取尾巴，
+    产物里只要有一句 `notes: "见 a[0]"`，尾巴就会被叼走 ⇒ 越界切片。
+    """
+    start = text.find(open_ch)
+    if start < 0:
+        return None, False
+    depth, in_str, esc = 0, False, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1], False
+    return text[start:], True
+
+
+def _fix_json_lexical(s: str) -> str:
+    """修模型最爱犯的三类词法错：字符串内裸换行、尾随逗号、漏逗号。
+
+    这三类是「Expecting ',' delimiter」的常见真身 —— 2026-12-01 生产 502 的原文
+    只剩报错、没留正文，所以这里按三类**同时**兜，不靠猜是哪一个。
+    """
+    out, in_str, esc = [], False, False
+    for ch in s:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+            elif ch == "\\":
+                out.append(ch)
+                esc = True
+            elif ch == '"':
+                out.append(ch)
+                in_str = False
+            elif ch in "\n\r\t":
+                # 裸控制字符在 JSON 字符串里非法 —— 未转义就落回来是模型最常见的写法
+                out.append({chr(10): "\\n", chr(13): "\\r", chr(9): "\\t"}[ch])
+            elif ord(ch) < 0x20:
+                out.append("\\u%04x" % ord(ch))
+            else:
+                out.append(ch)
+            continue
+        if ch == '"':
+            in_str = True
+        out.append(ch)
+    s = "".join(out)
+    # 尾随逗号：`[,` `[,]` `{,]` —— 严格 json 不认，模型很爱写。
+    s = re.sub(r",\s*([\]}])", r"\1", s)
+    # 漏逗号：值结束后直接跟下一个值（`"a" "b"` / `{}{}` / `1 2`）。
+    # 只补“值后面紧跟值开头”这一种；`"k": v` 与 `1}` 不会被误伤。
+    s = re.sub(r'("[^"\\]*(?:\\.[^"\\]*)*"|[\]}\d]|true|false|null)\s*(?=["\[{\d])',
+               r"\1, ", s)
+    return s
+
+
+def _json_slices(text: str, open_ch: str, close_ch: str, limit: int = 40):
+    """对响应里**每一个** `open_ch` 位置各扫一次。
+
+    不能只取第一个：正文里先出现 `a[0]` 这种不属于 JSON 的方括号是常态，
+    从那里起扫会得到 `[0]` 并当真数组返回（实测踩过一次）。上限只是防病态输出。
+    """
+    i = 0
+    for _ in range(limit):
+        j = text.find(open_ch, i)
+        if j < 0:
+            return
+        sl, truncated = _scan_container(text[j:], open_ch, close_ch)
+        if sl:
+            yield sl, truncated
+        i = j + 1
+
+
+def _json_candidates(sl: str, truncated: bool, close_ch: str):
+    """产出 `(候选串, 丢掉的成员数)`，从最完整到最保守。
+
+    没截断就只给原文；截断了就从最后一个顶层逗号处截断并补右括号
+    （丢掉写了一半的那条）——保住已完整的成员，而不是整份丢掉。
+    """
+    yield sl, 0
+    if not truncated:
+        return
+    depth, in_str, esc = 0, False, False
+    cuts = []
+    for i, ch in enumerate(sl):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 1:
+            cuts.append(i)
+    for n, cut in enumerate(reversed(cuts), start=1):
+        yield sl[:cut] + "\n" + close_ch, n
+
+
+def _short(s: str, n: int = 160) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip()[:n]
+
+
+def _dump_bad_json(raw: str, kind: str) -> str:
+    """把解析失败的原文落盘 + 记一行日志。
+
+    2026-12-01 生产 502 只有一句「Expecting ',' delimiter: char 2676」，
+    **原文一个字都没留** ⇒ 只能靠猜是截断还是漏逗号。以后先有物证再谈定位。
+    """
+    try:
+        d = os.path.join(_work_root(), "badjson")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "%s-%s.txt" % (time.strftime("%Y%m%d_%H%M%S"), kind))
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(raw)
+        print("[dag] JSON 解析失败，原文已存 %s（%d 字）；头：%s"
+              % (p, len(raw), _short(raw, 100)), flush=True)
+        return p
+    except Exception as e:  # noqa: BLE001 —— 取证失败不得遮住原始错误
+        print("[dag] JSON 原文落盘失败：%s；头：%s" % (e, _short(raw, 100)), flush=True)
+        return ""
+
+
+def _extract_json_array(text: str, notes: Optional[List[str]] = None) -> list:
+    """从 LLM 回包里取 JSON 数组。**三级降级**：原样 → 修词法 → 截断回收。
+
+    `notes` 非 None 时把「被截断、丢了 N 条」这类事实写回去，由调用方展示成
+    plan warning —— 静默少几条任务比报错更危险。
+    """
+    raw = re.sub(r"```(?:json)?|```", "", str(text or ""))
+    parsed = []
+    for sl, truncated in _json_slices(raw, "[", "]"):
+        for cand, dropped in _json_candidates(sl, truncated, "]"):
+            hit = None
+            for proto in (cand, _fix_json_lexical(cand)):
+                try:
+                    val = json.loads(proto)
+                except ValueError:
+                    continue
+                if isinstance(val, list):
+                    hit = val
+                    break
+            if hit is not None:
+                parsed.append((hit, truncated, dropped))
+                break
+    if not parsed:
+        if "[" not in raw:
+            _dump_bad_json(raw, "array-nobracket")
+            raise ValueError("LLM 未返回 JSON 数组（找不到 '['；原文开头：%s）" % _short(raw, 120))
+        _dump_bad_json(raw, "array")
+        raise ValueError("LLM 返回的 JSON 数组无法解析（已尝试修尾逗号/漏逗号/截断；"
+                         "原文开头：%s）" % _short(raw, 120))
+    # 优先「元素全是对象」的那份：正文里的 `a[0]` 会产出一个先于真数组的 `[0]`
+    # 候选，不打这个优先级就会把位置索引当成任务列表。
+    val, truncated, dropped = next(
+        (p for p in parsed if p[0] and all(isinstance(x, dict) for x in p[0])), parsed[0])
+    if truncated:
+        msg = ("Leader 输出被截断（max_tokens 不够）：已保留 %d 条完整任务，"
+               "末尾 %d 条未写完的已丢弃 —— 请确认任务数是否齐全"
+               % (len(val), max(dropped, 1)))
+        if notes is not None:
+            notes.append(msg)
+        print("[dag] " + msg, flush=True)
+    return val
 
 
 def _model_allowed(model: str, allowed: set) -> bool:
@@ -698,15 +883,20 @@ REVIEW_PROMPT = """你是任务计划评审员。只输出 JSON 对象（不要�
 
 
 def _extract_json_object(text: str) -> dict:
-    text = re.sub(r"```(?:json)?|```", "", str(text or ""))
-    i, j = text.find("{"), text.rfind("}")
-    if i < 0 or j <= i:
-        return {}
-    try:
-        val = json.loads(text[i:j + 1])
-    except ValueError:
-        return {}
-    return val if isinstance(val, dict) else {}
+    """从 LLM 回包里取 JSON 对象（评审用）。走与 `_extract_json_array` 同一套降级：
+    原样 → 修词法 → 截断回收。取不到回 `{}`，由调用方判 fail-closed。"""
+    raw = re.sub(r"```(?:json)?|```", "", str(text or ""))
+    for sl, truncated in _json_slices(raw, "{", "}"):
+        for cand, _dropped in _json_candidates(sl, truncated, "}"):
+            for proto in (cand, _fix_json_lexical(cand)):
+                try:
+                    val = json.loads(proto)
+                except ValueError:
+                    continue
+                if isinstance(val, dict):
+                    return val
+    _dump_bad_json(raw, "object")
+    return {}
 
 
 def _work_root() -> str:
@@ -917,6 +1107,9 @@ async def decompose(body: DecomposeIn):
     plan_id = "p_" + uuid.uuid4().hex[:10]
 
     context_block, context_meta = "", {}
+    # 拆解阶段的取证：必须在分支**外**初始化 —— 客户端提交计划时走另一分支，
+    # 留着在 else 里定义会让后面的 warnings.extend 直接 NameError。
+    extract_notes: List[str] = []
     client_plan = body.tasks is not None
     if client_plan:
         items = body.tasks or []
@@ -937,11 +1130,17 @@ async def decompose(body: DecomposeIn):
             .replace("{models}", _agent_model_block(_model_choices(known)))
             .replace("{maxn}", str(_tiers.LEADER_MAXN)))},
             {"role": "user", "content": user}]
+        # 2026-12-01：JSON 产物场景单独抬预算。4096 token 对「多任务 × 多字段」的
+        # DAG 太紧，截断在半个对象上时 json 报的错是「缺逗号」，看起来像模型写错了
+        # —— 实测 502 就是这么来的。默认值不变，只在这里覆盖。
+        plan_tokens = PLAN_MAX_TOKENS
         try:
             answer, _ = await asyncio.wait_for(llm.chat_tools_loop(
-                messages, [], None, max_rounds=1, scene="decompose"),
+                messages, [], None, max_rounds=1, scene="decompose",
+                max_tokens=plan_tokens),
                 timeout=float(os.getenv("PLAN_TIMEOUT_S", "60")))
-            items = _validate_dag(_extract_json_array(answer), known, default, allowed)
+            items = _validate_dag(_extract_json_array(answer, extract_notes),
+                                  known, default, allowed)
         except HTTPException:
             raise
         except asyncio.TimeoutError:
@@ -1014,6 +1213,8 @@ async def decompose(body: DecomposeIn):
     # 且**仍会回写给下一轮 Leader**（先消建议，再消阻断，收敛更快）。
     warnings: List[str] = []
     advisories: List[str] = []
+    # 拆解阶段的取证（截断丢条）必须变成可见 warning —— 静默少几条任务比报错更危险。
+    warnings.extend(extract_notes)
     if par_note:
         warnings.append(par_note["warning"])
     if agent_note.get("warnings"):

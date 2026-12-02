@@ -1,3 +1,18 @@
+## v0.13.238 — 总结摘要「看得见 + 不被空归档锁死」（2026-12-02）
+
+**用户报障**：「检索协同执行的任务是否成功 · 成功后执行总结在哪里看 · 是否前端没有展示」。
+实测结论：run `f5ab16d2f5` 7/7 成功、摘要 2026-11-30T15:59:18 已归档，**后端有值**；
+问题全在可见性与归档判据上。
+
+| # | 缺口（file:line） | 修法 | 判据 |
+|---|---|---|---|
+| 1 | 历史列表行不渲染后端已返回的 280 字摘要（`tasks.py:740-742` 给了，`04-terminal-ws.js` 的 `loadRuns` 没用 `r.summary`） | 行内加 `.run-sum1` 两行预览（换行压单行、全文进 `title`） | `tests/test_collab_ui_l0.py::test_history_row_renders_backend_summary` |
+| 2 | 「运行」卡只有计数行，结论正文只在「结果」页签 ⇒ 用「查看」打开详情的人以为没总结 | 新增 `loadRunDetailSum()` 写入 `#runDetailSum`，读同一份归档值；切走 run 时不串台 | 同上 `test_run_panel_renders_summary_body`（含 `#runDetailSum` 与两段 CSS 存在性） |
+| 3 | **真缺陷**：`run_summary.stored()` 把「有 `summary_at`、正文为空」当已归档，`persist()` 空文本照样盖时间戳 ⇒ 实测 `acfcc06995` 被永久锁死在空归档，之后跑出结论也不补写 | 空正文不盖 `summary_at`（并把旧行清成未归档，自愈）；`stored()` 只认正文 | `tests/test_run_summary_l0.py::TestEmptyIsNotArchived` 3 条（空不盖戳 / 旧行修复 / 非空归档不被覆盖） |
+
+**回归**：`build_hubjs.sh` 重拼（md5 变化自动换 `?v=`），36 条 L0 全绿（run_summary 7 + collab_ui 20 + hubjs_split 9）+ 版本钉 7 条。
+**口径不变**：摘要仍是「结论正文」的归档副本，不改变任务产物；产物仍在 `work/artifacts/`。
+
 ## v0.13.236 — 提醒分两档：阻断型 vs 评审建议（2026-11-30）
 
 **发现的死锁**：v0.13.233 把「评审员的 issue」也算进阻断提醒，而 issue 是开放集合——

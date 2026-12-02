@@ -141,3 +141,31 @@ class TestMainVsSubTask(unittest.TestCase):
         self.assertIn('class="run-sub-err"', self.s04, "失败子任务必须就地显示原因")
         for cls in ("run-kicker", "run-subs-h", "run-sub-h", "run-sub-who", "run-sub-err"):
             self.assertIn("." + cls, _HTML, "%s 缺 CSS ⇒ 渲染出来是裸文本" % cls)
+
+
+class TestSummaryVisible(unittest.TestCase):
+    """2026-12-02：总结必须「打开就有」，不能只存在接口里。
+
+    同一份归档值（`task_runs.summary_text`）应在三个地方都看得到：历史行（收起预览）、
+    历史展开区（全文，v0.13.232 已有）、「运行」卡（本次新增）。旧状下用「查看」打开详情
+    的路径**完全看不到摘要**，用户只能推断为「没总结」。
+    """
+
+    def setUp(self):
+        self.s04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+
+    def test_history_row_renders_backend_summary(self):
+        self.assertIn("r.summary", self.s04, "列表行要用后端已返回的 280 字摘要")
+        self.assertIn('class="run-sum1"', self.s04)
+        self.assertIn(".run-sum1", _HTML, "缺 CSS ⇒ 行内预览不会被夹成 2 行")
+
+    def test_run_panel_renders_summary_body(self):
+        self.assertIn("loadRunDetailSum", self.s04, "「运行」卡必须自己拉一次归档摘要")
+        self.assertIn("runDetailSum", self.s04)
+        self.assertIn('id="runDetailSum"', _HTML, "容器要写进模板，否则 JS 拿到 null 静默不渲染")
+        for cls in ("run-detail-sum", "run-detail-sum-body"):
+            self.assertIn("." + cls, _HTML, "%s 缺 CSS ⇒ 结论正文不换行/不滚动" % cls)
+
+    def test_no_inline_onclick_in_new_paths(self):
+        self.assertNotIn('onclick="loadRunDetailSum', self.s04)
+        self.assertNotIn('id="runDetailSum" onclick', _HTML)

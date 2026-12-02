@@ -185,7 +185,8 @@ async def _replan_once(run_id: str, auto: bool = False,
                                                         _replan_digest(rows))}]
     try:
         answer, _ = await llm.chat_tools_loop(messages, [], None, max_rounds=1,
-                                                  scene="replan")
+                                             scene="replan",
+                                             max_tokens=_dag.PLAN_MAX_TOKENS)
         raw = _dag._extract_json_array(answer)
     except Exception as e:  # noqa: BLE001
         # 重拆失败**不改上一轮的结论**（它已经收敛），只如实记一笔。

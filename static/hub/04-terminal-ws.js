@@ -3564,6 +3564,10 @@ async function loadRuns(append) {
         : (r.goal_source === 'tasks' ? '（旧数据）' : '（目标未记录）');
       var originNote = (String(r.goal_origin || '') === 'replan') ? '重拆目标' : '';
       var open = !!runOpenSet[rid];
+      /* 2026-12-02：列表行直接给结论预览。后端 `/api/tasks/runs` 早就返回 280 字摘要
+         （`tasks.py` 的 `r["summary"]`），但这里一直没渲染 ⇒ 用户要逐行展开才知道得出了什么。
+         换行压成单行、CSS 夹 2 行，全文进 title。 */
+      var sumTxt = String(r.summary || '').replace(/\s+/g, ' ').trim();
       /* 主标题 = run.goal（这一次需求），副标题 = 它拆出来的 tasks[].prompt。
          副标题数据不在列表接口里 ⇒ 首次展开才拉 /api/tasks/<id> 并缓存；已缓存的
          直接铺好内容，重渲染（续跑/筛选后 loadRuns 会整个重刷）也还在。 */
@@ -3604,6 +3608,8 @@ async function loadRuns(append) {
         '<span class="run-id meta-wide">' + escapeHtml(rid) + '</span>' +
         '<span>' + escapeHtml((r.created_at || '').slice(5, 16).replace('T', ' ')) + '</span>' +
         '</span>' +
+        (sumTxt ? '<span class="run-sum1" title="' + escapeHtml(sumTxt) + '">' +
+          escapeHtml(sumTxt) + '</span>' : '') +
         '<span class="run-acts">' + act + '</span>' +
         '</div>' +
         '<div class="run-subs" data-run-subs="' + escapeHtml(rid) + '">' + runSubsHtml(rid) + '</div>' +
@@ -3622,9 +3628,34 @@ async function loadRuns(append) {
   }
 }
 
+/* 2026-12-02：「运行」卡里也要有结论正文 —— 以前只有「结果」页签与历史展开区有，
+   用「查看」打开详情的人会以为没总结（后端 task_runs.summary_text 其实早就有值）。
+   与历史展开区共用同一份归档值（/summary 的 summary_text），不在这里另算一遍。 */
+async function loadRunDetailSum(runId) {
+  var el = $('runDetailSum');
+  if (!el) return;
+  el.innerHTML = '<div class="hint">读取总结…</div>';
+  try {
+    var s = await api('/api/tasks/' + encodeURIComponent(runId) + '/summary');
+    if (currentRun !== runId) return;            // 用户已经切走：别把旧 run 的结论盖上去
+    var txt = String((s && s.summary_text) || '');
+    var sid = (s && s.synthesize_task_id) ? String(s.synthesize_task_id) : '';
+    if (!txt.trim()) {
+      el.innerHTML = '<div class="hint">还没有结论正文（run 未收敛时正常；收敛后这里应出现）</div>';
+      return;
+    }
+    el.innerHTML = '<div class="hint run-detail-sum-h">总结摘要'
+      + (sid ? '（结论出口 ' + escapeHtml(sid) + '）' : '') + '</div>'
+      + '<div class="run-detail-sum-body">' + escapeHtml(txt) + '</div>';
+  } catch (e) {
+    el.innerHTML = '<div class="hint">总结读取失败：' + escapeHtml(e.message || '') + '</div>';
+  }
+}
+
 async function openRun(runId) {
   var prevRun = currentRun;
   currentRun = runId;
+  loadRunDetailSum(runId);   // 不依赖下方 tasks 指纹是否变化：摘要可能是后来才归档的
   try {
     var d = await api('/api/tasks/' + runId);
     var panel = $('runPanel');

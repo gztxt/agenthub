@@ -87,5 +87,50 @@ class TestPersist(_Base):
         self.assertIn("persisted", out)   # 不抛就是契约；空 run 也应有明确返回
 
 
+class TestEmptyIsNotArchived(_Base):
+    """2026-12-02：空正文不能算「已归档」。
+
+    实测 run `acfcc06995`：`summary_text` 长度 0、`summary_at=2026-11-30T16:16:42` 已设
+    ⇒ `stored()` 把它当归档值返回，`ensure()` 直接复用，run 之后真跑出结论也**永不补写**。
+    守三条：① 空正文不盖 summary_at；② 旧库里的「空归档」行被识别成未归档并补写；
+    ③ 有正文的归档行为不变（不被这次修正带坏）。
+    """
+
+    def _stamp(self, run_id, text, at):
+        db.execute("UPDATE task_runs SET summary_text=?,summary_task_id='t1',summary_at=?"
+                   " WHERE run_id=?", (text, at, run_id))
+
+    def test_empty_summary_does_not_stamp(self):
+        self._run("r4", [("t1", [], "pending", "", "implement")])
+        out = rs.persist("r4")
+        self.assertFalse(out["persisted"], "没有结论时不该宣称已归档")
+        self.assertEqual(out.get("summary_at"), "")
+        got = db.query("SELECT summary_text,summary_at FROM task_runs WHERE run_id='r4'")[0]
+        self.assertEqual(got["summary_text"] or "", "")
+        self.assertIsNone(got["summary_at"], "空正文时 summary_at 必须留空（否则永久锁死）")
+        # 后来跑出结论 ⇒ 能补写
+        db.execute("UPDATE tasks SET status='success', output='迟到的结论' WHERE run_id='r4'")
+        late = rs.ensure("r4")
+        self.assertTrue(late["persisted"])
+        self.assertEqual(late["summary_text"], "迟到的结论")
+
+    def test_legacy_empty_archive_is_repaired(self):
+        self._run("r5", [("t1", [], "success", "结论正文", "implement")])
+        self._stamp("r5", "", "2026-11-30T16:16:42.954507+00:00")
+        self.assertIsNone(rs.stored("r5"), "有时间戳、没正文 ≠ 已归档")
+        out = rs.ensure("r5")
+        self.assertEqual(out["summary_text"], "结论正文")
+        self.assertTrue(out["persisted"])
+        self.assertTrue(out["summary_at"], "补写成功后应有新的归档时间戳")
+
+    def test_nonempty_archive_still_wins(self):
+        self._run("r6", [("t1", [], "success", "归档值", "implement")])
+        self._stamp("r6", "归档值", "2026-11-30T15:59:18.000000+00:00")
+        out = rs.ensure("r6")
+        self.assertEqual(out["summary_text"], "归档值")
+        self.assertEqual(out["summary_at"], "2026-11-30T15:59:18.000000+00:00",
+                         "已有归档值不能被重算覆盖（只读归档，不刷时间戳）")
+
+
 if __name__ == "__main__":
     unittest.main()

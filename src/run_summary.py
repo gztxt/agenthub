@@ -85,7 +85,11 @@ def stored(run_id: str) -> Optional[Dict[str, Any]]:
     if not rows:
         return None
     r = dict(rows[0] or {})
-    if not (r.get("summary_at") or r.get("summary_text")):
+    # 2026-12-02：**空正文不算归档**。旧实现只要写了 summary_at 就算「已归档」，于是
+    # stored() 把「有时间戳、没内容」的行交给 ensure()，run 之后真跑出结论也永不补写
+    # （实测 run acfcc06995：summary_text 长度 0、summary_at=2026-11-30T16:16:42 已设）。
+    # 判据只认正文：没有正文 ⇒ 当作未归档，由调用方重算。
+    if not str(r.get("summary_text") or "").strip():
         return None
     return r
 
@@ -104,6 +108,13 @@ def persist(run_id: str, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[st
         full_len = len(text)
         if full_len > MAX_CHARS:
             text = text[:MAX_CHARS] + "\n…（已截断，原文 %d 字符）" % full_len
+        if not text.strip():
+            # 没有结论 ⇒ 不盖 summary_at（空归档会把这条 run 永久锁在空摘要上，见 stored()）。
+            # 顺带把旧实现留下的「有时间戳、正文为空」的行清成未归档，交给下次收敛/访问重算。
+            db.execute("UPDATE task_runs SET summary_text='',summary_task_id=?,summary_at=NULL"
+                       " WHERE run_id=?", (tid, run_id))
+            return {"summary_task_id": tid, "summary_text": "", "summary_at": "",
+                    "persisted": False, "reason": "empty"}
         at = _now()
         db.execute("UPDATE task_runs SET summary_text=?,summary_task_id=?,summary_at=?"
                    " WHERE run_id=?", (text, tid, at, run_id))

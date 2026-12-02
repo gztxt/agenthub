@@ -498,7 +498,8 @@ async def _create_message(system: Optional[str], messages: List[dict],
                           tools: Optional[List[dict]] = None,
                           model: Optional[str] = None,
                           request_id: Optional[str] = None,
-                          usage_sink: Optional[List[dict]] = None) -> Dict[str, Any]:
+                          usage_sink: Optional[List[dict]] = None,
+                          max_tokens: Optional[int] = None) -> Dict[str, Any]:
     """单次上游调用。
 
     `usage_sink`（P0-2）非 None 时，把每次调用的 `{model, request_id, usage}` 追加进去。
@@ -513,7 +514,12 @@ async def _create_message(system: Optional[str], messages: List[dict],
     """
     if not request_id:
         request_id = new_request_id()
-    body: Dict[str, Any] = {"model": model or MODEL, "max_tokens": MAX_TOKENS,
+    # 2026-12-01：`max_tokens` 可按调用覆盖（默认仍 MAX_TOKENS=4096）。
+    # 起因是 Leader 拆解 502「Expecting ',' delimiter: char 2676」—— 4096 对这种
+    # 「多任务 × 多字段」的 JSON 太紧，输出被截断在半个对象上时，json 的报错正是
+    # 「缺逗号」。全局抬预算会连带影响所有场景，所以只让 JSON 产物场景显式抬高。
+    body: Dict[str, Any] = {"model": model or MODEL,
+                            "max_tokens": int(max_tokens or MAX_TOKENS),
                             "messages": messages}
     if system:
         body["system"] = system
@@ -685,7 +691,8 @@ async def chat_tools_loop(messages: List[dict], tools: List[dict],
                           on_step=None,
                           request_id: Optional[str] = None,
                           usage_sink: Optional[List[dict]] = None,
-                          scene: str = "chat") -> Tuple[str, List[dict]]:
+                          scene: str = "chat",
+                          max_tokens: Optional[int] = None) -> Tuple[str, List[dict]]:
     """使用指定 model（默认用全局 MODEL）
 
     多轮工具环（上游 mcp_agent.rs 收敛策略）：
@@ -764,7 +771,8 @@ async def chat_tools_loop(messages: List[dict], tools: List[dict],
         if active_model:
             _llm_meter.set_scene(active_model, scene)   # 计量场景标注（过 SCENES 白名单；'chat'/'free' 已入表）
         data = await _create_message(system, convo, tools or None, model=active_model,
-                                     request_id=request_id, usage_sink=usage_sink)
+                                     request_id=request_id, usage_sink=usage_sink,
+                                     max_tokens=max_tokens)
         # 2026-11-27：模型级回退后必须**钉住实际命中的模型**，否则下一轮又打回死 provider
         # （工具环每轮都重发 model，且 tool_use 的回填必须发给同一个模型）。
         active_model = data.pop("_model_used", active_model) or active_model
@@ -873,7 +881,8 @@ async def chat_tools_loop(messages: List[dict], tools: List[dict],
     # 轮数耗尽：无 tools 强制收尾
     _llm_meter.set_scene(active_model, scene)   # 收尾调用也要带场景（同上）
     data = await _create_message(system, convo, None, model=active_model,
-                                 request_id=request_id, usage_sink=usage_sink)
+                                 request_id=request_id, usage_sink=usage_sink,
+                                 max_tokens=max_tokens)
     # 同样先剥 raw XML 再用
     raw_texts2 = [b.get("text", "") for b in (data.get("content") or [])
                   if b.get("type") == "text"]

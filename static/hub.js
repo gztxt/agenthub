@@ -4485,9 +4485,18 @@ function termAuthWarn(e) {
 }
 function termAuthOk() { termAuthWarned = false; }
 
+/* v0.13.244：清单请求的**序号**。轮询（6s）、termNew、termResume、applyChatMode 都会
+   并发发 GET /api/term/sessions；先发但晚到的那次会把**刚建好会话之后的**状态倒回
+   「空清单」⇒ 芯片被抹、termSid 被当「已回收」而 detach。用户侧就是：点了「新建会话」/
+   「历史会话」，终端明明连上过一下，随即又变回「还没有…的终端会话」。
+   只允许最后发起的那次响应驱动状态（其余丢弃）。 */
+let _termListSeq = 0;
+
 async function termRefreshList() {
+  const seq = ++_termListSeq;
   try {
     const d = await api('/api/term/sessions', { headers: termHeaders() });
+    if (seq !== _termListSeq) return null;   // 已被更新的请求取代：陈旧样本不驱动任何状态
     // 只显示当前选中 agent 的会话，避免显示其他 agent 的终端
     const live = (d.sessions || []).filter(s => s.alive && s.agent_id === chatPick);
     termAuthOk();   // 拿到清单 = 口令可用，重置去重位
@@ -4495,8 +4504,21 @@ async function termRefreshList() {
     if (!el) return live;
     // 空清单就什么都不画（用户 09-20：拿掉「暂无活会话」占位字）
     el.innerHTML = live.map(termChipHtml).join('');
-    // 当前正看的会话已被服务端回收（进程退出/超时）→ 清绑并提示，避免对着幽灵 sid 重连
+    // 当前正看的会话在样本里不见了：**先单次复核**再判死（见下）。
     if (termSid && !live.some(s => s.id === termSid)) {
+      /* v0.13.244：清单是轮询采样，刚 POST 出来的会话可能还不在这次样本里
+         （实测：GET 与 POST 并发，GET 先发晚到 ⇒ 把刚连上的会话当「已回收」）。
+         判死只允许两种证据：**复核一次仍不在**，或 WS 的 4404/4410 业务码。
+         复核只在这一个分支发生（正常情况下一次都不多发）。 */
+      let live2 = live;
+      try {
+        const d2 = await api('/api/term/sessions', { headers: termHeaders() });
+        if (seq !== _termListSeq) return null;
+        live2 = (d2.sessions || []).filter(s => s.alive && s.agent_id === chatPick);
+        const el2 = $('termSessList');
+        if (el2) el2.innerHTML = live2.map(termChipHtml).join('');
+      } catch (e2) { return live; }   // 复核失败 ⇒ 不下结论（宁可留着，也不抹掉好画面）
+      if (live2.some(s => s.id === termSid)) { termEmptyHide(); return live2; }   // 采样偏差，恢复正常
       termDetach();
       if (term) term.write('\r\n\x1b[90m[当前会话已结束——点「新会话」重新开始]\x1b[0m');
       /* v0.13.242：轮询发现「正在看的会话被服务端回收」也走 detach，而上面那行是
@@ -4504,6 +4526,10 @@ async function termRefreshList() {
          曾是「已连接」—— 用户报的「点开黑屏、刷新才正常」就是这个组合。
          覆盖层在 termConnect 处撤除，接入时会自动消失。 */
       if (typeof termEmptyShow === 'function') termEmptyShow(chatPick);
+    } else if (live.length) {
+      /* v0.13.244：覆盖层状态由**权威清单**派生并自愈 —— 任何早先误铺的一层，
+         在第一次拿到非空清单时就被撤掉，不再等用户再点一次。 */
+      termEmptyHide();
     }
     return live;
   } catch (e) {

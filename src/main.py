@@ -129,7 +129,20 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.243"
+VERSION = "0.13.244"
+
+# v0.13.244（2026-12-02）：点「新建会话 / 历史会话」后仍显示「还没有…的终端会话」——
+#   轮询清单的**陈旧响应**把刚连上的会话判成「已回收」。
+#   ① 红基线（worktree = 80a1426 / v0.13.242，影子实例 :3198，注入「POST 之后到达一次陈旧空清单」）：
+#      点新建会话后 termSid=null、覆盖层常驻、chips 直到 5.5s 才出现 ⇒ 与用户现象一致；
+#   ② 机制：6s 轮询 / applyChatMode / termNew / termResume 并发发同一 GET，先发晚到的
+#      那次会把 POST 之后的状态倒回空清单 ⇒ termRefreshList 判「termSid 不在清单里」→
+#      termDetach()（并自 v0.13.242 起铺空态覆盖层）⇒ 用户看到「点了新建会话，还是没会话」；
+#   ③ 改法：清单请求带 `_termListSeq` 序号，只允许最后发起的那次响应驱动状态；「不在清单」改为**单次复核**
+#      后才判死（采样偏差 ≠ 会话结束）；非空清单到达时 termEmptyHide() 自愈误铺的覆盖层；
+#   ④ 判据：同一注入脚本下 HEAD 全程 sid 保持 + ws=1 + 无覆盖层（242 为 sid=null + 覆盖层常驻）。
+#   静态改动，hub.js 由 build_hubjs.sh 重建（md5 f0e39bae）。
+
 
 # v0.13.243（2026-12-02）：窄屏点 agent 行后抽屉不收起 —— 「点了没反应 / 刷新才出来」
 #   ① 用户报「点 agent 后无反应、刷新后显示出来」（pi 报成「无法连接」）；

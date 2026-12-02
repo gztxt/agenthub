@@ -240,7 +240,10 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.243"   # 2026-12-02 跟上 main.py（窄屏点实体行必收抽屉）
+    CURRENT_VERSION = "0.13.244"   # 2026-12-02 跟上 main.py（清单陈旧响应不再判死会话）
+    #: v0.13.244：本轮改的是「终端清单请求的时序」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.244"] = (
+        "_termListSeq", "复核", "termEmptyHide", "陈旧", "f0e39bae")
     #: v0.13.243：本轮改的是「窄屏抽屉收场」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.243"] = (
         "narrow()", "apply(true)", "histOpen", "抽屉", "50007374")

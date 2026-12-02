@@ -1,3 +1,33 @@
+## v0.13.242 — 状态栏「已连接」是模板字面量：无绑定也照样写（2026-12-02）
+
+**用户报障**：「点 agent 后右侧黑屏 / 出现『还没有…的终端会话』，等一下刷新才正常」。
+
+**红基线（影子实例 :3199 + 隔离 DATA_DIR + 真 chromium，点侧栏 ▶ 启动 omp）**：
+
+| 时刻 | `termSid` | `termWs` | 状态栏 | 用户看到 |
+|---|---|---|---|---|
+| 点击后 ~1.6s（冷启动 PTY） | `null` | `null` | **「已连接」** | 黑屏 + 已连接 |
+| 接入完成 | `sid` | 1 | 已连接 | 正常 |
+
+**根因三处，同一个性质：状态字由调用点决定，而不是由绑定事实派生。**
+
+1. `templates/index.html` 的 `#termStatus` **静态默认就是** `class="term-status st-ok"` + 「已连接」——页面一打开、一条会话都没有时它就在说谎；JS 侧 `termConnecting(false)` 也无条件写 `st-ok`。
+2. 轮询发现「正在看的会话已被服务端回收」走 `termDetach()`，只往 xterm 写提示；**canvas 渲染器上这行字零像素**（v0.13.241 已实测）⇒ 收尸后是一块永久黑屏。
+3. `4403 / 4404 / 4410` 三条收尸分支同样只 detach，不铺空态。
+
+**改法（全链路，四处分片 + 模板 + 构建产物）**
+
+- `templates/index.html`：默认态改 `st-off` + 「无会话」（这是本次真正的起点，之前没人发现它是字面量）。
+- `03-agents-cards.js::termConnecting`：第三态按 `termSid` 派生 —— 无绑定 ⇒ `st-off` / 「无会话」，没有 sid 就不存在「已连接」这个说法。
+- `03-agents-cards.js`：`4403`、`4404/4410` 收尸后补 `termEmptyShow(chatPick)`。
+- `04-terminal-ws.js`：`termRefreshList` 的回收分支（`termSid` 不在清单里）detach 后补 `termEmptyShow`。
+- `04-terminal-ws.js::termAutoAttach`：400ms 守卫由「套接字已开」改为「**已绑定 sid**」——CONNECTING（`readyState=0`）不该被当成空态，否则覆盖层会盖在正在连接的终端上且再无撤层入口。
+- `static/hub.js` 由 `scripts/build_hubjs.sh` 重建（md5 `a43a800f`，`?v=` 已同步）。
+
+**验收（同一眼本三态时间线，可断言）**：无会话 agent → overlay=true + 无会话｜接入 → overlay=false + 已连接｜DELETE 会话后等一轮 6s 轮询 → overlay=true + 无会话。L0：`test_term_scroll_sensitivity / test_hubjs_split / test_tdz_order` 23 项全绿。
+
+**不重启即可生效**：纯静态 + 模板，`code_stale=true` 属设计意图（版本号在下次获批重启时进 `/health`）。
+
 ## v0.13.241 — 无会话时终端全黑且写着「已连接」：提示改 DOM 覆盖层（2026-12-02）
 
 **用户二次报障**：「重启后在 agenthub 中 pi agent 还是打不开」。

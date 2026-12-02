@@ -14,6 +14,11 @@ async function termRefreshList() {
     if (termSid && !live.some(s => s.id === termSid)) {
       termDetach();
       if (term) term.write('\r\n\x1b[90m[当前会话已结束——点「新会话」重新开始]\x1b[0m');
+      /* v0.13.242：轮询发现「正在看的会话被服务端回收」也走 detach，而上面那行是
+         term.write（canvas 渲染器上零像素）。不铺覆盖层就是一块永久黑屏，且状态字
+         曾是「已连接」—— 用户报的「点开黑屏、刷新才正常」就是这个组合。
+         覆盖层在 termConnect 处撤除，接入时会自动消失。 */
+      if (typeof termEmptyShow === 'function') termEmptyShow(chatPick);
     }
     return live;
   } catch (e) {
@@ -94,7 +99,11 @@ function termAutoAttach(live) {
     const _askAgent = chatPick;
     setTimeout(() => {
       if (chatPick !== _askAgent) return;
-      if (termSid && termWs && termWs.readyState === 1) return;
+      /* v0.13.242：判据从「套接字已开」改成「已绑定 sid」—— 冷启动 PTY + 隧道时
+         readyState 会长时间停在 0（CONNECTING），旧判据在这种情况下把覆盖层盖到
+         正在连接的终端上，而唯一的撤层入口 termConnect 已经跑过了 ⇒ 只能刷新。
+         有 sid 就说明「不是无会话」，接不接得上属于连接中，不是空态。 */
+      if (typeof termSid !== 'undefined' && termSid) return;
       termEmptyShow(_askAgent);
     }, 400);
   }).catch(e => { termAuthWarn(e); });

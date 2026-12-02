@@ -129,7 +129,20 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.241"
+VERSION = "0.13.242"
+
+# v0.13.242（2026-12-02）：第三根因 —— 「状态字由调用点决定」而不是由绑定事实派生 ——
+#   ① 用户报「点 agent 后右侧黑屏 / 出现『还没有…的终端会话』，等一下刷新才正常」；
+#   ② 影子实例（:3199，隔离 DATA_DIR）+ 真 chromium 实测红基线：点侧栏 ▶ 启动 omp 后
+#      t=1587ms 时 `termSid=null`、`termWs=null`，状态栏却是「已连接」（termConnecting(false)
+#      无条件写 st-ok）⇒ 用户看到「黑屏 + 已连接」；
+#   ③ 另两处同源缺口：轮询发现「正在看的会话已被回收」走 termDetach，只往 xterm 写提示
+#      （canvas 渲染器零像素），不铺覆盖层；4403/4404/4410 收尸路径同样只 detach；
+#   ④ 改法：termConnecting 的第三态按 `termSid` 派生（无绑定 ⇒ st-off / 「无会话」）；
+#      termRefreshList 的回收分支与 4403/4404/4410 收尸分支 detach 后补 termEmptyShow；
+#      termAutoAttach 的 400ms 守卫由「套接字已开」改为「已绑定 sid」（CONNECTING 不该被当空态）；
+#   ⑤ 判据：同一眼本下的三态时间线可断言（无会话 → 无会话；连上 → 已连接；收尸 → 无会话 + overlay）。
+#   静态改动，hub.js 由 build_hubjs.sh 重建；不动生产运行时，无需重启。
 
 # v0.13.241（2026-12-02）：pi 在 hub 里「打不开」的第二根因 —— 无会话时终端全黑 + 状态骗人 ——
 #   ① 用户二次报障「重启后还是打不开」；实测真 chromium：名下没有活会话时

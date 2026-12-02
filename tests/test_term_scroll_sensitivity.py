@@ -240,7 +240,10 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.241"   # 2026-12-02 跟上 main.py（无会话空态覆盖层）
+    CURRENT_VERSION = "0.13.242"   # 2026-12-02 跟上 main.py（终端状态字由绑定事实派生）
+    #: v0.13.242：本轮改的是「终端状态字 / 空态覆盖层的覆盖范围」，不是终端滚动。
+    VERSION_ROOT_CAUSES["0.13.242"] = (
+        "termSid", "无会话", "termEmptyShow", "CONNECTING", "派生")
     #: v0.13.241：本轮改的是「终端空态提示」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.241"] = (
         "termEmpty", "canvas", "已连接", "无会话", "07b24ef6")

@@ -234,12 +234,19 @@ function termConnecting(on, ws) {
   if (ws && termWs !== ws) return;   // 迟到的旧连接事件不算数
   const pane = $('termPane');
   if (pane) pane.classList.toggle('connecting', !!on);
-  /* Task3 状态条：连接中/已连接（重连中由 termScheduleReconnect 置 st-rc） */
+  /* Task3 状态条：连接中/已连接/无会话（重连中由 termScheduleReconnect 置 st-rc）。
+     v0.13.242：第三态是**由绑定事实派生**的，不再由调用点决定。
+     2026-12-02 实测红基线（影子实例 :3199 + 真 chromium，点侧栏 ▶ 启动 omp）：
+     t=1587ms 时 `termSid=null`、`termWs=null`，而这里无条件写 st-ok ⇒ 用户看到
+     「黑屏 + 已连接」，只能靠刷新自愈。与 v0.13.241 修的「黑屏」是同一观感的两条路径
+     （那条是 termAutoAttach 的空清单，这条是 termDetach / 冷启动窗口）。
+     判据：没有 termSid 就没有「已连接」这个说法。 */
+  const bound = (typeof termSid !== 'undefined') && !!termSid;
   const st = $('termStatus');
   if (st) {
-    st.className = 'term-status ' + (on ? 'st-conn' : 'st-ok');
+    st.className = 'term-status ' + (on ? 'st-conn' : (bound ? 'st-ok' : 'st-off'));
     const tx = $('termStatusTxt');
-    if (tx) tx.textContent = on ? '连接中…' : '已连接';
+    if (tx) tx.textContent = on ? '连接中…' : (bound ? '已连接' : '无会话');
   }
 }
 
@@ -1435,7 +1442,11 @@ function termConnect(sid, agent, opts) {
       termMouseWantReset();
       termNotice('[该会话已结束或不存在——点行1 芯片重连，或按「新会话」]');
       termToast('终端会话已结束，请重新打开', 'err');
-      termDetach(); termRefreshList();
+      termDetach();
+      /* v0.13.242：收尸后必须给可见空态。termNotice 走 term.write，canvas 渲染器上
+         一个像素都不出（v0.13.241 已实测 0/1068600），只剩一块黑屏 + 状态字。 */
+      if (typeof termEmptyShow === 'function' && typeof chatPick !== 'undefined') termEmptyShow(chatPick);
+      termRefreshList();
       return;
     }
     if (code === 4403) {                     // 2026-11-08：会话归属隔离，别人的 pty 不接管
@@ -1443,7 +1454,9 @@ function termConnect(sid, agent, opts) {
       termMouseWantReset();
       termNotice('[无权访问：该终端会话属于其他用户]');
       termToast('该终端会话属于其他用户，已停止重连', 'err');
-      termDetach(); termRefreshList();
+      termDetach();
+      if (typeof termEmptyShow === 'function' && typeof chatPick !== 'undefined') termEmptyShow(chatPick);   // v0.13.242：同上，收尸后给可见空态
+      termRefreshList();
       return;
     }
     if (code === 4401) {                     // 未鉴权：同一个错口令重连只会一直被拒，停手指路

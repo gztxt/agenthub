@@ -2025,7 +2025,7 @@
                             <!-- 终端右键菜单（v0.13.92）。WebGL 渲染器把终端画在 canvas 上，
                                  浏览器右键只给「图片另存为/复制图片」⇒ 自己接管 contextmenu，
                                  给回复制/粘贴/全选。同为 absolute 浮层，不占 flex 空间。 -->
-                            <div class="term-status st-ok" id="termStatus"><span class="dot"></span><span id="termStatusTxt">已连接</span><button class="btn ghost sm" id="termReconnect" onclick="termRcFire()">立即重连</button></div>
+                            <div class="term-status st-off" id="termStatus"><span class="dot"></span><span id="termStatusTxt">无会话</span><button class="btn ghost sm" id="termReconnect" onclick="termRcFire()">立即重连</button></div>
                             <div class="term-ctx" id="termCtx" role="menu" aria-label="终端菜单">
                                 <button class="tc-btn" id="termCtxCopy" role="menuitem">复制</button>
                                 <button class="tc-btn" id="termCtxPaste" role="menuitem">粘贴</button>
@@ -3716,7 +3716,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=07b24ef6';
+      var HUB_SRC = '/static/hub.js?v=a43a800f';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

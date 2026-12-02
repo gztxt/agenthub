@@ -79,8 +79,10 @@ def payload_for(url):
         if tail == "/events":
             return {"events": []}
         return {"goal": "探针目标 " + rid, "max_rounds": 1, "run": {"round": 1},
-                "tasks": [{"task_id": "t1", "status": "success"},
-                          {"task_id": "t7", "status": "success"}]}
+                "tasks": [{"task_id": "t1", "status": "success", "agent_id": "claude-code",
+                           "prompt": "执行 A", "output": "产物 A 已生成"},
+                          {"task_id": "t7", "status": "failed", "agent_id": "codex",
+                           "prompt": "执行 B", "error": "超时熔断 600s"}]}
     return {}
 
 
@@ -145,6 +147,43 @@ def main():
         print("[B] 运行卡正文 =", repr(body[:40]))
         if "结论正文 A" not in body:
             fails.append("B 运行卡没显示归档正文（%s 字）" % len(body))
+
+        # E/F/G（2026-12-02 用户令）：最上级只显示主任务结果；子任务过程与结果全部折叠；
+        # 失败的子任务没有「结果」，只有原因。
+        hd_txt = cdp.eval("((document.querySelector('#runsBody .run-hd')||{}).textContent||'')")
+        print("[E] 最上级行头 =", repr(hd_txt[:60]))
+        for bad in ("子任务", "轮", "r1"):
+            if bad in hd_txt:
+                fails.append("E 最上级仍显示执行过程字段 %r（应折叠）" % bad)
+        if "成功" not in hd_txt:
+            fails.append("E 最上级没有显示主任务执行结果")
+
+        cdp.eval("document.querySelector('#runsBody .run-hd').click()")
+        time.sleep(1.5)
+        q = "#runsBody .run-item.open [data-run-subs] details.run-sub"
+        n_sub = cdp.eval("document.querySelectorAll('%s').length" % q)
+        n_open = cdp.eval("document.querySelectorAll('%s[open]').length" % q)
+        print("[F] 子任务 =", n_sub, "默认展开 =", n_open)
+        if n_sub < 2:
+            fails.append("F 展开后子任务条数 = %s（期望 2）" % n_sub)
+        if n_open:
+            fails.append("F 子任务默认未折叠（%s 条开着）" % n_open)
+
+        cdp.eval("(function(){var d=document.querySelectorAll('%s');if(d[0])d[0].open=true;})()" % q)
+        cdp.eval("(function(){var d=document.querySelectorAll('%s');if(d[1])d[1].open=true;})()" % q)
+        time.sleep(0.6)
+        ok_has_out = cdp.eval("!!document.querySelectorAll('%s')[0].querySelector('.run-sub-out')" % q)
+        ok_txt = cdp.eval("document.querySelectorAll('%s')[0].textContent" % q)
+        bad_has_out = cdp.eval("!!(document.querySelectorAll('%s')[1]||{querySelector:function(){return null}}).querySelector('.run-sub-out')" % q)
+        bad_txt = cdp.eval("(document.querySelectorAll('%s')[1]||{}).textContent||''" % q)
+        print("[G] 成功项有结果 =", ok_has_out, "含文案 =", "产物 A 已生成" in ok_txt,
+              "/ 失败项有结果 =", bad_has_out, "含原因 =", "超时熔断" in bad_txt)
+        if not (ok_has_out and "产物 A 已生成" in ok_txt):
+            fails.append("G 成功子任务没有显示结果正文")
+        if bad_has_out:
+            fails.append("G 失败子任务显示了「结果」（失败就是没有结果）")
+        if "超时熔断" not in bad_txt:
+            fails.append("G 失败子任务没有显示失败原因")
 
         cdp.eval("document.querySelectorAll('#runsBody [data-run-act=\"open\"]')[1].click()")
         time.sleep(1.2)

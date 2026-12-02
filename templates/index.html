@@ -854,14 +854,11 @@
         .run-title { grid-column: 2 / -1; grid-row: 1; min-width: 0; font-size: var(--fs-base);
                      color: var(--text-1); white-space: normal; overflow-wrap: anywhere;
                      line-height: var(--lh-base); }
-        .run-meta { grid-column: 2; grid-row: 2;
-                    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
-                    font-size: var(--fs-sm); color: var(--muted); }
+        .run-meta{grid-column:2;grid-row:2;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:var(--fs-sm);color:var(--muted)}
         .run-meta .run-id { font-family: var(--font-mono); }
         .run-acts { grid-column: 3; grid-row: 2; display: flex; gap: 4px;
                     align-items: center; justify-self: end; }
-        .run-subs { max-height: 0; overflow: hidden; transition: max-height .2s ease;
-                    background: var(--surface-2); }
+        .run-subs{max-height:0;overflow:hidden;transition:max-height .2s ease;background:var(--surface-2)}
         .run-item.open .run-subs { max-height: 420px; overflow-y: auto; }
         .run-kicker{display:inline-block;margin-right:6px;padding:0 6px;border-radius:4px;background:var(--sel-bg);color:var(--accent-2);font-size:var(--fs-xs);font-weight:600;vertical-align:1px}
         .run-subs-h{padding:8px 12px 2px;font-size:var(--fs-xs);color:var(--muted);border-top:1px solid var(--divider)}
@@ -872,14 +869,16 @@
         .stat-ok{color:var(--ok);font-weight:600}
         .run-sub-acts{margin-top:4px}
         .run-sub-hist{margin-top:3px;font-size:var(--fs-xs);color:var(--warn)}
-        /* 副标题是展开后才看的正文：原来单行 ellipsis 把 prompt 切成半句，
-           展开等于没展开。改为整句折行，超高由 .run-subs 的 max-height 兜底滚动。 */
-        .run-sub-txt { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere;
-                       line-height: var(--lh-base); }
-        .run-sub-hint { padding-left: 34px; color: var(--muted); font-style: normal; }
-        /* 2026-11-30：历史展开区的「总结摘要」—— 结论正文保留换行（汇总常是 Markdown 列表）。 */
-        .run-sub-sum { display: block; white-space: pre-wrap; overflow-wrap: anywhere;
-                       line-height: var(--lh-base); margin: 2px 0 8px; }
+        /* 副标题是展开后看的正文：整句折行，超高由 .run-subs 兜底滚动。 */
+        .run-sub-txt{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:var(--lh-base)}
+        .run-sub-hint{padding-left:34px;color:var(--muted);font-style:normal}
+        /* 2026-12-02 用户令：子任务过程与结果折叠；行头只显示主任务结果。 */
+        .run-sub{padding:4px 12px 6px 30px}
+        .run-proc{padding:6px 12px 0}
+        .run-proc>summary,.run-sub>summary{list-style:none;cursor:pointer}
+        .run-sub-peek{margin-left:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+        /* 2026-11-30 历史展开区的总结摘要：保留换行。 */
+        .run-sub-sum{display:block;white-space:pre-wrap;overflow-wrap:anywhere;line-height:var(--lh-base);margin:2px 0 8px}
         /* 2026-12-02 总结摘要两处可见：历史行预览（夹 2 行，全文进 title）/ 运行卡正文。 */
         .run-sum1{grid-column:2/-1;grid-row:3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:var(--fs-sm);color:var(--text-2);white-space:normal;overflow-wrap:anywhere;line-height:var(--lh-base)}
         .run-detail-sum{max-height:180px;overflow:auto;margin-top:6px;padding:6px 8px;border-left:2px solid var(--divider)}
@@ -3717,7 +3716,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=e7de2453';
+      var HUB_SRC = '/static/hub.js?v=ccf61631';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

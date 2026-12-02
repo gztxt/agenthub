@@ -169,3 +169,37 @@ class TestSummaryVisible(unittest.TestCase):
     def test_no_inline_onclick_in_new_paths(self):
         self.assertNotIn('onclick="loadRunDetailSum', self.s04)
         self.assertNotIn('id="runDetailSum" onclick', _HTML)
+
+
+class TestNoProcessAtTop(unittest.TestCase):
+    """2026-12-02 用户令：「最上级只显示主任务执行结果，不显示执行过程；
+    所有子任务的执行过程与结果都是折叠的；失败的任务没有结果。」
+
+    这里钉住结构（渲染断言在 `tests/probe_run_summary_visible.py` 的 E/F/G）：
+    - 行头只留状态 + 成功/失败，过程量进 `runProcCache` → 折叠块 `details.run-proc`；
+    - 每条子任务是 `details.run-sub`（默认收起），点开才见指令/结果/失败原因；
+    - 结果块只在成功时渲染（`run-sub-out` 由 `st === 'success'` 守卫）。
+    """
+
+    def setUp(self):
+        self.s04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+
+    def test_process_moved_into_folded_block(self):
+        self.assertIn("runProcCache", self.s04, "过程量要单独存放，才能塞进折叠块")
+        self.assertIn('details class="run-proc"', self.s04)
+        self.assertIn("执行过程与标识", self.s04)
+
+    def test_subtasks_are_collapsed_details(self):
+        self.assertIn('details class="run-sub"', self.s04, "子任务必须默认折叠")
+        self.assertIn("<summary class=\"run-sub-h\">", self.s04)
+        self.assertIn(".run-sub>summary", _HTML, "缺 CSS ⇒ 默认三角标 + 无折叠视觉")
+
+    def test_result_only_when_success(self):
+        self.assertIn("st === 'success' ? String(t.output", self.s04,
+                      "结果正文必须由成功态守卫（失败的任务没有结果）")
+        self.assertIn('run-sub-out', self.s04)
+
+    def test_cached_tasks_still_render(self):
+        """实测踩过：先点「查看」（写入 tasks 缓存）再展开行 —— 旧实现直接 return，
+        永远停在那句「展开后加载该 run 的拆解任务…」的占位上。"""
+        self.assertIn("box0.innerHTML = runSubsHtml(runId)", self.s04)

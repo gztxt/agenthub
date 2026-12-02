@@ -3172,6 +3172,10 @@ var runSubsInFlight = Object.create(null);
 /* 2026-11-30（用户令「存档到历史任务的总结」）：run 级总结摘要。
    后端在 run 收敛时就写进 task_runs（见 src/run_summary.py），这里只读。 */
 var runSumCache = Object.create(null);
+/* 2026-12-02（用户令）：最上级只显示「主任务 + 执行结果」。执行过程（子任务规模 / 轮次 /
+   耗时 / 执行者 / 模型 / run_id / 创建时间）不占行头，收进展开区的折叠块。
+   过程块由 loadRuns 生成并存这里 —— loadRunSubs 拿回 tasks 后重渲染时不会丢。 */
+var runProcCache = Object.create(null);
 
 /* ── 协同页卡头手风琴（2026-11-03）────────────────────────────────────
    用户报「协同页点开后要整页滚动，鼠标很难控制」。照左侧菜单（提交 7150fef）的做法：
@@ -3251,13 +3255,18 @@ function bindTaskAcc() {
 
 function runSubsHtml(runId) {
   var tasks = runSubsCache[runId];
-  if (!tasks) return '<div class="run-sub run-sub-hint">展开后加载该 run 的拆解任务…</div>';
-  if (!tasks.length) return '<div class="run-sub run-sub-hint">这个主任务没有拆解任务</div>';
+  /* 过程与标识一律折叠：默认收起，点「执行过程与标识」才看（2026-12-02 用户令）。 */
+  var proc = runProcCache[runId]
+    ? '<details class="run-proc"><summary class="hint">执行过程与标识</summary>'
+      + runProcCache[runId] + '</details>'
+    : '';
+  if (!tasks) return proc + '<div class="run-sub run-sub-hint">展开后加载该 run 的拆解任务…</div>';
+  if (!tasks.length) return proc + '<div class="run-sub run-sub-hint">这个主任务没有拆解任务</div>';
   /* 2026-11-28 用户重申：历史必须一眼看出「主任务（目标框输入的）→ 拆解子任务」。
      旧渲染只给「task_id + 状态 + prompt 一整句」，看不出谁跑的/哪个模型/多久/为什么挂。
      现在每条子任务分两行：行1 = 编号 + 状态 + 执行者·模型·耗时；行2 = 指令全文（可折行）；
      失败时再加一行原因（截断，title 带全文）。数据全部来自同一份 /api/tasks/{runId}。 */
-  var head = '<div class="run-subs-h">共 ' + tasks.length + ' 个子任务（拆解结果）</div>';
+  var head = '<div class="run-subs-h">共 ' + tasks.length + ' 个子任务（拆解结果）· 点任一条看它的过程与结果</div>';
   /* 2026-11-30：结论排在最前面 —— 用户展开历史行，第一个要知道的就是「这条得出了什么」。
      没有归档（未收敛/旧 run 且现算也空）就不占位，不写「还没有汇总产物」这种噪音。 */
   var sum = runSumCache[runId];
@@ -3267,22 +3276,30 @@ function runSubsHtml(runId) {
       + '<div class="run-sub run-sub-sum">' + escapeHtml(String(sum.summary_text)) + '</div>'
       + head;
   }
-  return head + tasks.map(function (t) {
+  /* 2026-12-02（用户令）：**子任务的执行过程与结果也折叠**，行上只给「编号 · 状态 · 谁跑的」
+     和一行摘要；点开才看指令全文、重试历史、结果/失败原因。
+     失败的任务**没有结果**（只给失败原因）；只有 success 且有正文时才有「结果」块。 */
+  return proc + head + tasks.map(function (t) {
     var p = t.prompt || '(无 prompt)';
+    var st = String(t.status || '');
     var who = [t.agent_id || '-',
                (String(t.model || t.model_sent || t.model_planned || '') || '-').split('/').pop(),
                (t.duration_ms == null ? '' : taskFmtDur(t.duration_ms))]
               .filter(Boolean).join(' · ');
     var err = String(t.error || '').replace(/\s+/g, ' ').trim();
-    return '<div class="run-sub">' +
-      '<div class="run-sub-h">' +
+    var out = (st === 'success' ? String(t.output || '') : '').replace(/\s+/g, ' ').trim();
+    var peek = out || err;                       // 行上只给一行提示；结果正文在展开区
+    return '<details class="run-sub" data-task-row="' + escapeHtml(t.task_id || '') + '">' +
+      '<summary class="run-sub-h">' +
         '<span class="run-sub-id">' + escapeHtml(t.task_id || '-') + '</span>' +
         taskStatePill(t.status) +
         '<span class="run-sub-who" title="执行者 · 模型 · 耗时">' + escapeHtml(who) + '</span>' +
-      '</div>' +
+        (peek ? '<span class="hint run-sub-peek" title="' + escapeHtml(peek) + '">' +
+          escapeHtml(peek.slice(0, 60)) + (peek.length > 60 ? '…' : '') + '</span>' : '') +
+      '</summary>' +
       '<div class="run-sub-txt" title="' + escapeHtml(p) + '">' + escapeHtml(p) + '</div>' +
       /* 2026-11-28（用户令）：子任务也要能单独重跑，并且**换 agent/模型**。 */
-      (/pending|running|verifying|submitted/.test(String(t.status || ''))
+      (/pending|running|verifying|submitted/.test(st)
         ? '' : '<div class="run-sub-acts"><button class="btn ghost sm" data-task-retry="'
           + escapeHtml(runId + ':' + (t.task_id || '')) + '">重新执行（换模型/agent）</button></div>') +
       (function () {
@@ -3296,9 +3313,11 @@ function runSubsHtml(runId) {
         return bits.length ? '<div class="run-sub-hist" title="' + escapeHtml(bits.join(' · ')) + '">'
           + escapeHtml(bits.join(' · ')) + '</div>' : '';
       })() +
+      (out ? '<div class="run-subs-h">结果</div><div class="run-sub-txt run-sub-out">' +
+             escapeHtml(String(t.output || '')) + '</div>' : '') +
       (err ? '<div class="run-sub-err" title="' + escapeHtml(err) + '">' + escapeHtml(err.slice(0, 160)) +
              (err.length > 160 ? '…' : '') + '</div>' : '') +
-      '</div>';
+      '</details>';
   }).join('');
 }
 
@@ -3311,8 +3330,36 @@ function runItemEl(runId, hostId) {
   return null;
 }
 
+/* 2026-12-02：摘要单独懒加载 —— 历史展开区的「总结摘要」与列表行的 `r.summary` 预览
+   不是一回事（前者是全文）。缓存命中路径（先点「查看」再展开）不能因为 tasks 在缓存里
+   就把摘要一起跳过。 */
+var runSumInFlight = Object.create(null);
+async function loadRunSum(runId) {
+  if (runId in runSumCache || runSumInFlight[runId]) return;
+  runSumInFlight[runId] = true;
+  try {
+    runSumCache[runId] = await api('/api/tasks/' + encodeURIComponent(runId) + '/summary');
+  } catch (e) {
+    runSumCache[runId] = null;
+  }
+  runSumInFlight[runId] = false;
+  var it = runItemEl(runId);
+  var bx = it ? it.querySelector('[data-run-subs]') : null;
+  if (bx && runOpenSet[runId]) bx.innerHTML = runSubsHtml(runId);
+}
+
 async function loadRunSubs(runId) {
-  if (runSubsCache[runId] || runSubsInFlight[runId]) return;
+  /* 2026-12-02：缓存命中也要**重铺一次 DOM**。旧实现直接 return，而 `openRun()`（点「查看」）
+     会把 tasks 写进同一份缓存 ⇒ 先点「查看」再展开这一行，就永远停在那句
+     「展开后加载该 run 的拆解任务…」的旧占位（实测 v0.13.238 首版就踩了这个）。 */
+  var item0 = runItemEl(runId);
+  var box0 = item0 ? item0.querySelector('[data-run-subs]') : null;
+  if (runSubsCache[runId]) {
+    if (box0) box0.innerHTML = runSubsHtml(runId);
+    loadRunSum(runId);          // 摘要与 tasks 两个端点分开拿：缓存命中也要补一次
+    return;
+  }
+  if (runSubsInFlight[runId]) return;
   runSubsInFlight[runId] = true;
   var box = null;
   var item = runItemEl(runId);
@@ -3568,6 +3615,20 @@ async function loadRuns(append) {
          （`tasks.py` 的 `r["summary"]`），但这里一直没渲染 ⇒ 用户要逐行展开才知道得出了什么。
          换行压成单行、CSS 夹 2 行，全文进 title。 */
       var sumTxt = String(r.summary || '').replace(/\s+/g, ' ').trim();
+      /* 2026-12-02（用户令）：执行过程不占行头 —— 子任务规模 / 轮次 / 耗时 / 执行者 / 模型 /
+         run_id / 创建时间全部进展开区的「执行过程与标识」，收起时一个都看不见。
+         stop_reason 可能是**整段报错**（实测有一行 200+ 字的 replan_error: 网关 401…），截 24 字。 */
+      runProcCache[rid] = '<div class="run-meta">' +
+        '<span>' + (r.total || 0) + ' 子任务</span>' +
+        '<span title="' + escapeHtml(r.stop_reason || '') + '">' + escapeHtml(roundTxt) +
+          (r.stop_reason ? ' · ' + escapeHtml(String(r.stop_reason).slice(0, 24))
+             + (String(r.stop_reason).length > 24 ? '…' : '') : '') + '</span>' +
+        (r.duration_ms ? '<span>' + taskFmtDur(r.duration_ms) + '</span>' : '') +
+        '<span>' + escapeHtml(agents) + '</span>' +
+        '<span>' + escapeHtml(modelTxt) + '</span>' +
+        '<span class="run-id">' + escapeHtml(rid) + '</span>' +
+        '<span>' + escapeHtml((r.created_at || '').slice(5, 16).replace('T', ' ')) + '</span>' +
+        '</div>';
       /* 主标题 = run.goal（这一次需求），副标题 = 它拆出来的 tasks[].prompt。
          副标题数据不在列表接口里 ⇒ 首次展开才拉 /api/tasks/<id> 并缓存；已缓存的
          直接铺好内容，重渲染（续跑/筛选后 loadRuns 会整个重刷）也还在。 */
@@ -3584,29 +3645,13 @@ async function loadRuns(append) {
           (goalNote ? '<span class="run-goalnote">' + escapeHtml(goalNote) + '</span>' : '') +
           (originNote ? '<span class="run-goalnote">' + escapeHtml(originNote) + '</span>' : '') +
         '</span>' +
-        /* 2026-11-28：元信息按「先结论、后过程、再标识」排，一次只读一段：
-           ① 状态徽章 + 子任务数（成败拆开写，只给 0/5 得让用户自己算）
-           ② 过程量：轮次 / 耗时
-           ③ 执行者 / 模型
-           ④ 标识：run_id + 时间（排查时才用，放最后不挡视线） */
+        /* 2026-12-02（用户令）：**最上级只显示主任务执行结果** —— 状态 + 成功/失败（结果，不是过程）。
+           子任务规则、轮次、耗时、执行者、模型、run_id 全在展开区的折叠块里。 */
         '<span class="run-meta">' +
         '<span>' + st + '</span>' +
-        '<span>' + (r.total || 0) + ' 子任务</span>' +
         '<span class="stat-ok">' + (r.success || 0) + ' 成功</span>' +
         (r.failed ? '<span class="stat-fail">' + r.failed + ' 失败</span>' : '') +
         (r.blocked ? '<span class="stat-block">' + r.blocked + ' 阻塞</span>' : '') +
-        /* stop_reason 可能是**整段报错**（实测有一行 200+ 字的 replan_error: LLM 网关 401…）
-           ⇒ 窄屏 meta 会被它撑成 200px 高。这里截 24 字，全文进 title。 */
-        '<span title="' + escapeHtml(r.stop_reason || '') + '">' + escapeHtml(roundTxt)
-          + (r.stop_reason ? ' · ' + escapeHtml(String(r.stop_reason).slice(0, 24))
-             + (String(r.stop_reason).length > 24 ? '…' : '') : '') + '</span>' +
-        (r.duration_ms ? '<span>' + taskFmtDur(r.duration_ms) + '</span>' : '') +
-        /* 窄屏只留「状态/规模/轮次/时间」；agent、模型、run_id 进详情（390px 一行放不下，
-           全塞进来会把 meta 撑成 11 行）。 */
-        '<span class="meta-wide">' + escapeHtml(agents) + '</span>' +
-        '<span class="meta-wide">' + escapeHtml(modelTxt) + '</span>' +
-        '<span class="run-id meta-wide">' + escapeHtml(rid) + '</span>' +
-        '<span>' + escapeHtml((r.created_at || '').slice(5, 16).replace('T', ' ')) + '</span>' +
         '</span>' +
         (sumTxt ? '<span class="run-sum1" title="' + escapeHtml(sumTxt) + '">' +
           escapeHtml(sumTxt) + '</span>' : '') +
@@ -3638,6 +3683,7 @@ async function loadRunDetailSum(runId) {
   try {
     var s = await api('/api/tasks/' + encodeURIComponent(runId) + '/summary');
     if (currentRun !== runId) return;            // 用户已经切走：别把旧 run 的结论盖上去
+    runSumCache[runId] = s;                      // 与历史展开区共用这一份（避免二次请求）
     var txt = String((s && s.summary_text) || '');
     var sid = (s && s.synthesize_task_id) ? String(s.synthesize_task_id) : '';
     if (!txt.trim()) {

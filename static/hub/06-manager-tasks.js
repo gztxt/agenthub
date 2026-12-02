@@ -213,7 +213,16 @@ function initSidebar() {
         renderNav();
       }
       openEntity(aid);                                    // 进工作台照旧（A：两件事一次点击）
-      if (narrow() && !histOpen) apply(true);
+      /* 窄屏：抽屉是**临时浮层**，导航即清（AGENTS.md 4.2②）。
+         v0.13.243 前这里是 `if (narrow() && !histOpen) apply(true)` —— 而 histOpen 刚在
+         上面被设成 aid，条件恒假 ⇒ **点任何 agent 行都不会收回抽屉**。
+         2026-12-02 实测（真 chromium + 生产 :3102，390×844）：点 oh-my-pi(omp) 后
+         `termSid`/`ws=1` 已经连上、终端就在工作台里，但抽屉仍 236px 展开在 236/390=60%
+         的位置把终端盖住，且无遮罩 ⇒ 用户看到的就是「点了没反应」，F5 后按偏好收起
+         才「显示出来」。13 个 TERM_HIST_AGENTS（pi/claude/omp/codex/grok/opencode…）全中。
+         历史展开态照旧写盘，重开抽屉就能看到 —— 不能用「行不行先看存量」决定交互分支
+         （AGENTS.md 4.1⑤）。 */
+      if (narrow()) apply(true);
       return;
     }
     el = e.target.closest('button[data-group]');

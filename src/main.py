@@ -129,7 +129,19 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.242"
+VERSION = "0.13.243"
+
+# v0.13.243（2026-12-02）：窄屏点 agent 行后抽屉不收起 —— 「点了没反应 / 刷新才出来」
+#   ① 用户报「点 agent 后无反应、刷新后显示出来」（pi 报成「无法连接」）；
+#   ② 真 chromium（390×844，生产 :3102）复现：点 oh-my-pi 后 termSid/ws 已连上、终端就在
+#      工作台里，但抽屉仍 236px 展开在 236/390=60% 的位置盖住终端，且无遮罩 ⇒ 观感=无反应；
+#      F5 后按偏好收起 ⇒ 观感=「刷新后正常」；
+#   ③ 根因一行：`if (narrow() && !histOpen) apply(true)` —— histOpen 刚在上文被设成 aid，
+#      条件恒假 ⇒ 点任何实体行都不收抽屉；13 个 TERM_HIST_AGENTS 全中；
+#   ④ 改法：窄屏点实体行一律 apply(true)（导航即清浮层）。历史展开态照旧写盘，
+#      重开抽屉仍看到 15 条 —— 交互分支不再由「存量 hub.hist」决定（§4.1⑤）。
+#   静态改动，hub.js 由 build_hubjs.sh 重建（md5 50007374）。
+
 
 # v0.13.242（2026-12-02）：第三根因 —— 「状态字由调用点决定」而不是由绑定事实派生 ——
 #   ① 用户报「点 agent 后右侧黑屏 / 出现『还没有…的终端会话』，等一下刷新才正常」；

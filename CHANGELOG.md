@@ -1,3 +1,33 @@
+## v0.13.243 — 窄屏点 agent 行后抽屉不收起：「点了没反应，刷新才出来」（2026-12-02）
+
+**用户报障**：「pi agent 点击后显示无法连接，刷新后正常；其他 agent 的终端页面也是同样问题 —— 点击后无反应，刷新后显示出来」。
+
+**复现（真 chromium，生产 :3102，390×844，真鼠标点 `#navTree button[data-entity="omp"]`）**：
+
+| 观测点 | 点完 400ms |
+|---|---|
+| `section.page.on` | `page-chat` ✅ 已进工作台 |
+| `termSid` / `termWs.readyState` | `8c237ac80a` / `1` ✅ 终端已连上 |
+| `#sidebar.collapsed` | **`false`，宽 236px**（视口 390 ⇒ 盖住 60%） |
+| 遮罩 `.on` | 无 |
+| 截图 | 左侧抽屉铺满 60%，右侧只剩一条黑边 —— 观感就是「点了没反应」 |
+
+按 F5 后：`sidebar` 按偏好收起（48px）、终端 334px 铺满 ⇒ 「刷新后显示出来」。
+
+**根因（一行）** `static/hub/06-manager-tasks.js` 的实体行点击分支：
+
+```js
+if (narrow() && !histOpen) apply(true);   // 上一行刚把 histOpen 设成 aid ⇒ 恒假
+```
+
+13 个 `TERM_HIST_AGENTS`（pi / claude / omp / codex / grok / opencode / qoder / cursor / codebuddy / dsh / hermes / prime-agent）全部命中；非历史型 agent 与系统页本来就会收，所以只有「agent 页面」看起来坏。
+
+**改法**：窄屏点实体行**一律** `apply(true)`（导航即清浮层）。历史展开态照旧写 `hub.hist`，重开抽屉仍是 15 条（实测）—— 交互分支不再由「存量」决定，符合 §4.1⑤。
+
+**验收**：窄屏点击后 `sidebar.collapsed=true`、可视宽 48px、终端 334px、`ws=1`；F5 前后完全一致（不再有「刷新才正常」）；桌面 1400px 行为不变；重开抽屉历史行 15 条仍在。L0 全量通过（见提交）。
+
+**不重启即可生效**：纯静态，`static/hub.js` 重建后 md5 `50007374`，模板 `?v=` 已同步。
+
 ## v0.13.242 — 状态栏「已连接」是模板字面量：无绑定也照样写（2026-12-02）
 
 **用户报障**：「点 agent 后右侧黑屏 / 出现『还没有…的终端会话』，等一下刷新才正常」。

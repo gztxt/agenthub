@@ -556,7 +556,13 @@ PROFILES: List[dict] = [
      # 备用屏这件事已不靠这个 flag 收口。此处**继续保留**——它让 codex 自己的输出落进主屏
      # scrollback（官方 flag 原文就是这句），且少一层无谓的「发了又被吞」。上面那条
      # 上游不足依然成立，与本 flag 无关。
-     "terminal": {"cmd": "codex --no-alt-screen", "cwd": "/fs/1000/ftp/技术文档"},
+     # 2026-12-06：cmd 由裸名改**绝对路径** ~/.local/bin/codex（wrapper）。原因：裸名经
+     # profiles.which() → shutil.which 命中 child_env PATH 里**前置的 v24.22.3/bin/codex**
+     # （0.172.0），而用户在终端里敲 codex 走的是 wrapper → ~/.npm-global/bin/codex
+     # （0.170.0）⇒ hub 与终端跑的是**两个版本**。改绝对路径后与终端口径一致。
+     # ⚠️ 依赖：wrapper 的 REAL 默认 ~/.npm-global/bin/codex（可用 CODEX_REAL_BIN 覆盖）。
+     #    删掉 npm-global 那份会让 hub 的 codex 一起失效（wrapper exit 127）。
+     "terminal": {"cmd": "/home/gztxt/.local/bin/codex --no-alt-screen", "cwd": "/fs/1000/ftp/技术文档"},
      "chat": None,
      "desc": "OpenAI Codex CLI（TUI），经 CCR :3456（~/.codex/config.toml 托管 profile）→ 原生终端会话"},
     {"id": "hermes", "name": "Hermes", "kind": "agent",

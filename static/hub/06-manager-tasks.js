@@ -219,7 +219,7 @@ function initSidebar() {
          2026-12-02 实测（真 chromium + 生产 :3102，390×844）：点 oh-my-pi(omp) 后
          `termSid`/`ws=1` 已经连上、终端就在工作台里，但抽屉仍 236px 展开在 236/390=60%
          的位置把终端盖住，且无遮罩 ⇒ 用户看到的就是「点了没反应」，F5 后按偏好收起
-         才「显示出来」。13 个 TERM_HIST_AGENTS（pi/claude/omp/codex/grok/opencode…）全中。
+         才「显示出来」。14 个 TERM_HIST_AGENTS（pi/claude/omp/codex/grok/opencode…）全中。
          历史展开态照旧写盘，重开抽屉就能看到 —— 不能用「行不行先看存量」决定交互分支
          （AGENTS.md 4.1⑤）。 */
       if (narrow()) apply(true);

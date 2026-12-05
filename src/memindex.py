@@ -33,7 +33,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 HOME = Path.home()
 WORKSPACE = Path("/fs/1000/ftp/技术文档")
@@ -69,6 +69,61 @@ def default_db_path() -> Path:
     if data_dir:
         return Path(data_dir) / "memindex.db"
     return Path(__file__).resolve().parent.parent / "data" / "memindex.db"
+
+
+# ── 退役（2026-12-05 用户裁定）────────────────────────────────────────
+#
+# 事实（2026-12-05 实测）：投影停在 2026-11-19T05:21，15.8 天未更新，而
+# `MEMINDEX_MAX_AGE_DAYS=3` ⇒ 三路（pi/codex/archived）**已经在全部回退 rg**；
+# 实测 `pi_sessions` 走 rg 1.8s 还超时 0 命中。也就是说：这个库今天对检索
+# 结果的贡献是 0，但占着 5.78GB，并且库内混进了 9 张 hub 表（`init_db` 曾指向它）。
+#
+# 处置原则（比「删了就好」多两条）：
+#   ① **显式化**：退役状态必须是**可读的事实**（marker 文件 + probe/describe 都报出来），
+#      不能变成「文件消失 ⇒ 看起来像坏了」。静默失效是这次要治的病，不是治法。
+#   ② **可逆**：删标记文件即回到原行为（库若还在就直接用，不在就走 rg）。
+#      所以退役**不是**在代码里写死 `return rg`，而是让 search() 明确回
+#      `fallback="retired"`，由 memfed 按既有降级路径回退 —— 原有契约不变。
+#   ③ **拒绝重建时不许静默**：build() 在退役态下直接拒绝并说明怎么恢复。
+RETIRED_MARKER = Path(__file__).resolve().parent.parent / "data" / "memindex.db.retired"
+
+
+def retired_marker(db_path: Optional[Path] = None) -> Path:
+    """marker 路径 = **索引文件同名的 .retired**（默认库即 `data/memindex.db.retired`）。
+
+    为什么跟着 db 走，而不是一个全局常量：这个标记的语义是「**这一份**索引不再
+    服役」。测试/影子实例用 `MEMINDEX_DB` 或显式 `db_path` 指向临时库时，若也
+    命中生产那份 marker，索引层的九条闸门（G14–G17：短查询 / 脱敏 / 水位 /
+    缺索引 / 损坏）会全部被短路成 `retired` —— 那是**把闸门关掉换取绿灯**，
+    正是本仓反复禁止的形态（2026-12-05 实测：22 条用例因此转红）。
+    """
+    env = os.getenv("MEMINDEX_RETIRED_MARKER")
+    if env and db_path is None:
+        return Path(env)
+    p = Path(db_path) if db_path else default_db_path()
+    return Path(str(p) + ".retired")
+
+
+def retired(db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    """投影是否已退役。返回 marker 里的说明；未退役返回 None。
+
+    **读文件失败也按未退役处理**：退役是「人工裁定 + 落盘证据」，
+    读不到 marker 说明没有这条裁定，不该凭一次 IO 异常改变检索路径。
+    """
+    p = retired_marker(db_path)
+    try:
+        if not p.is_file():
+            return None
+        raw = p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return {"at": None, "reason": "marker 为空"}
+    try:
+        d = json.loads(raw)
+        return d if isinstance(d, dict) else {"reason": str(d)[:200]}
+    except ValueError:
+        return {"reason": raw[:200]}
 
 #: 分块目标长度（字符）。约 1000：再大则命中窗口精度下降，再小则 chunk 数与索引体积线性上���。
 CHUNK_TARGET_CHARS = 1000
@@ -458,6 +513,7 @@ def connect(db_path: Optional[Path] = None, readonly: bool = False) -> sqlite3.C
     con = sqlite3.connect(str(p), timeout=30.0)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA busy_timeout=5000")
     return con
 
 
@@ -547,6 +603,13 @@ def build(scope: str = "full", db_path: Optional[Path] = None,
     """
     t0 = time.monotonic()
     db_path = Path(db_path) if db_path else default_db_path()
+    ret = retired(db_path)
+    if ret is not None:
+        # 退役不是「坏了」，但把重建悄悄做成「又长回 5.8GB」也不行 ⇒ 拒绝并指路。
+        return BuildReport(scope=scope, notes=[
+            "投影已退役（%s）：%s" % (retired_marker(db_path), ret.get("reason") or "无说明"),
+            "要恢复：删除该 marker 后重跑 incremental（先跑 dry-run 估容量）",
+        ], ok=False)
     rep = enumerate_corpus(specs)
     br = BuildReport(scope=scope, files=len(rep.entries),
                      bytes_corpus=rep.bytes_total,
@@ -787,10 +850,16 @@ def search(q: str, limit: int = 10, db_path: Optional[Path] = None,
     由调用方走 rg——本模块**不自己降级**，避免两个降级源互相掩盖。
     """
     t0 = time.monotonic()
+    db_path = Path(db_path) if db_path else default_db_path()
+    ret = retired(db_path)
+    if ret is not None:
+        # 走**既有降级契约**（fallback 键），让 memfed 按原路径回退 rg；
+        # 不在这里直接调 rg —— 两个降级源互相掩盖正是本仓明令禁止的形态。
+        return {"ok": True, "count": 0, "items": [], "fallback": "retired",
+                "retired": ret, "ms": round((time.monotonic() - t0) * 1000, 3)}
     if is_short_query(q):
         return {"ok": True, "count": 0, "items": [], "fallback": "short_query",
                 "ms": round((time.monotonic() - t0) * 1000, 3)}
-    db_path = Path(db_path) if db_path else default_db_path()
     if not db_path.exists():
         return {"ok": False, "count": 0, "items": [], "fallback": "no_index",
                 "error": "索引不存在", "ms": round((time.monotonic() - t0) * 1000, 3)}
@@ -852,6 +921,11 @@ def probe(db_path: Optional[Path] = None) -> Dict:
     改读 meta：索引覆盖 N 文件 / M chunk / 最后构建于 T。"""
     t0 = time.monotonic()
     db_path = Path(db_path) if db_path else default_db_path()
+    ret = retired(db_path)
+    if ret is not None:
+        return {"ok": True, "count": 0, "retired": True,
+                "note": "投影已退役（检索走 rg）：%s" % (ret.get("reason") or "无说明"),
+                "ms": round((time.monotonic() - t0) * 1000, 1)}
     if not db_path.exists():
         return {"ok": False, "count": 0, "note": "索引不存在（查询走 rg）",
                 "ms": round((time.monotonic() - t0) * 1000, 1)}

@@ -100,7 +100,14 @@ function renderWorkbench() {
 
 async function loadWbTasks() {
   try {
-    const q = await api('/api/agents/wb-summary');
+    /* 2026-12-05（性能）：只取**任务计数**，不取 agent 清单。
+       为什么：本函数由 loadAgents 在同一个 30s 周期里调用，而 loadAgents 刚刚
+       才打过 /api/agents（同一个 discover_all：25 画像 + 15 个端口探活）。
+       原实现打完整 wb-summary ⇒ 实测 10 分钟内 /api/agents 23 次 +
+       wb-summary 22 次，同一份数据算两遍，wb-summary 单次 113ms。
+       本函数只用 submitted / failed_24h（见 wbTasksLine），agent 面一律读
+       AGENTS 全局 ⇒ `bits=tasks` 是不改语义的最小切面。 */
+    const q = await api('/api/agents/wb-summary?bits=tasks');
     WB_TASKS = q;
     if (typeof renderWorkbench === 'function') renderWorkbench();
   } catch (e) { /* 任务面不可用不阻断首页：行省略 */ }

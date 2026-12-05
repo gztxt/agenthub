@@ -572,6 +572,18 @@ PROFILES: List[dict] = [
      "chat": None,
      "desc": "xAI Grok CLI（native TUI）；默认模型经本机网关 :3425（magpie）" +
              "（~/.grok/config.toml [models].default）→ 原生终端会话"},
+    {"id": "agy", "name": "Antigravity CLI", "kind": "agent",
+     "detect": {"proc": [r"(^|/)agy( |$)", r"magpie agy run"]},
+     "cli": "agy", "port": None, "ui": None,
+     # 2026-12-05：终端入口走 ~/.local/bin/agy-magpie（wrapper），不能直接 cmd="agy"。
+     # term.py 用 execvpe 不经 shell，~/.bashrc 里的 magpie agy() 函数不会生效；且 hub
+     # 服务 PATH 不含 ~/.local/bin，magpie agy run 找不到 agy。wrapper 前置 PATH 后 exec
+     # magpie agy run（自带 GEMINI_API_KEY/GOOGLE_GEMINI_BASE_URL + --settings + --model），
+     # agy 走本机 :3425，无需 Google 登录。精简 PATH 实测 --version 回 1.5.24。
+     "terminal": {"cmd": "/home/gztxt/.local/bin/agy-magpie", "cwd": "/fs/1000/ftp/技术文档"},
+     "chat": None,
+     "desc": "Antigravity CLI（agy 1.5.24）；TUI 即原生界面，终端经 magpie agy run 走本机网关 :3425"
+             "（无需 Google 登录）→ 原生终端会话"},
     {"id": "qwenpaw", "name": "QwenPaw", "kind": "agent",
      "detect": {"proc": [r"qwenpaw app"]},
      "cli": None, "port": 8088, "ui": QWENPAW_UI,

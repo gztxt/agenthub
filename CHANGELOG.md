@@ -1,3 +1,103 @@
+## v0.13.246 — agenthub × magpie 全面体检后的「减负 + 补漏」批（2026-12-05）
+
+**来源**：用户令「全面详细分析 agenthub 和 magpie 的功能模块和数据存储、调用融合机制，优化完善操作逻辑、
+提高运行性能；现有系统已正常运行，请在保证正常运行下优化」。先出总结报告 + 4 个裁决点，用户裁定
+①11G 备份先保留 ②memindex 退役 ③magpie 更新改 notify+stable ④修复完成后授权重启。
+
+### 一、退役失效的 memindex 投影（省 5.78GB，且把「静默失效」变成「显式退役」）
+
+- **事实**：投影停在 `2026-11-19T05:21`（15.8 天），而 `MEMINDEX_MAX_AGE_DAYS=3` ⇒ 三路
+  （pi/codex/archived）**早已全部按既有契约回退 rg**；实测 `pi_sessions` 走 rg 1.8s 还超时 0 命中。
+  对检索结果的贡献为 0，却占 5.78GB；且库内混入 9 张 hub 表（`init_db` 曾指向它）。
+- **处置**（不在代码里写死 `return rg`，而是走既有 `fallback` 契约）：
+  - `src/memindex.py` 新增 `retired()` / `retired_marker(db_path)`：marker = **库文件同名的**
+    `.retired`（默认 `data/memindex.db.retired`）。搜索回 `fallback="retired"`、`probe()` 自报
+    `retired=True`、`build()` **拒绝**并给出恢复路径。
+  - `src/memfed.py`：退役判定**先于**「过期」判定 —— 否则库还在时会报 `stale`（该修）而不是
+    `retired`（已裁定），两种处置混淆。
+  - `src/memvitals.py`：`collect_projection()` 退役态**不读那张 5.8GB 库**；`l1:projection` 记
+    **info**（既不染红也不假绿），且跳过 `l3:rows` 一致性判定。
+  - `src/datastore.py`：登记表更新为「已退役，只作历史落点」。
+- **为什么 marker 跟着 db 走**（首版按全局常量，实测 22 条闸门转红）：临时库若命中生产 marker，
+  G14–G17（短查询/脱敏/水位/缺索引/损坏）会全部短路成 retired —— 那是**关掉闸门换绿灯**。
+- **落盘**：`data/memindex.db` 已校验 sha256 后归档到 `/vol2/agenthub-retired/memindex.db-20261205`；
+  `data/memindex.db.retired` 记录裁定依据 + 恢复步骤。
+- 回滚：删除 marker + 重跑 `memindex incremental`（先 dry-run 估容量）。
+
+### 二、日志降噪（24h 2.52MB → 实测 1.3%）
+
+- **事实**：hub 24h 产出 **2.52MB**，其中 **99.5%** 是 `[writegate][dryrun]`：一行一请求，
+  连 `GET /health`（哨兵 5s + 前端 15s + 局域网探针 ⇒ 10min 172 次）都打一行，且结论恒为 `legacy`。
+- `src/writeauth.py`：新增 `_dry_log()` + `HUB_WRITEGATE_DRYRUN_LOG`（`writes` 默认 / `all` / `off`）。
+  **interesting 判据**是 `would_deny` / `error` / **写方法的** `unscoped`。
+  首版把「非 legacy」全当 interesting ⇒ 仍刷 169 行/10min：因为 `scope_for_path()` 只登记写端点，
+  **所有 GET 必然是 unscoped**，那是结构事实不是信号（写方法 0 条）。
+- **实测**：改后干净窗口 376 行里 dryrun **5 行（1.3%）**，其中 4 条是 `POST/DELETE /hub-mcp/mcp`
+  的真缺口（写方法 unscoped）。
+- 不做「按窗口聚合」：写请求一天只有几条，聚合省不下什么，却引入模块级状态（实测跨用例吞行、把
+  2 条既有闸门弄红）—— 用复杂度换零收益。
+
+### 三、/health 与轮询减负
+
+- `src/main.py`：`catalog_lag_s` 读数加 60s 缓存（`HUB_HEALTH_CATALOG_TTL_S`）；catalog 延迟是慢变量
+  （SLO 15min~24h），而 /health 每分钟约 17 次，原来每次都新开一次 2.3GB 的 `catalog.db`。
+- `scripts/agenthub_restart_sentinel.py`：健康轮询 5s → **30s**（`HUB_SENTINEL_HEALTH_SEC`）。
+  哨兵的真实判据是 systemd 的 stop 事件，不是轮询精度；会话数只进审计的解释字段。
+- `src/api_agents.py` + `static/hub/15-workbench.js`：`wb-summary?bits=tasks` 切面。
+  实测 `/api/agents` 23 次 vs `wb-summary` 22 次/10min（同一份 `discover_all` 算两遍）；
+  切面后 **1.22s → 9ms**（冷启时），且 `tasks_only=True`、不返回 `agents`。默认 `all`，
+  老调用方行为逐字不变。
+- `src/catalog/verify.py`：`session` 域 SLO 15min → **60min**（`HUB_CATALOG_SESSION_SLO_MIN`）。
+  实测 24h 扫了 53 次、每次 1.6~4s、绝大多数轮次 `added=updated=0`，而源输入本身是日级归档。
+
+### 四、静默失效的两个修正（不是本次引入，是顺手发现的既有问题）
+
+- `agenthub-memvitals.timer` 原为 `disabled` ⇒ 记忆健康页停在 11-20 的「ok」。已 `enable --now`，
+  实测 as_of 回到 20 分钟内。
+- `HUB_PI_SYNC=0`：pi 的 `models.json` 已无 `providers.ccr-free`（现在只有 `magpie` 一个 provider），
+  该同步**永久失败**，24h 报错 **113 次**。关掉后归零（重启后实测 0 次）。
+- `src/memory_archive.py`：补 `agy: []`（2026-12-05 接入 agy 时漏登记 ⇒ 看板静默少一行）。
+  空列表的语义是「在册、暂无源」，是**看得见的缺失**。
+
+### 五、magpie 侧（热设置，未重启网关）
+
+- `magpie update auto on notify 6h` + `magpie update channel stable`（原为「每版本 + 自动重启」）。
+  3425 是全体 agent 生命线，静默换版=全体断链一次。
+- 复核通过：`:3425 /v1/models` 200、`updateChannel=stable`、`magpie.service active`、
+  二进制仍 `0.1.5643`（取证期一次误触 `magpie update` 已中止并清理半成品，服务零重启）。
+
+### 六、闸门
+
+- 新增 `tests/test_memindex_retired_l0.py`（9 例）与 `tests/test_writegate_log_l0.py`（9 例），
+  红向都对着**实测过的错**：marker 跟全局走会关掉 22 条闸门、interesting 按「非 legacy」判会刷屏 169 行。
+- `scripts/run_tier.py`：L0 摘掉调用者的 `MODELCFG_WRITER`（生产 unit 设 magpie，而 21 条 modelcfg
+  用例断言的是 **hub 写手**行为 ⇒ 环境串味，实测设 hub 后 134 passed）。
+- `tests/test_memfed.py`：stale 用例显式把退役态压成 None（否则它测到的是 retired 而不是 stale，
+  等于闸门被退役顺手关掉）。
+- **全量 L0：4513 passed / 0 failed / 0 error / 0 skipped，RC=0**（`run_tier.py hermetic`）。
+- 新增 `scripts/post-restart-verify.sh`：把复验放进**不随服务存活**的瞬态单元 —— 发起重启的会话
+  本身在 hub cgroup 里，重启时会被连坐，没机会跑任何复验。
+
+---
+
+## v0.13.245 — 删除终端空态覆盖层（「还没有…的终端会话 ＋ 启动新会话」遮挡终端，且撤不掉）（2026-12-03）
+
+**用户报障**：「agent 终端页面显示还没有 oh-my-pi (omp) 的终端会话 ＋ 启动新会话；点按钮后提示不消失，要刷新一下才有终端界面；请删除该提示，它是否遮挡终端界面」。
+
+**两条事实**
+
+1. **遮挡**：覆盖层 `position:absolute;inset:0;z-index:2` 铺满 `.term-body`，直接盖住 xterm 画面。
+2. **撤不掉**：建层写了行内 `display:flex`，撤层只做 `el.hidden = true` —— 行内样式赢过 UA 的 `[hidden]{display:none}`，层一旦出现就永久可见，刷新（重建 DOM）才消失。
+
+**改法（全链路删除，不是修 hidden）**
+
+- `static/hub/04-terminal-ws.js`：删 `termEmptyShow/termEmptyHide` 定义；删 `termRefreshList` 回收分支与 `termAutoAttach` 400ms 定时器的调用。
+- `static/hub/03-agents-cards.js`：删 `termConnect` 与 4403/4404/4410 收尸分支的调用。
+- 无会话的唯一可见提示 = 状态栏「无会话」（`termConnecting` 按 `termSid` 派生，不占画面）。
+- `static/hub.js` 由 `scripts/build_hubjs.sh` 重建，`?v=` 提手同步。
+
+**判据**：终端页 DOM 无 `#termEmpty`；点「启动新会话」后终端画面立即可见、状态栏「已连接」。
+
 ## v0.13.244 — 点「新建会话 / 历史会话」后仍显示「还没有…的终端会话」：陈旧清单把活会话判死（2026-12-02）
 
 **用户报障**：「omp 点击历史会话或者新建会话，还是显示『还没有 oh-my-pi (omp) 的终端会话 ＋ 启动新会话』，之前没有这个界面」。

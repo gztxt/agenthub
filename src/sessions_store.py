@@ -33,6 +33,12 @@ OPENCODE_RE = re.compile(r"\Ases_[0-9a-zA-Z]{6,64}\Z")   # 实测 1.18.32：ses_
 # 且有实盘存在校验兜底（`_exists_on_disk`）。
 CB_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 OPENCODE_DB = HOME / ".local" / "share" / "opencode" / "opencode.db"
+# agy（Antigravity CLI，1.5.24）：列表侧是单一 SQLite（conversation_summaries），正文按会话
+# 落 conversations/<uuid>.db —— 本模块只读列表侧，续聊交给 agy 自己。
+# 实测（2026-12-05）：title 恒为空串，真标题在 preview（首条用户输入截断）；
+# workspace_uris 是 `["file:///fs/1000/ftp/%E6%8A%80…"]`（percent-encoding）⇒ 需 unquote。
+AGY_DIR = HOME / ".gemini" / "antigravity-cli"
+AGY_DB = AGY_DIR / "conversation_summaries.db"
 # cursor（Cursor Agent CLI，实装名 cursor-agent）—— 会话分散在两处，见 _t_cursor：
 #   ① ~/.cursor/projects/<slug>/agent-transcripts/<agentId>/<agentId>.jsonl  转录（有正文）
 #   ② ~/.cursor/chats/<md5(cwd)>/<agentId>/meta.json                         元信息（有 cwd/时间）
@@ -878,6 +884,48 @@ def _t_prime(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
     return items, ("" if items else "prime-agent 暂无可续会话")
 
 
+def _agy_cwd_of(uris: Optional[str]) -> str:
+    """agy 的 workspace_uris（JSON 数组 + file:// + percent-encoding）→ 首个本地绝对路径。
+       解析失败回空串（跳目录口径下空 cwd 合法，续聊回落画像目录）。"""
+    try:
+        arr = json.loads(uris or "[]")
+    except Exception:  # noqa: BLE001
+        return ""
+    for u in arr or []:
+        s = str(u or "")
+        if s.startswith("file://"):
+            s = s[7:]
+        s = unquote(s)
+        if s:
+            return s
+    return ""
+
+
+def _t_agy(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
+    """agy 仓库：~/.gemini/antigravity-cli/conversation_summaries.db（单个库，无分桶）。
+       排除子代理会话（parent_conversation_id 非空 / nesting_depth>0）与被 kill 的。
+       标题取 title→preview（实测 title 恒空，绝不回落成 id —— D2）。"""
+    if not AGY_DB.exists():
+        return [], "agy 无 conversation_summaries.db"
+    try:
+        with _ro(AGY_DB) as c:
+            rows = c.execute(
+                "select conversation_id, title, preview, last_modified_time, workspace_uris "
+                "from conversation_summaries "
+                "where coalesce(parent_conversation_id,'')='' and coalesce(nesting_depth,0)=0 "
+                "and coalesce(killed,0)=0 "
+                "order by last_modified_time desc limit ?",
+                (max(limit * 3, limit),)).fetchall()
+    except Exception as e:  # noqa: BLE001
+        return [], f"agy 读取失败：{type(e).__name__}"
+    items = [{"agent": "agy", "id": r["conversation_id"],
+              "title": mask_title(r["title"] or r["preview"] or "") or "未命名会话",
+              "ts": _iso(r["last_modified_time"]), "msgs": None,
+              "cwd": _agy_cwd_of(r["workspace_uris"])}
+             for r in rows][:limit]
+    return items, ("" if items else "agy 暂无可续会话")
+
+
 SESSION_STORES: Dict[str, dict] = {
     "grok":     {"kind": "grok_dir",       "id_re": UUID_RE,      "resume": ["grok", "--resume", "{id}"],             "fn": _t_grok},
     "claude":   {"kind": "claude_dir",     "id_re": UUID_RE,      "resume": ["claude", "--resume", "{id}"],           "fn": _t_claude},
@@ -916,6 +964,13 @@ SESSION_STORES: Dict[str, dict] = {
     # term.py 起 pty 前会经 profiles.which() 把裸名解析成该入口（兜底目录含 ~/.local/bin）。
     "prime-agent": {"kind": "prime_jsonl", "id_re": UUID_RE,
                     "resume": ["prime-agent", "--resume", "{id}"], "fn": _t_prime},
+    # agy（Antigravity CLI）：会话 id 就是标准 UUID；续聊用 `--conversation <uuid>`。
+    # **必须经 agy-magpie wrapper**（绝对路径）：裸 `agy` 不经 magpie 接线 ⇒ 要求 Google
+    # 登录、且丢失本机 :3425 模型（与 profiles.py 的 agy 条目同一理由）。
+    # wrapper 自身已注入 `--dangerously-skip-permissions`（用户裁定：完全授权，不再逐次确认）。
+    "agy": {"kind": "agy_sqlite", "id_re": UUID_RE,
+            "resume": ["/home/gztxt/.local/bin/agy-magpie", "--conversation", "{id}"],
+            "fn": _t_agy},
 }
 
 _CACHE: Dict[tuple, Tuple[float, dict]] = {}
@@ -1052,6 +1107,12 @@ def _store_path(agent_id: str, sid: str):
         if not hits:
             return None
         return max(hits, key=lambda p: p.stat().st_mtime)
+    if agent_id == "agy":
+        # 会话 id 会进 join ⇒ 先过形状门；正文库名就是 <uuid>.db。
+        if not UUID_RE.match(sid or ""):
+            return None
+        f = AGY_DIR / "conversations" / f"{sid}.db"
+        return f if f.is_file() else None
     if agent_id == "prime-agent":
         # prime 的文件名就是裸 UUID；拼路径前先过形状门（sid 会进 join，不能含 /）。
         if not UUID_RE.match(sid or ""):
@@ -1137,6 +1198,10 @@ def _session_cwd_recorded(agent_id: str, sid: str) -> str:
                     break
         elif agent_id == "dsh" and f:
             c = _dsh_title_and_cwd(f)[1]
+        elif agent_id == "agy":
+            r = _sql_one(AGY_DB, "select workspace_uris from conversation_summaries "
+                                 "where conversation_id=?", (sid,))
+            c = _agy_cwd_of(r["workspace_uris"]) if r else ""
     except Exception:  # noqa: BLE001
         c = ""
     return (c or "").strip()
@@ -1415,6 +1480,15 @@ def _title_of_session(agent: str, sid: Optional[str], cwd: Optional[str] = None)
         except Exception:  # noqa: BLE001
             pass
         return ""
+    if agent == "agy":
+        # 与 _t_agy 同口径：title 恒空 ⇒ preview（首条用户输入）；取不到空串（D2）。
+        try:
+            with _ro(AGY_DB) as c:
+                r = c.execute("select title, preview from conversation_summaries "
+                              "where conversation_id=?", (sid,)).fetchone()
+        except Exception:  # noqa: BLE001
+            return ""
+        return mask_title((r["title"] or r["preview"] or "") if r else "")
     if agent == "prime-agent":
         # 与 _t_prime 同口径：title 行 → 首句用户提问（prime 实测 7/7 无 title 行）。
         f = _store_path("prime-agent", sid)

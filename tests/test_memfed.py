@@ -426,7 +426,12 @@ class TestProjStaleFallback(unittest.TestCase):
     def test_stale_projection_falls_back_to_rg(self):
         import time as _t
         from unittest import mock
-        with mock.patch.object(memindex, "_built_epoch", return_value=_t.time() - 4 * 86400), \
+        # 2026-12-05：生产投影已**退役**（memindex.db.retired），而退役分支先于
+        # 「过期」判定 —— 不隔离它，本用例测到的就是 retired 而不是 stale，等于
+        # 这条闸门被退役顺手关掉。本用例要守的是「未退役时过期也要回退 rg」，
+        # 因此显式把退役态压成 None（红向仍然成立：去掉 _built_epoch 的 mock 即变红）。
+        with mock.patch.object(memindex, "retired", return_value=None), \
+             mock.patch.object(memindex, "_built_epoch", return_value=_t.time() - 4 * 86400), \
              mock.patch.object(memfed, "_search_rg_text",
                                return_value={"ok": True, "count": 0, "items": [], "ms": 1.0}):
             out = memfed._search_proj("pi_sessions", "x", 5, 1.0)

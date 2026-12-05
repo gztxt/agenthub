@@ -575,12 +575,21 @@ MEMINDEX_MAX_AGE_DAYS = float(os.getenv("MEMINDEX_MAX_AGE_DAYS", "3"))
 def _search_proj(source_id: str, q: str, limit: int, timeout: float) -> Dict:
     """走 memindex FTS 投影；**任何降级信号一律回退 rg**（fail-closed，绝不静默返空）。
 
-    降级信号一律落在 `fallback` 键上（`short_query` / `no_index` / `low_disk` /
-    `corrupt` / `query_error`），不是 `ok=False`——`ok` 描述的是「有没有索引可用」，
-    两者不同义，混在一起会让前端分不清「源坏了」和「该走 rg 了」。
+    降级信号一律落在 `fallback` 键上（`short_query` / `retired` / `no_index` /
+    `low_disk` / `corrupt` / `query_error`），不是 `ok=False`——`ok` 描述的是
+    「有没有索引可用」，两者不同义，混在一起会让前端分不清「源坏了」和「该走 rg 了」。
     回退时把原因挂到 `proj_fallback` 出站，不静默：否则用户只会看到「还是那么慢」。
+
+    2026-12-05：投影**已退役**（用户裁定）。退役先于一切判定 —— 否则库文件还在时
+    会先命中「stale」分支，报出来的原因是「过期」而不是「已退役」，那是两种不同的
+    处置（前者该修，后者是设计）。退役态下本函数与 rg 路径**等价**，只是多一个
+    可解释的 `proj_fallback=retired`。
     """
     t0 = time.monotonic()
+    if memindex.retired() is not None:
+        out = _search_rg_text(source_id, q, limit, timeout)
+        out["proj_fallback"] = "retired"
+        return out
     built = memindex._built_epoch()
     if built is not None:
         age_days = (time.time() - float(built)) / 86400.0

@@ -413,6 +413,19 @@ def main(argv):
     # L0 的定义是「结论必须一模一样」——继承调用者的终端着色显然不在这个定义内。
     os.environ.pop("FORCE_COLOR", None)
 
+    # 2026-12-05：**摘掉调用者环境里的写者开关**（同一个「L0 不该继承调用者环境」关切）。
+    # 生产 unit 用 `Environment=MODELCFG_WRITER=magpie` 指定唯一写者（用户令 B1），
+    # 而本机一切 shell 会话都跑在那个 unit 的 cgroup 里 ⇒ 子进程继承到 magpie。
+    # 后果：`tests/test_modelcfg.py` 的 21 条用例断言的是 **hub 写手**的行为
+    # （备份、原子写、surgical JSON、undo），在 magpie 模式下必然全红 ——
+    # 这是「环境串味」不是代码坏（2026-12-05 实测：设 hub 后 134 passed）。
+    # 按 `_env_override` 的同一口径处理：测试是**进程内**跑的，pop 后不还原也不影响调用者。
+    # 红向判据：若有人把这条删掉，L0 在本机会稳定红 21 条（不会静默）。
+    _popped_writer = os.environ.pop("MODELCFG_WRITER", None)
+    if _popped_writer:
+        print("[tier] 已摘掉调用者的 MODELCFG_WRITER=%s（L0 按默认 hub 写手口径）"
+              % _popped_writer)
+
     herm, host, other = _split("test_*.py")
     pairs = {"hermetic": [("L0-hermetic", herm)],
              "host": [("L1-host", host)],

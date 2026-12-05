@@ -39,6 +39,16 @@ SCHEMA = 1
 REPO = Path(__file__).resolve().parent.parent
 OUT = Path(os.environ.get("MEMVITALS_OUT") or (REPO / "data" / "memvitals.json"))
 PROJ_DB = Path(os.environ.get("MEMVITALS_PROJ_DB") or (REPO / "data" / "memindex.db"))
+#: 投影退役标记：**跟着库文件走**（`<proj_db>.retired`，默认即 `data/memindex.db.retired`）。
+#: 与 `memindex.retired_marker()` 同一份约定，但这里**不 import memindex**：探针是
+#: oneshot，跑在 hub 之外，多引一层会把建库代码（含 rg/子进程）带进探针进程。
+#: 为什么必须跟着 PROJ_DB 而不是固定常量：测试用 `MEMVITALS_PROJ_DB` 指向临时库时，
+#: 若仍读生产那份 marker，探针缓存闸门会整体短路（2026-12-05 实测 2 条转红）。
+PROJ_RETIRED_ENV = os.environ.get("MEMINDEX_RETIRED_MARKER")
+
+
+def _retired_marker() -> Path:
+    return Path(PROJ_RETIRED_ENV) if PROJ_RETIRED_ENV else Path(str(PROJ_DB) + ".retired")
 
 HUB = os.environ.get("HUB_BASE", "http://127.0.0.1:3102")
 TDAI = os.environ.get("TDAI_BASE", "http://127.0.0.1:8420")
@@ -248,6 +258,27 @@ def _probe_tdai() -> Dict[str, Any]:
 
 # ── L1 新鲜 / L3 一致性（投影库） ─────────────────────────────────────
 
+def _retired_info() -> Optional[Dict[str, Any]]:
+    """投影退役说明（读 marker）。未退役 / 读不到 ⇒ None。
+
+    **读不到按未退役处理**：退役是「人工裁定 + 落盘证据」，一次 IO 异常不该
+    改变页面对「投影是否还活着」的判断（那会变成随机红绿）。
+    """
+    try:
+        if not _retired_marker().is_file():
+            return None
+        raw = _retired_marker().read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return {"at": None, "reason": "marker 为空"}
+    try:
+        d = json.loads(raw)
+        return d if isinstance(d, dict) else {"reason": str(d)[:200]}
+    except ValueError:
+        return {"reason": raw[:200]}
+
+
 def collect_projection(prev: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """读 memindex 元数据 + **按 source 分组**的真数。
 
@@ -265,6 +296,14 @@ def collect_projection(prev: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     页缓存全失效，实测 ≈19s，**一次性成本，必须从 p95 样本中排除**。
     彻底消除要给 `fed_proj` 加 `source` 索引——2.4GB 表在线建索引的代价未评估，未做。
     """
+    if _retired_info() is not None:
+        # 退役态：不读那张 5.8GB 的库。退役是**设计**，不是「过期故障」，
+        # 两者在页面上必须是两种颜色，否则用户会一直看到一条永远修不掉的红。
+        ret = _retired_info() or {}
+        return {"ok": True, "retired": True, "retired_at": ret.get("at"),
+                "retired_reason": ret.get("reason") or "",
+                "files": 0, "chunks": 0, "last_build": None,
+                "by_source": {}, "db_mtime": None, "cached": False, "ms": 0.0}
     if not PROJ_DB.exists():
         return {"ok": False, "error": "索引不存在（检索会退回 rg）", "by_source": {}}
     try:
@@ -427,7 +466,14 @@ def build_report(sources: List[Dict[str, Any]], proj: Dict[str, Any],
                              hard=True))
 
     # L1：新鲜度
-    if not proj.get("ok"):
+    if proj.get("retired"):
+        # 退役是**设计**（2026-12-05 用户裁定），既不是 ok 也不是故障：
+        #   · 记 info 而不是 ok —— 「有一条投影在服务」是错的陈述；
+        #   · 记 info 而不是 error/warn —— 它不该把整页永久染红（狼来了）。
+        checks.append(_check("l1:projection", "L1", "会话投影索引", "info",
+                             "已退役（检索走 rg）：%s" % (proj.get("retired_reason") or "无说明"),
+                             {"retired_at": proj.get("retired_at")}))
+    elif not proj.get("ok"):
         checks.append(_check("l1:projection", "L1", "会话投影索引", "error",
                              f"读不到投影库：{proj.get('error')}", hard=True))
     else:
@@ -483,7 +529,8 @@ def build_report(sources: List[Dict[str, Any]], proj: Dict[str, Any],
                                  {"took_ms": took, "baseline_ms": base, "strikes": strikes}))
 
     # L3：一致性
-    if proj.get("ok"):
+    # 退役态不判：没有投影就没有「行数 vs meta」这回事，硬判只会多出一条 0==0 的假绿。
+    if proj.get("ok") and not proj.get("retired"):
         rows_total = sum(v.get("chunks", 0) for v in (proj.get("by_source") or {}).values())
         chunks = int(proj.get("chunks") or 0)
         drift = rows_total - chunks

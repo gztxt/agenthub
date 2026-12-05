@@ -100,6 +100,22 @@ class TestClassify(_Base):
         self.assertIsNone(agentscan.classify("acme-somebridge", path, SIGS,
                                              prober=lambda p: ""))
 
+    def test_agent_tool_package_is_not_an_agent(self):
+        """判例 2026-11-29：`@el4cteo/fast-anything` 是给 coding agent 用的性能工具。
+
+        描述 "port the hot functions with your coding agent" 命中了 Tier B 的
+        AGENT_WORDS，keyword 又带 ai-agents/claude-code/mcp/codex，第一版反向词表
+        只挡 auditor/bridge/web-ui ⇒ 被自动登记成假卡（二进制还因 GLIBC_2.39
+        缺失跑不起来）。本例钉住新反向判据 AGENT_AS_TOOL。
+        """
+        path = self.pkg(
+            "node_modules/fast-anything", "@el4cteo/fast-anything",
+            "Don't rewrite it in Rust. Rewrite the 5% that's slow: "
+            "port the hot functions with your coding agent, prove they behave the same.",
+            ["ai-agents", "claude-code", "mcp", "codex", "cli"])
+        self.assertIsNone(agentscan.classify("fast-anything", path, SIGS,
+                                             prober=lambda p: ""))
+
     def test_real_coding_agent_package_registers(self):
         """reasonix: 'Cache-first DeepSeek coding agent for the terminal' —— 真 agent。"""
         path = self.pkg("node_modules/reasonix", "reasonix",

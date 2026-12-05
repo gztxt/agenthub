@@ -64,12 +64,14 @@ class TestTable(unittest.TestCase):
     def test_agent_set(self):
         """v0.13.93：codebuddy 接入（原为 8 个，测试名 test_only_seven_agents）。
            2026-10-24：dsh 接入（终端前端是外置 TUI 插件，见判例 254）。
+           2026-12-05：agy（Antigravity CLI）接入，仓库是 conversation_summaries.db。
            加一张卡要同时动后端这张表**与**前端 TERM_HIST_AGENTS —— 漏一边的表现是
            「菜单里有这张卡、点开却没有历史下拉」（cursor 就是这个症状，
            因为前端白名单不含它 ⇒ 根本不发历史请求）。"""
         self.assertEqual(set(ss.SESSION_STORES),
                          {"grok", "claude", "qoder", "jcode", "hermes", "codex", "opencode",
-                          "cursor", "codebuddy", "dsh", "omp", "pi", "prime-agent"})
+                          "cursor", "codebuddy", "dsh", "omp", "pi", "prime-agent",
+                          "agy"})
 
     def test_hist_agents_front_back_same_set(self):
         """hub.js 的 TERM_HIST_AGENTS 与后端 SESSION_STORES 必须同集合——

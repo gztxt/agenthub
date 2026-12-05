@@ -69,6 +69,18 @@ NOT_AGENT_BODY = re.compile(
     r"(?i)\b(auditor|scanner|bridge|proxy|gateway|web ui|dashboard|workspace|"
     r"server|plugin for|sdk for|wrapper for)\b")
 
+#: 反向判据：描述把 agent 放在「被使用/被服务」的宾语位置 ⇒ 它是给 agent 用的工具，
+#: 不是 agent 本体。判例（2026-11-29）：`@el4cteo/fast-anything` 的描述
+#: "port the hot functions with your coding agent" 命中了 Tier B 的 AGENT_WORDS，
+#: 被自动登记成一张假卡；其二进制还因 GLIBC_2.39 缺失吐错（`--version` rc=0 但 stderr
+#: 报错），从 hub 根本起不来。与 NOT_AGENT_BODY 同源（「给 agent 用的不是 agent」），
+#: 但专挡 `with/using/via/for + (your|the) + … agent` 这种把 agent 推到宾语位置的说法。
+#: 别误伤真 agent 自述："DeepSeek coding agent for the terminal" 里 for 后面不是
+#: agent，不会被本判据命中（tests/test_agentscan.py 钉住这个反例）。
+AGENT_AS_TOOL = re.compile(
+    r"(?i)\b(?:with|using|via|for)\s+(?:your|their|the|a|an)?\s*"
+    r"(?:coding|ai|code|terminal|autonomous)[\s_-]*agents?\b")
+
 #: Tier B 的可执行名后缀：这些形状天然是服务/界面，不是终端 Agent。
 SERVICE_SUFFIX = re.compile(
     r"(?i)(-bridge|-mcp|-server|-web|-ui|-studio|-dashboard|-proxy|-gateway|-api)$")
@@ -206,7 +218,9 @@ def _looks_like_agent_pkg(meta: dict) -> bool:
     ])
     if not AGENT_WORDS.search(text):
         return False
-    return not NOT_AGENT_BODY.search(text)
+    if NOT_AGENT_BODY.search(text):
+        return False
+    return not AGENT_AS_TOOL.search(text)
 
 
 def _pkg_id(meta: dict) -> str:

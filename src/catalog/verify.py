@@ -15,17 +15,28 @@
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from typing import Any, Dict, List
 
 #: 各域「最多允许多久没扫」——超过即滞后（秒）。
+#:
+#: 2026-12-05：`session` 由 15min 调到 60min（可用 `HUB_CATALOG_SESSION_SLO_MIN` 覆盖）。
+#: 依据：实测 24h 内 `sessions.archived` 扫了 **53 次**，每次 1.6~4.0s，绝大多数轮次
+#: `added=0/updated=0`（scan_run 累计 1683 次）。而「归档会话」这个源的输入是
+#: `会话备份/**`，其生产者本身是**日级**归档（每晚 21:20 的 backup-memory-stores 等）
+#: ⇒ 15min 的 SLO 与数据真实变化率不匹配，多出来的轮次只是白扫 + 白占 DB 写。
+#: 60min 仍比数据变化率密 20× 以上，滞后告警的分辨率不损失任何决策价值。
+#: 回滚：`HUB_CATALOG_SESSION_SLO_MIN=15`，或直接改回字面量。
+_SESSION_SLO_MIN = float(os.getenv("HUB_CATALOG_SESSION_SLO_MIN", "60") or 60)
+
 LAG_SLO = {
     "agent": 6 * 3600,
     "skill": 6 * 3600,
     "project": 24 * 3600,
     "doc": 24 * 3600,
-    "session": 15 * 60,
+    "session": int(_SESSION_SLO_MIN * 60),
     "memory": 6 * 3600,
     "log": 24 * 3600,
 }

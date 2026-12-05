@@ -1164,21 +1164,39 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
     host, port = upstream
     up_r = up_w = None
     last_err: OSError | None = None
-    for try_host in _upstream_candidates(host):
-        try:
-            up_r, up_w = await asyncio.open_connection(try_host, port)
-            host = try_host
+    # 瞬时不可用（上游重启/accept 积压）再给一次机会：用户侧原症状是 pi 前端只拿到
+    # 一个空体 502，界面上显示 `HTTP 502`，既无原因也无重试（2026-12-03 报障）。
+    for attempt in (0, 1):
+        for try_host in _upstream_candidates(host):
+            try:
+                up_r, up_w = await asyncio.open_connection(try_host, port)
+                host = try_host
+                break
+            except OSError as e:
+                last_err = e
+        if up_w is not None:
             break
-        except OSError as e:
-            last_err = e
+        if attempt == 0:
+            await asyncio.sleep(0.15)
     if up_w is None:
-        msg = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        # 带上原因与目标：客户端（pi-web 的 `/api/cwd/validate`）会把 body 里的 error
+        # 直接显示出来，比裸的 `HTTP 502` 可诊断；同时**必须落 warning**——旧实现是
+        # debug，生产日志里这条失败从来不可见（只有现象没有证据）。
+        detail = "%s:%d %s" % (upstream[0], port, type(last_err).__name__)
+        _hd = head_line.decode(errors="replace").strip()
+        body = ('{"error":"bridge_upstream_unreachable","target":"%s:%d",'
+                '"reason":"%s"}' % (upstream[0], port, detail)).encode()
+        log.warning("[embed] 上游不可达 → 502 %s | %s (%s)",
+                    _hd[:120], upstream[0] + ":" + str(port), last_err)
+        msg = (b"HTTP/1.1 502 Bad Gateway\r\n"
+               b"Content-Type: application/json; charset=utf-8\r\n"
+               b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+               b"Cache-Control: no-store\r\nConnection: close\r\n\r\n" + body)
         try:
             writer.write(msg)
             await writer.drain()
         except Exception:
             pass
-        log.debug("上游不可达 %s:%s (%s)", upstream[0], port, last_err)
         writer.close()
         return
     if rewrite_authority:

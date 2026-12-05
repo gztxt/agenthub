@@ -64,7 +64,17 @@ def emit(rec: dict) -> None:
 
 # ---------------------------------------------------------------- 会话数缓存
 class SessionCache:
-    """5s 轮询 /health。stop 事件发生时服务可能已在关停，故用最近一次缓存值。"""
+    """5s 轮询 /health。stop 事件发生时服务可能已在关停，故用最近一次缓存值。
+
+    2026-12-05：间隔由写死 5s 改为可配，默认 **30s**。
+    为什么改：`term_sessions` 只需要在「服务被 stop」那一刻给出最近值，而哨兵的真实
+    判据是 **systemd 的 stop 事件**（见下方 watch），不是轮询精度。实测这条 5s 轮询
+    对 24h 内 172 次/10min 的 /health 量贡献最大的一块，而 30s 完全够用：
+    最坏情况是「会话数最多滞后 30s」，而它只写进审计日志的解释字段。
+    回滚：`HUB_SENTINEL_HEALTH_SEC=5`。
+    """
+
+    INTERVAL_S = float(os.getenv("HUB_SENTINEL_HEALTH_SEC", "30") or 30)
 
     def __init__(self) -> None:
         self.n = -1
@@ -76,7 +86,7 @@ class SessionCache:
         while not self._halt.is_set():
             self.n, self.state = self._read()
             self.at = time.time()
-            self._halt.wait(5)
+            self._halt.wait(max(1.0, self.INTERVAL_S))
 
     @staticmethod
     def _read() -> tuple[int, str]:

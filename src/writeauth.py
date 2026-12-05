@@ -16,13 +16,80 @@
 """
 import hmac
 import os
-from typing import Dict, Iterable, Optional, Tuple
+import threading
+import time
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from starlette.responses import JSONResponse
 
 import approvals
 
 WRITE_METHODS: Tuple[str, ...] = ("POST", "PUT", "PATCH", "DELETE")
+
+
+# ── P0-2 干跑日志的降噪口径（2026-12-05）────────────────────────────
+# 实测：hub 24h 产出 2.52MB 日志，其中 **99.5%** 是 `[writegate][dryrun]`：
+# 一行一请求（含 GET /health 这种每秒级的），而各会话 scopes 全是 NULL ⇒
+# 每一行都是同一个结论 `legacy`。它把真故障（Traceback / 401 / 5xx）淹掉了。
+#
+# 处置原则：**不改判定、不改准入**，只改「哪些值得单独成行」：
+#   · mode=off      —— 完全不打（逃生口）
+#   · mode=writes   —— 只对**写方法**打（默认）：干跑的目的就是给写端点切 enforce 取证，
+#                      GET 的 legacy 判定没有任何决策价值
+#   · mode=all      —— 逐请求打（等值于改前行为）
+#   · 另有一条独立通道：判定**与 legacy 不同**（would_deny / unscoped / error）时
+#     无论 mode 都打，且加 `[interesting]` 前缀 —— 那才是切 enforce 需要的证据。
+#
+# 为什么不做「按窗口聚合成一行」：实测写请求一天只有几十条（10 分钟窗口里 0 条 POST），
+# 聚合省不下什么，却引入模块级状态（跨请求/跨用例互相吞行，实测让 2 条既有闸门变红）。
+# 噪声的 99.5% 来自 GET，把 GET 关掉就够了；对剩下的几十条做聚合是**用复杂度换零收益**。
+#: 与 legacy 同源、但 `interesting` 是否值得单独成行的判据（2026-12-05 二改）。
+#:
+#: 第一版把 `tag != "legacy"` 全当 interesting ⇒ **实测仍然刷屏 169 行/10min**：
+#: 因为 `authz.scope_for_path()` 只登记写端点的 scope，所有 GET（/health、
+#: /api/term/activity、/mcp/servers…）都必然返回 `unscoped` —— 那个 tag 对 GET
+#: 是**恒真的结构事实**，不是信号。把它当证据，等于把「端点没有写 scope 声明」
+#: 这件已知的事重复 169 次。
+#:
+#: 真正需要取证的是**写端点上的异常判定**（切 enforce 时会改变准入的那批）：
+#:   · would_deny  会话缺 scope（enforce 后会 403）
+#:   · error       判定过程自身异常（证据链断了）
+#:   · unscoped    **且是写方法**（端点是写、却没声明 scope ⇒ 真缺口）
+#: 其余（legacy / 非写方法的 unscoped / would_allow）按 mode 走逐条或静默。
+_INTERESTING_TAGS = frozenset({"would_deny", "error"})
+
+
+def _is_interesting(tag: str, method: str) -> bool:
+    if tag in _INTERESTING_TAGS:
+        return True
+    # unscoped 只在「写方法」时是缺口；GET 的 unscoped 是结构常态（见上面注释）。
+    return tag == "unscoped" and method.upper() in WRITE_METHODS
+
+
+DRYRUN_LOG_MODE = (os.getenv("HUB_WRITEGATE_DRYRUN_LOG", "writes") or "writes").strip().lower()
+
+
+def _dry_log(tag: str, need, method: str, path: str, why: str) -> None:
+    """干跑观测出口（替代原来那行无条件 print）。
+
+    **绝不抛**：观测面失败不得把业务请求打挂（与调用点原注释同口径）。
+    """
+    try:
+        if DRYRUN_LOG_MODE == "off":
+            return
+        line = f"{tag} need={need} {method} {path} —— {why}"
+        if _is_interesting(tag, method):
+            print(f"[writegate][dryrun][interesting] {line}")
+            return
+        if DRYRUN_LOG_MODE == "all":
+            print(f"[writegate][dryrun] {line}")
+            return
+        if DRYRUN_LOG_MODE == "writes" and method.upper() not in WRITE_METHODS:
+            return
+        print(f"[writegate][dryrun] {line}")
+    except Exception:  # noqa: BLE001 —— 观测面绝不影响准入
+        return
+
 #: 2026-11-07 用户裁定：**共享 token 兼容面已删除**。请求凭据只有两种：
 #: ① 浏览器 —— HttpOnly 会话 Cookie `hub_session`（/api/users/login 种下）；
 #: ② 机器 —— HTTP Basic（同一份用户名+密码）。
@@ -263,7 +330,7 @@ async def write_gate(request, call_next):
                 _tag, _need, _why = authz.dryrun_verdict(method, path, _scopes_parsed)
             except Exception:  # noqa: BLE001 —— 观测面失败绝不打断业务
                 _tag, _need, _why = "error", None, "干跑解析异常"
-            print(f"[writegate][dryrun] {_tag} need={_need} {method} {path} —— {_why}")
+            _dry_log(_tag, _need, method, path, _why)
             # P0-3 enforce（默认关）：HUB_AUTHZ_ENFORCE=1 才生效，且只强制 22 条
             # 副作用端点；其余 75 条写端点保持登录即放行。判定异常一律 fail-open
             # （观测期不许因新逻辑把合法写请求打成 500）。

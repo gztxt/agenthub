@@ -1360,8 +1360,7 @@ function termConnect(sid, agent, opts) {
        旧选区本就无意义。term.clear() 不清选区（vendor 实证：只动 buffer.lines）。 */
     try { term.clearSelection(); } catch (e) {}
   }
-  termConnecting(true);
-  termEmptyHide();   // 有会话了：撤掉「还没有会话」覆盖层（见 04-terminal-ws.js 的 termEmptyShow）
+  termConnecting(true);   // v0.13.245：空态覆盖层已删除，状态栏是唯一的无会话提示
   termDecodeReset();   // 上一连接可能残留半个 UTF-8 字符，别带进新会话
   const ws = new WebSocket(wsUrl('/ws/term/' + sid));
   ws.binaryType = 'arraybuffer';
@@ -1443,9 +1442,6 @@ function termConnect(sid, agent, opts) {
       termNotice('[该会话已结束或不存在——点行1 芯片重连，或按「新会话」]');
       termToast('终端会话已结束，请重新打开', 'err');
       termDetach();
-      /* v0.13.242：收尸后必须给可见空态。termNotice 走 term.write，canvas 渲染器上
-         一个像素都不出（v0.13.241 已实测 0/1068600），只剩一块黑屏 + 状态字。 */
-      if (typeof termEmptyShow === 'function' && typeof chatPick !== 'undefined') termEmptyShow(chatPick);
       termRefreshList();
       return;
     }
@@ -1455,7 +1451,6 @@ function termConnect(sid, agent, opts) {
       termNotice('[无权访问：该终端会话属于其他用户]');
       termToast('该终端会话属于其他用户，已停止重连', 'err');
       termDetach();
-      if (typeof termEmptyShow === 'function' && typeof chatPick !== 'undefined') termEmptyShow(chatPick);   // v0.13.242：同上，收尸后给可见空态
       termRefreshList();
       return;
     }

@@ -71,6 +71,10 @@ AGENT_SOURCE_MAP: Dict[str, List[str]] = {
     # 2026-11-24：两家都是本轮/上轮新接入、尚无 memfed 会话源（nanobot 的
     # ~/.nanobot/memory/history.jsonl 可作源，但要先在 memfed.REGISTRY 注册，未开工）。
     "picoclaw": [], "nanobot": [],
+    # 2026-12-05：agy（Antigravity CLI，2026-12-05 接入）**显式空表**而不是漏登记。
+    # 空列表的语义是「在册、但本机没有它的会话/记忆源」，看板会显示「无源」——
+    # 那是**看得见的缺失**；漏登记则是看板静默少一行（tests 判红）。
+    "agy": [],
 }
 
 #: hub-mcp 已知接线点（配置文件路径 → agent id）。**现探不写死**：读配置文件判断

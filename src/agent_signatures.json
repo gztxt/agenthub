@@ -35,6 +35,13 @@
     "desc": "Moonshot Kimi 编码 Agent（~/.kimi-code/bin/kimi，实测 2.4.1）"
   },
   {
+    "id": "agy",
+    "display": "Antigravity CLI",
+    "names": ["agy"],
+    "verify_re": "(?i)usage of agy",
+    "desc": "Antigravity CLI（agy，~/.local/bin/agy，实测 1.5.24）；TUI 即原生界面，模型经本机 magpie :3425（无需 Google 登录，magpie agy 接线）"
+  },
+  {
     "id": "prime-agent",
     "display": "Prime Agent",
     "names": ["prime-agent"],

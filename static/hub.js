@@ -4322,8 +4322,7 @@ function termConnect(sid, agent, opts) {
        旧选区本就无意义。term.clear() 不清选区（vendor 实证：只动 buffer.lines）。 */
     try { term.clearSelection(); } catch (e) {}
   }
-  termConnecting(true);
-  termEmptyHide();   // 有会话了：撤掉「还没有会话」覆盖层（见 04-terminal-ws.js 的 termEmptyShow）
+  termConnecting(true);   // v0.13.245：空态覆盖层已删除，状态栏是唯一的无会话提示
   termDecodeReset();   // 上一连接可能残留半个 UTF-8 字符，别带进新会话
   const ws = new WebSocket(wsUrl('/ws/term/' + sid));
   ws.binaryType = 'arraybuffer';
@@ -4405,9 +4404,6 @@ function termConnect(sid, agent, opts) {
       termNotice('[该会话已结束或不存在——点行1 芯片重连，或按「新会话」]');
       termToast('终端会话已结束，请重新打开', 'err');
       termDetach();
-      /* v0.13.242：收尸后必须给可见空态。termNotice 走 term.write，canvas 渲染器上
-         一个像素都不出（v0.13.241 已实测 0/1068600），只剩一块黑屏 + 状态字。 */
-      if (typeof termEmptyShow === 'function' && typeof chatPick !== 'undefined') termEmptyShow(chatPick);
       termRefreshList();
       return;
     }
@@ -4417,7 +4413,6 @@ function termConnect(sid, agent, opts) {
       termNotice('[无权访问：该终端会话属于其他用户]');
       termToast('该终端会话属于其他用户，已停止重连', 'err');
       termDetach();
-      if (typeof termEmptyShow === 'function' && typeof chatPick !== 'undefined') termEmptyShow(chatPick);   // v0.13.242：同上，收尸后给可见空态
       termRefreshList();
       return;
     }
@@ -4518,18 +4513,11 @@ async function termRefreshList() {
         const el2 = $('termSessList');
         if (el2) el2.innerHTML = live2.map(termChipHtml).join('');
       } catch (e2) { return live; }   // 复核失败 ⇒ 不下结论（宁可留着，也不抹掉好画面）
-      if (live2.some(s => s.id === termSid)) { termEmptyHide(); return live2; }   // 采样偏差，恢复正常
+      if (live2.some(s => s.id === termSid)) return live2;   // 采样偏差，恢复正常
       termDetach();
+      /* v0.13.245：空态不再铺 DOM 覆盖层（用户 2026-12-03 裁定：它盖住终端界面）。
+         状态栏由 termDetach→termConnecting(false) 派生为「无会话」，是唯一可见提示。 */
       if (term) term.write('\r\n\x1b[90m[当前会话已结束——点「新会话」重新开始]\x1b[0m');
-      /* v0.13.242：轮询发现「正在看的会话被服务端回收」也走 detach，而上面那行是
-         term.write（canvas 渲染器上零像素）。不铺覆盖层就是一块永久黑屏，且状态字
-         曾是「已连接」—— 用户报的「点开黑屏、刷新才正常」就是这个组合。
-         覆盖层在 termConnect 处撤除，接入时会自动消失。 */
-      if (typeof termEmptyShow === 'function') termEmptyShow(chatPick);
-    } else if (live.length) {
-      /* v0.13.244：覆盖层状态由**权威清单**派生并自愈 —— 任何早先误铺的一层，
-         在第一次拿到非空清单时就被撤掉，不再等用户再点一次。 */
-      termEmptyHide();
     }
     return live;
   } catch (e) {
@@ -4542,45 +4530,11 @@ async function termRefreshList() {
   // 取不到清单不能把好好一块画面抹掉
 }
 
-/* ── 空会话占位（v0.13.241）──────────────────────────────────────────────
-   用户报障「pi 在 agenthub 里打不开」：名下没有活会话时，终端区就是一块全黑的
-   xterm，而状态栏还写着「已连接」（termDetach→termConnecting(false) 的产物）。
-   本文档原来用 `term.write(提示…)` 解决，但 **canvas 渲染器上实测一个像素都不出**
-   （真 chromium 取 .xterm canvas 像素：0/1068600 非黑，resize 也不补），
-   所以提示必须走 DOM 覆盖层，不能依赖 xterm 写入。
-   覆盖层由 JS 建在 .term-body 里（position:relative 的既有容器）⇒ 纯静态改动，
-   不需要改模板/CSS 预算，也不必重启服务。 */
-function termEmptyShow(agent) {
-  const host = $('termEl') && $('termEl').parentElement;
-  if (!host) return;
-  let el = $('termEmpty');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'termEmpty';
-    el.style.cssText = 'position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;'
-      + 'align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;'
-      + 'background:var(--term-bg,#0b0b0c);color:var(--text-2,#9aa0a6);font-size:13px';
-    const tip = document.createElement('div');
-    tip.className = 'term-empty-tip';
-    const btn = document.createElement('button');
-    btn.className = 'btn sm';
-    btn.textContent = '＋ 启动新会话';
-    btn.addEventListener('click', () => { termNew(); });
-    el.appendChild(tip); el.appendChild(btn);
-    host.appendChild(el);
-  }
-  const a = (typeof entityById === 'function') ? entityById(agent) : null;
-  const tip = el.querySelector('.term-empty-tip');
-  if (tip) tip.textContent = '还没有 ' + ((a && a.name) || agent || '该 agent') + ' 的终端会话';
-  el.hidden = false;
-  const st = $('termStatus'), tx = $('termStatusTxt');
-  if (st) st.className = 'term-status st-off';
-  if (tx) tx.textContent = '无会话';
-}
-function termEmptyHide() {
-  const el = $('termEmpty');
-  if (el) el.hidden = true;
-}
+/* v0.13.245（2026-12-03 用户裁定）：删除「还没有 X 的终端会话 ＋ 启动新会话」DOM 覆盖层。
+   它 position:absolute;inset:0;z-index:2 铺满 .term-body ⇒ 直接遮挡终端画面；而撤层走
+   `el.hidden = true`，对带行内 `display:flex` 的元素无效（行内样式赢过 UA 的
+   `[hidden]{display:none}`）⇒ 一旦铺上就再也不消失，只能刷新页面。用户报的正是这个组合。
+   无会话的可见提示只剩状态栏「无会话」（termConnecting 按 termSid 派生）。 */
 
 function termAutoAttach(live) {
   // 只接本实体的活会话；没有就清屏给提示（确保不残留上一实体画面）
@@ -4603,20 +4557,6 @@ function termAutoAttach(live) {
     const a = entityById(chatPick);
     term.write('\x1b[90m' + chatPick + ' · ' + (a?.name || chatPick) + ' 终端\x1b[0m\r\n');
     term.write('\x1b[90m提示：点「新会话」拉起 ' + (a?.name || chatPick) + ' 的原生终端\x1b[0m\r\n');
-    /* 只有「此刻确实没有活线」才铺覆盖层：termAutoAttach 可能被并发调用，
-       早先那次空清单的结果晚到，会把刚连上的会话盖回「无会话」（实测）。
-       再加 400ms 延迟：刷新页面时先到的那次清单可能早于自动挂载完成，
-       不延迟就会闪一下覆盖层再被 termConnect 撤掉。 */
-    const _askAgent = chatPick;
-    setTimeout(() => {
-      if (chatPick !== _askAgent) return;
-      /* v0.13.242：判据从「套接字已开」改成「已绑定 sid」—— 冷启动 PTY + 隧道时
-         readyState 会长时间停在 0（CONNECTING），旧判据在这种情况下把覆盖层盖到
-         正在连接的终端上，而唯一的撤层入口 termConnect 已经跑过了 ⇒ 只能刷新。
-         有 sid 就说明「不是无会话」，接不接得上属于连接中，不是空态。 */
-      if (typeof termSid !== 'undefined' && termSid) return;
-      termEmptyShow(_askAgent);
-    }, 400);
   }).catch(e => { termAuthWarn(e); });
   // 这条 .catch 不是装饰：termAutoAttach 会为拿不到清单而自己补发一次 GET，
   // 无 catch 就只剩控制台里一条没人认领的 rejection，用户侧表现为「什么都没发生」
@@ -9422,7 +9362,7 @@ hub.js 当场死亡 ⇒ 菜单空白 + initSidebar 从未执行 + 抽屉停在�
 的真判据（不是缓存、不是网络、不是 origin 的 IP 段）。
 闸门：tests/test_tdz_order.py（静态扫同类顺序违规；红基线取修复前的 git 版本）。 */
 let _navHtml = '';   // 上一次渲染的菜单 HTML，用于跳过无变化的重写
-const TERM_HIST_AGENTS = ['grok', 'claude', 'jcode', 'hermes', 'codex', 'qoder', 'opencode', 'cursor', 'codebuddy', 'dsh', 'omp', 'pi', 'prime-agent'];   // 与后端 SESSION_STORES 同集合（tests/test_sessions_store.py 对账）
+const TERM_HIST_AGENTS = ['grok', 'claude', 'jcode', 'hermes', 'codex', 'qoder', 'opencode', 'cursor', 'codebuddy', 'dsh', 'omp', 'pi', 'prime-agent', 'agy'];   // 与后端 SESSION_STORES 同集合（tests/test_sessions_store.py 对账）
 // ★窄屏首屏**不恢复**上次的历史展开项。`hub.hist` 是按 origin 隔离的存量，一旦参与
 // 首屏判定，同一个动作在不同入口（局域网 IP / Tailscale IP）就会走出不同结果：
 // 09-23 23:3x 四格实测 —— hist 空 ⇒ 点 agent 名称只展开列表、侧栏不收起；
@@ -9921,7 +9861,7 @@ function initSidebar() {
          2026-12-02 实测（真 chromium + 生产 :3102，390×844）：点 oh-my-pi(omp) 后
          `termSid`/`ws=1` 已经连上、终端就在工作台里，但抽屉仍 236px 展开在 236/390=60%
          的位置把终端盖住，且无遮罩 ⇒ 用户看到的就是「点了没反应」，F5 后按偏好收起
-         才「显示出来」。13 个 TERM_HIST_AGENTS（pi/claude/omp/codex/grok/opencode…）全中。
+         才「显示出来」。14 个 TERM_HIST_AGENTS（pi/claude/omp/codex/grok/opencode…）全中。
          历史展开态照旧写盘，重开抽屉就能看到 —— 不能用「行不行先看存量」决定交互分支
          （AGENTS.md 4.1⑤）。 */
       if (narrow()) apply(true);
@@ -11940,7 +11880,14 @@ function renderWorkbench() {
 
 async function loadWbTasks() {
   try {
-    const q = await api('/api/agents/wb-summary');
+    /* 2026-12-05（性能）：只取**任务计数**，不取 agent 清单。
+       为什么：本函数由 loadAgents 在同一个 30s 周期里调用，而 loadAgents 刚刚
+       才打过 /api/agents（同一个 discover_all：25 画像 + 15 个端口探活）。
+       原实现打完整 wb-summary ⇒ 实测 10 分钟内 /api/agents 23 次 +
+       wb-summary 22 次，同一份数据算两遍，wb-summary 单次 113ms。
+       本函数只用 submitted / failed_24h（见 wbTasksLine），agent 面一律读
+       AGENTS 全局 ⇒ `bits=tasks` 是不改语义的最小切面。 */
+    const q = await api('/api/agents/wb-summary?bits=tasks');
     WB_TASKS = q;
     if (typeof renderWorkbench === 'function') renderWorkbench();
   } catch (e) { /* 任务面不可用不阻断首页：行省略 */ }

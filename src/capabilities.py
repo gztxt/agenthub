@@ -148,6 +148,9 @@ UI_DECIDED: Dict[str, Tuple[str, str]] = {
 #: **每个静态画像都必须在这里出现或进 UI_RECIPES**，否则闸门红 ——
 #: 这就是「新增 agent 别忘了做决定」的机械保证。
 UI_TUI_ONLY = {
+    # agy（Antigravity CLI）：TUI 即原生界面，`--help` 无 serve/web 分流；
+    # 模型经本机 magpie :3425（magpie agy 接线，无需 Google 登录）。
+    "agy",
     "claude", "omp", "jcode", "codex", "hermes", "grok", "cursor",
     # ── 2026-11-04 新增（kimi-code：无 Web 原生界面，`kimi web` 需额外安装桌面端）──
     "kimi",

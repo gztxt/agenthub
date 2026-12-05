@@ -79,14 +79,44 @@ async def list_agents():
 # 工作台排序所需全量数据，取代 15-workbench 的多路并发拼装。
 # 注册位置：必须在 `{agent_id}` 之前（本端点挂在 /releases 之后、/{agent_id} 之前）。
 @router.get("/api/agents/wb-summary")
-async def wb_summary():
+async def wb_summary(bits: str = "all"):
     """工作台注意力排序数据源（只读聚合，无写副作用）。
 
     返回：{agents, submitted, failed_24h, infra_count, self_addrs}
     数据源：discovery（agent 清单）+ tasks（submitted 与 24h 内 failed 计数）。
     任务面不可用不阻断 agent 面：submitted/failed_24h 回 null 并带 reason。
+
+    `bits=tasks`（2026-12-05）：**只回任务计数，不跑 discover_all**。
+    为什么要这个开关：前端 `loadAgents` 每 30s 已打一次 `/api/agents`（内含
+    discover_all：25 画像 + 15 个端口探活 + docker/systemd），而 `loadWbTasks`
+    在同一个 30s 周期里又打本端点 ⇒ 实测 10 分钟内 23 次 vs 22 次，同一份数据
+    算两遍（本端点 113ms，其中绝大部分是 discover_all）。默认值仍是 `all`，
+    老调用方行为逐字不变。
     """
     import datetime as _dt
+
+    def _task_bits(out: dict) -> dict:
+        try:
+            import db as _hub_db
+            cutoff_iso = (_dt.datetime.now(_dt.timezone.utc)
+                          - _dt.timedelta(hours=24)).isoformat()
+            rows = _hub_db.query(
+                "SELECT "
+                "SUM(CASE WHEN status='submitted' THEN 1 ELSE 0 END) AS sub_n, "
+                "SUM(CASE WHEN status='failed' AND COALESCE(updated_at, accepted_at, submitted_at, '') >= ? THEN 1 ELSE 0 END) AS f24_n "
+                "FROM tasks", (cutoff_iso,)
+            )
+            r = rows[0] if rows else {}
+            out["submitted"] = int(r.get("sub_n") or 0)
+            out["failed_24h"] = int(r.get("f24_n") or 0)
+        except Exception:  # noqa: BLE001
+            out["submitted"] = None
+            out["failed_24h"] = None
+            out["tasks_reason"] = "任务面不可用（不影响 agent 面）"
+        return out
+
+    if bits == "tasks":
+        return _task_bits({"tasks_only": True})
     if appstate.discovery is None:
         raise HTTPException(status_code=503, detail="Discovery not initialized")
     agents = await appstate.discovery.discover_all()
@@ -96,24 +126,7 @@ async def wb_summary():
         "infra_count": sum(1 for a in agents if a.kind != "agent"),
         "self_addrs": profiles_mod.own_addrs(),
     }
-    try:
-        import db as _hub_db
-        import datetime as _dt2
-        cutoff_iso = (_dt2.datetime.now(_dt2.timezone.utc) - _dt2.timedelta(hours=24)).isoformat()
-        rows = _hub_db.query(
-            "SELECT "
-            "SUM(CASE WHEN status='submitted' THEN 1 ELSE 0 END) AS sub_n, "
-            "SUM(CASE WHEN status='failed' AND COALESCE(updated_at, accepted_at, submitted_at, '') >= ? THEN 1 ELSE 0 END) AS f24_n "
-            "FROM tasks", (cutoff_iso,)
-        )
-        r = rows[0] if rows else {}
-        out["submitted"] = int(r.get("sub_n") or 0)
-        out["failed_24h"] = int(r.get("f24_n") or 0)
-    except Exception:  # noqa: BLE001
-        out["submitted"] = None
-        out["failed_24h"] = None
-        out["tasks_reason"] = "任务面不可用（不影响 agent 面）"
-    return out
+    return _task_bits(out)
 
 
 @router.get("/api/agents/releases")

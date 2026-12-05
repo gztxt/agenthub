@@ -91,8 +91,10 @@ BACKENDS: Dict[str, List[Dict[str, Any]]] = {
          "where": "TDAI :8420（docker tdai-memory-core）",
          "note": "权威副本在 TDAI（2026-08-04 用户裁定）；单次 HTTP top-N，不拉全库"},
         {"id": "memindex_fts", "kind": "table", "authoritative": False,
-         "where": "memindex.db:fed_proj_fts（345,268 chunk / 10,626 文件）",
-         "note": "关键词 FTS 投影（memfed 的 11 路）；只读 top-N，实测 0.06s"},
+         "where": "memindex.db:fed_proj_fts（2026-11-19 构建，485,976 chunk / 13,289 文件）",
+         "note": "关键词 FTS 投影。**2026-12-05 已退役**（用户裁定）：停在 11-19、超 "
+                 "MEMINDEX_MAX_AGE_DAYS=3 ⇒ 三路早已按既有契约回退 rg。line 只作历史落点登记，"
+                 "不再是检索路径；要恢复见 memindex.retired_marker()"},
         {"id": "local_l1", "kind": "table", "authoritative": False,
          "where": "agents.db:memories（实测仅 4 行 09-06 陈旧便签）",
          "note": "兼容层，不是数据源"},

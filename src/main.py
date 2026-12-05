@@ -129,7 +129,30 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.244"
+VERSION = "0.13.246"
+
+# v0.13.246（2026-12-05 用户裁定）：全面体检后的「减负 + 补漏」批 —— 不动架构，只砍无收益成本。
+#   ① **memindex 投影退役**：停在 11-19（15.8 天）而 MEMINDEX_MAX_AGE_DAYS=3 ⇒ 三路早已全部回退 rg，
+#      贡献为 0 却占 5.78GB ⇒ marker 显式退役（检索走 rg + TDAI），页面记 info 而非故障；
+#   ② **日志降噪**：99.5% 的日志是 `[writegate][dryrun]` 一行一请求（含 GET /health），
+#      实测降到 1.3%；interesting 判据是 would_deny / error / **写方法的** unscoped；
+#   ③ **轮询减负**：catalog 延迟读数 60s 缓存、哨兵健康轮询 5s→30s、
+#      `wb-summary?bits=tasks` 切面（1.22s → 9ms，不再重复跑 discover_all）；
+#   ④ **静默失效修正**：memvitals timer 恢复（健康页曾停在 11-20）、`HUB_PI_SYNC=0`（报错 113 次/24h）。
+#   判据：tests/test_memindex_retired_l0.py + tests/test_writegate_log_l0.py（红向都对实测过的错）；
+#   全量 L0 4513 passed / 0 failed；复验见 scripts/post-restart-verify.sh。
+
+# v0.13.245（2026-12-03 用户裁定）：删除终端空态覆盖层 —— 它遮挡终端界面，且一旦出现就不再消失。
+#   ① 用户报障：「还没有 oh-my-pi (omp) 的终端会话 ＋ 启动新会话」提示点按钮后不消失，
+#      要刷新才见终端；并明确要求删除该提示，问它是否遮挡终端界面；
+#   ② 遮挡：覆盖层是 `position:absolute;inset:0;z-index:2` 铺在 `.term-body` 上，整块盖住 xterm；
+#   ③ 不消失的根因：建层时写了行内 `display:flex`，撤层只设 `el.hidden = true` ——
+#      行内样式赢过 UA 的 `[hidden]{display:none}` ⇒ 层永远可见（刷新=重建 DOM 才消失）；
+#   ④ 改法（全链路删除，不是修 hidden）：`04-terminal-ws.js` 删 termEmptyShow/termEmptyHide
+#      及刷新/收尸分支的调用，`03-agents-cards.js` 删 termConnect 与 4403/4404/4410 的调用；
+#      无会话的可见提示只剩状态栏「无会话」（termConnecting 按 termSid 派生，不遮挡画面）；
+#   ⑤ 判据：终端页无 #termEmpty 节点；点「启动新会话」后终端立即可见、状态栏「已连接」；
+#      静态改动，hub.js 由 build_hubjs.sh 重建。
 
 # v0.13.244（2026-12-02）：点「新建会话 / 历史会话」后仍显示「还没有…的终端会话」——
 #   轮询清单的**陈旧响应**把刚连上的会话判成「已回收」。
@@ -1285,6 +1308,64 @@ def _health_user_of(request: Request) -> dict:
     return {"username": None, "is_admin": False, "user_perms": None}
 
 
+#: health 里 catalog 延迟读数的缓存（2026-12-05）。
+#: 为什么缓存：catalog 延迟是**慢变量**（源 SLO 15min~24h），而 /health 是本机最高频
+#: 端点（哨兵 5s + 前端 15s + 局域网探针 ⇒ 实测 10 分钟 172 次）。原实现每次新开一次
+#: catalog.db（0.58ms/次，含 open+query），给一个 2.3GB 的库制造无谓读。
+#: 口径不变：只读、不改 status、异常给 null。60s 相对 SLO 有 15× 以上余量。
+_HC_TTL_S = float(os.getenv("HUB_HEALTH_CATALOG_TTL_S", "60"))
+_hc_cache: Dict[str, object] = {"ts": 0.0, "lag": None, "worst": None, "err": None}
+
+
+def _health_catalog_cache() -> Dict[str, object]:
+    """返回 {lag, worst}；TTL 内直接复用，过期才去读库。
+
+    **返回浅拷贝**：调用方只读它，不能顺手改缓存本体。
+    """
+    import time as _time
+    now = _time.monotonic()
+    if _hc_cache["ts"] and (now - float(_hc_cache["ts"])) < _HC_TTL_S:
+        return {"lag": _hc_cache["lag"], "worst": _hc_cache["worst"],
+                "fresh": True, "err": _hc_cache["err"]}
+    lag, worst = _read_catalog_lag()
+    _hc_cache.update(ts=now, lag=lag, worst=worst, err=None)
+    return {"lag": lag, "worst": worst, "fresh": True, "err": None}
+
+
+def _read_catalog_lag():
+    """真读 catalog.db 的 src.last_ok_at，返回 (max_lag_s, worst_src)。
+
+    adapter='migrate' 是 schedule.MANUAL_ADAPTERS 的一次性迁移快照（memindex.fed_proj），
+    无周期入口、last_ok_at 冻结在迁移日 —— 计入只会常态假告警，与调度口径同源排除。
+    """
+    import sqlite3 as _sq
+    from datetime import datetime as _dt, timezone as _tz
+    from pathlib import Path as _P
+    _cp = _P(__file__).resolve().parents[1] / "data" / "catalog.db"
+    _con = _sq.connect(f"file:{_cp}?mode=ro", uri=True, timeout=2)
+    try:
+        _rows = _con.execute(
+            "SELECT src_id,last_ok_at FROM src WHERE enabled=1 "
+            "AND (adapter IS NULL OR adapter != 'migrate')").fetchall()
+    finally:
+        _con.close()
+    _now = _dt.now(_tz.utc)
+    _max = None; _worst = None
+    for _sid, _ts in _rows:
+        if not _ts:
+            continue
+        try:
+            _t = _dt.fromisoformat(str(_ts).replace("Z", "+00:00"))
+            if _t.tzinfo is None:
+                _t = _t.replace(tzinfo=_tz.utc)
+            _lag = (_now - _t).total_seconds()
+        except (ValueError, TypeError):
+            continue
+        if _max is None or _lag > _max:
+            _max = _lag; _worst = _sid
+    return (int(_max) if _max is not None else None), _worst
+
+
 @app.get("/health")
 async def health(request: Request):
     """自证端点（P0-2）：不只看活没活，还要能看出「跑的是哪份代码」。
@@ -1354,33 +1435,9 @@ async def health(request: Request):
     # 为什么必须有：2026-11-05 实测 docs lag 13.3h 而 /health 全绿——「静默不可用」家族又一例。
     # 纯读、不改 status（源延迟 ≠ hub 坏了），异常不得把 /health 打挂；取不到一律 null。
     try:
-        import sqlite3 as _sq
-        from datetime import datetime as _dt, timezone as _tz
-        from pathlib import Path as _P
-        _cp = _P(__file__).resolve().parents[1] / "data" / "catalog.db"
-        _con = _sq.connect(f"file:{_cp}?mode=ro", uri=True, timeout=2)
-        # adapter='migrate' 是 schedule.MANUAL_ADAPTERS 的一次性迁移快照（memindex.fed_proj），
-        # 无周期入口、last_ok_at 冻结在迁移日——计入只会常态假告警，与调度口径同源排除。
-        _rows = _con.execute(
-            "SELECT src_id,last_ok_at FROM src WHERE enabled=1 AND (adapter IS NULL OR adapter != 'migrate')"
-        ).fetchall()
-        _con.close()
-        _now = _dt.now(_tz.utc)
-        _max = None; _worst = None
-        for _sid, _ts in _rows:
-            if not _ts:
-                continue
-            try:
-                _t = _dt.fromisoformat(str(_ts).replace("Z", "+00:00"))
-                if _t.tzinfo is None:
-                    _t = _t.replace(tzinfo=_tz.utc)
-                _lag = (_now - _t).total_seconds()
-            except (ValueError, TypeError):
-                continue
-            if _max is None or _lag > _max:
-                _max = _lag; _worst = _sid
-        out["catalog_lag_s"] = int(_max) if _max is not None else None
-        out["catalog_worst_src"] = _worst
+        _hc = _health_catalog_cache()
+        out["catalog_lag_s"] = _hc["lag"]
+        out["catalog_worst_src"] = _hc["worst"]
     except Exception as e:  # noqa: BLE001 — 自证端点不许被情报字段打挂
         out["catalog_lag_s"] = None
         out["catalog_worst_src"] = None

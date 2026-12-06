@@ -92,7 +92,11 @@ class BRouteInventory(unittest.TestCase):
         # 2026-11-07 C 档：设置写端点（term-token / model / github）已全部收回登录闸门，
         # 原 HUB_PASSCODE 自校验与对应豁免一并删除。豁免只剩 telemetry / login / logout
         # 三条，都是「不豁免就自锁死」；上限由 11 收紧为 3。
-        self.assertLessEqual(len(uncovered), 3,
+        # 2026-12-06：+1 条 /api/term/status（agent 自报进度）—— 它不能走登录
+        # 闸门：上报方是会话里的 agent 子进程，没有也不该有用户名密码。换成
+        # per-session 随机 token（HUB_TERM_TOKEN，只在该会话 env 里）+ 回环来源双判，
+        # 作用域只有一个展示字段。上限随 3 → 4。
+        self.assertLessEqual(len(uncovered), 4,
                              f"豁免口子涨到 {len(uncovered)} 条了，每加一条都要在这里交代清楚")
 
     def test_no_dead_exempt_entry(self):

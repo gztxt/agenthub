@@ -147,6 +147,10 @@ WRITE_ROUTE_SCOPES = {
     ("tasks_dag", "POST", "/api/tasks/plan/run"): "hub.task.write",
     ("tasks_replan", "POST", "/api/tasks/{run_id}/replan"): "hub.task.write",
     ("term", "POST", "/api/term/sessions"): "hub.agent.write",
+    # 2026-12-06：agent 自报进度。风险档最低 —— 不能建/杀会话、不接受命令，
+    # 只写一个展示字段；但它是写方法，必须有名有姓地登记（不登记就是
+    # dry-run 里的 unscoped 缺口）。
+    ("term", "POST", "/api/term/status"): "hub.agent.write",
     ("term", "DELETE", "/api/term/sessions/{sid}"): "hub.agent.write",
     ("users", "POST", "/api/users"): "hub.user.admin",
     ("users", "POST", "/api/users/login"): "hub.user.admin",
@@ -166,6 +170,9 @@ EXEMPT_WRITE_ROUTES = frozenset({
     ("users", "POST", "/api/users/login"),
     ("users", "POST", "/api/users/logout"),
     ("hook", "POST", "/telemetry/events/{source}"),
+    # 2026-12-06：agent 自报进度。自带 per-session 随机 token（HUB_TERM_TOKEN）
+    # + 回环来源双判，作用域只有一个展示字段 —— 和 telemetry 同款「端点自带鉴权」。
+    ("term", "POST", "/api/term/status"),
 })
 
 #: 33 条有副作用的写路由：起进程、发外网、改全局配置、调 LLM、重扫或关机。

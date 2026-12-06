@@ -110,6 +110,10 @@ EXEMPT_PREFIXES: Dict[str, str] = {
     "/api/users/logout":
         "退出端点：只吊销请求自带 Cookie 对应的会话并清 Cookie，幂等。"
         "未登录也必须能调（否则会话过期后前端连「退出」都做不到）。",
+    "/api/term/status":
+        "终端进度上报（2026-12-06）：端点自带鉴权 —— per-session 随机 token"
+        "（X-Hub-Term-Token，只存在于该会话子进程 env）+ 回环来源，两道同时判。"
+        "作用域只有一个展示字段：不能建/杀会话、不接受命令，拿到 token 也越不出自己那条。",
 }
 
 

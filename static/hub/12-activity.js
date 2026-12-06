@@ -30,7 +30,7 @@ function activityMap(perAgent) {
   const m = {};
   (perAgent || []).forEach(x => {
     if (!x || !x.agent_id || !(x.n > 0)) return;
-    m[x.agent_id] = { n: x.n, active_s: x.activity_s || 0 };
+    m[x.agent_id] = { n: x.n, active_s: x.activity_s || 0, prog: x.prog || null };
   });
   return m;
 }
@@ -66,10 +66,28 @@ async function loadActivity() {
   }
 }
 
+/** 自报状态的展示档。未列出的状态（idle / 未知值）退回旧的活跃度逻辑。 */
+var PROG_DOT = {
+  working:  { cls: 'busy prog working',  label: '正在跑' },
+  blocked:  { cls: 'busy prog blocked',  label: '等你确认' },
+  failed:   { cls: 'prog failed',   label: '执行失败' },
+  finished: { cls: 'prog finished', label: '刚完成' }
+};
+
 /** 侧栏行尾忙碌点（只亮不闪，hover 给具体会话数）。 */
 function activityDotHtml(a) {
   const st = ACTIVITY[a.id];
   if (!st) return '';
+  /* 自报状态优先（2026-12-06）：active_s 只能回答「有没有动静」，
+     回答不了「在等我」还是「在跑」，更回答不了「已经失败」——
+     这三种在旧点上长得一模一样，用户只能逐个点开看。
+     prog 由 agent 自己上报（借鉴 Rex OSC 7501 的语义），过 TTL 后
+     服务端就不再下发，这里因此不需要自己判过期。 */
+  const pg = st.prog && PROG_DOT[st.prog.state];
+  if (pg) {
+    return '<span class="nav-busy ' + pg.cls + '" title="' + pg.label +
+      '" aria-label="' + pg.label + '"></span>';
+  }
   const busy = (st.active_s || 0) <= ACTIVITY_BUSY_S;
   return '<span class="nav-busy' + (busy ? ' busy' : '') + '" title="' +
     escapeHtml(st.n > 1 ? st.n + ' 个终端会话在跑' : '终端会话在跑') +
@@ -98,7 +116,8 @@ function renderActivity() {
   }
   /* 侧栏点：renderNav 有「内容没变就不重写 DOM」的省写逻辑，直接重渲即可，
      但为免打断滚动位置，这里只在状态确实变了时才让 nav 重绘。 */
-  const sig = ids.map(id => id + ':' + ACTIVITY[id].n).sort().join(',');
+  const sig = ids.map(id => id + ':' + ACTIVITY[id].n +
+    ':' + ((ACTIVITY[id].prog && ACTIVITY[id].prog.state) || '')).sort().join(',');
   if (sig !== renderActivity._sig) {
     renderActivity._sig = sig;
     if (typeof renderNav === 'function') renderNav();

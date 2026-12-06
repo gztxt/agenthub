@@ -643,8 +643,17 @@ function histHtml(aid) {
   // （09-22 jcode 只显 1 条那次，正是“扫描窗口用尽”的 note 没人看见）。
   const tail = ((rows && h.note) ? '<div class="hh-note">' + escapeHtml(h.note) + '</div>' : '') +
                (h.err ? '<div class="hh-note">历史读取失败（仍显示上次结果）：' + escapeHtml(h.err) + '</div>' : '');
+  /* 高危续聊标记（2026-12-06，借鉴 Rex 的 resume trust rule）。
+     hub 的续聊命令全由后端模板拼装，所以不存在「程序自报 argv」那个注入面；
+     缺的是**可见性** —— 带全权限 flag 的入口（如 agy-magpie）现在会被默默恢复，
+     用户看下拉时并不知道点下去就是「不要确认地续命」。risk 是后端静态表算出来的，
+     不解析任何用户输入。 */
+  const riskNote = (h.risk || []).length
+    ? '<div class="hh-note hh-risk">⚠ 续聊入口带高危 flag：' +
+      escapeHtml((h.risk || []).map(r => r.why).join('；')) + '</div>'
+    : '';
   return '<div class="nav-hist">' +
-         (rows || '<div class="hh-note">' + escapeHtml(h.note || '该目录暂无可续会话') + '</div>') + tail + '</div>';
+         (rows || '<div class="hh-note">' + escapeHtml(h.note || '该目录暂无可续会话') + '</div>') + tail + riskNote + '</div>';
 }
 
 function histLoad(aid) {

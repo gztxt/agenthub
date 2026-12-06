@@ -9,11 +9,13 @@
 """
 import asyncio
 import errno
+import hmac
 import json
 import logging
 import os
 import pty
 import re
+import secrets
 import shlex
 import signal
 import struct
@@ -510,10 +512,22 @@ class Session:
         # 2026-11-08 用户裁定：每个用户的 agent 会话必须独有。
         # owner = 创建者用户名；列表/WS/销毁全部按它过滤，禁止跨用户接管同一 pty。
         self.owner = owner
+        # ── 进度上报凭证（2026-12-06，借鉴 Rex 的 program status 模型）──────────
+        # 为什么是 per-session 随机串而不是登录凭据：上报方是**该会话里的 agent
+        # 子进程**（hook 继承 env），它不该持有用户名密码；这个串只活在它自己的
+        # 环境里，作用域正好等于「只能改自己这条会话的进度」，越权面为零。
+        # 端点另外要求回环来源（POST /api/term/status），两道一起判。
+        self.status_token = secrets.token_hex(16)
+        #: agent 自报的进度 {state, kind, msg, title, at}；None = 从未上报
+        self.prog: Optional[dict] = None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:  # 子进程：替换为终端程序
             try:
                 env = child_env()
+                # 只给子进程，不进 hub 自身环境（child_env 是纯函数，单测依赖它）
+                env["HUB_TERM_SID"] = sid
+                env["HUB_TERM_TOKEN"] = self.status_token
+                env["HUB_API_URL"] = "http://127.0.0.1:3102"
                 os.chdir(cwd)
                 os.execvpe(cmd[0], cmd, env)
             except Exception as exc:  # noqa: BLE001
@@ -626,7 +640,9 @@ class Session:
                 # getattr 兜底同 _reap()：有测试用 Session.__new__ 绕过 __init__ 造实例，
                 # 读路径不该因为少一个时钟字段就 AttributeError（契约不该由实现细节决定）。
                 "activity_s": round(time.time() - getattr(
-                    self, "last_activity", self.last_io))}
+                    self, "last_activity", self.last_io)),
+                # agent 自报进度（本端点在登录闸门内，可以带 msg）
+                "prog": getattr(self, "prog", None)}
 
     def _signal_group(self, sig):
         """pty.fork 子进程是会话首进程（pgid=pid）→ 组灭可带走它派生的子进程"""
@@ -956,6 +972,15 @@ async def create_session(body: CreateIn, request: Request):
     return {"session": dict(sess.to_dict(), title=title)}
 
 
+#: 自报进度的保鲜期（秒），按状态分档。
+#: working 要长：一条长测试/长构建中间不会有新上报，短 TTL 会让「正在跑」
+#: 在自己跑得好好的时候熄灭。finished/failed 要短：它是一个**事件**，
+#: 挂在侧栏上十几分钟就成了噪音。blocked 最长：等人这件事不会自己过期。
+_PROG_TTL_S = {"idle": 60, "working": 1800, "blocked": 3600,
+               "finished": 120, "failed": 300}
+_PROG_STATES = frozenset(_PROG_TTL_S)
+
+
 @router.get("/api/term/activity")
 async def term_activity(request: Request):
     """**免 token** 的只读活动摘要（2026-10-07）。
@@ -984,14 +1009,72 @@ async def term_activity(request: Request):
             continue
         cur = per.setdefault(s.agent_id, {"n": 0, "activity_s": 0.0})
         cur["n"] += 1
+        # 进度：同一 agent 多条会话时取**最新**那条（at 最大）。
+        # ⚠ 只给枚举与时间，**不给 msg/title** —— 本端点免 token，
+        # 而 msg 是 agent 自己写的一句话，可能含路径/工程名/待确认内容。
+        p = getattr(s, "prog", None)
+        if p and p.get("state"):
+            ttl = _PROG_TTL_S.get(p["state"], 300)
+            if now - float(p.get("at") or 0) <= ttl:
+                if not cur.get("prog") or p["at"] > cur.get("_prog_at", 0):
+                    cur["prog"] = {"state": p["state"], "kind": p.get("kind", ""),
+                                   "at": int(p["at"])}
+                    cur["_prog_at"] = p["at"]
         # activity_s 取该 agent 名下**最活跃**那条（与 /api/term/sessions 的字段同名同义）。
         # 侧栏忙碌点的「亮/闪」分档靠它 —— 不给就要么全体常闪、要么删掉这个分档，
         # 那属于静默改行为。标量秒数不含任何句柄，粒度与计数同级。
         act = round(now - getattr(s, "last_activity", s.last_io))
         cur["activity_s"] = min(cur["activity_s"], act) if cur["n"] > 1 else act
-    return {"alive": len(live), "agents": len(per),
-            "per_agent": [{"agent_id": k, "n": int(v["n"]), "activity_s": int(v["activity_s"])}
-                          for k, v in sorted(per.items())]}
+    rows = []
+    for k, v in sorted(per.items()):
+        row = {"agent_id": k, "n": int(v["n"]), "activity_s": int(v["activity_s"])}
+        if v.get("prog"):
+            row["prog"] = v["prog"]
+        rows.append(row)
+    return {"alive": len(live), "agents": len(per), "per_agent": rows}
+
+
+class ProgIn(BaseModel):
+    """agent 自报进度。字段照抄 Rex Program Status Protocol 的状态枚举与语义。"""
+    state: str = Field(..., description="idle|working|blocked|finished|failed")
+    kind: str = Field(default="", description="blocked 的原因：permission|input|question")
+    msg: str = Field(default="", description="一句话说明（只在带凭据端点可见）")
+    title: str = Field(default="", description="当前在做什么（同上）")
+
+
+@router.post("/api/term/status")
+async def report_status(body: ProgIn, request: Request):
+    """终端进度上报端点（2026-12-06）。
+
+    为什么不走 Rex 的 OSC 7501 转义序列：hook 是独立进程，它的 stdout 不是 pty，
+    写不进终端屏幕；而 hub 拉起的 agent 都继承本会话 env ⇒ 直接回调本机端点
+    才是零摩擦路径（协议模型照抄，线格式不照抄）。
+
+    鉴权：本会话随机 token（env `HUB_TERM_TOKEN`）+ 回环来源。
+    本端点不碰任何控制面（不能建/杀会话、不能改命令），只写一个展示字段。
+    """
+    tok = (request.headers.get("x-hub-term-token") or "").strip()
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+        raise HTTPException(403, "loopback only")
+    if len(tok) < 16:
+        raise HTTPException(401, "missing token")
+    sess = None
+    for s in _sessions.values():
+        if not s.alive:
+            continue
+        if hmac.compare_digest(getattr(s, "status_token", ""), tok):
+            sess = s
+            break
+    if sess is None:
+        raise HTTPException(401, "bad token")
+    st = (body.state or "").strip().lower()
+    if st not in _PROG_STATES:
+        raise HTTPException(400, f"state 须为 {sorted(_PROG_STATES)}")
+    sess.prog = {"state": st, "kind": (body.kind or "")[:32],
+                 "msg": (body.msg or "")[:200], "title": (body.title or "")[:80],
+                 "at": time.time()}
+    return {"ok": True, "agent_id": sess.agent_id, "state": st}
 
 
 @router.get("/api/term/sessions/{sid}/events")
@@ -1056,7 +1139,8 @@ async def agent_history(agent_id: str, request: Request, limit: int = Query(defa
     if not sessions_store.supports(prof["id"]):
         raise HTTPException(400, f"{agent_id} 无历史会话仓库")
     cwd = prof["terminal"].get("cwd") or os.path.expanduser("~")
-    return dict(sessions_store.list_history(prof["id"], cwd, limit), agent=prof["id"])
+    return dict(sessions_store.list_history(prof["id"], cwd, limit), agent=prof["id"],
+                risk=sessions_store.resume_risk(prof["id"]))
 
 
 # ── 终端会话录制（v0.13.59/ PT-20260927-16，2026-10-08 重做接线）────────

@@ -179,14 +179,27 @@ class TestTermAuthGate(unittest.TestCase):
         term._check_term_auth(req, "unit")     # 不抛即通过
 
     def test_shared_token_channel_is_gone(self):
-        """兼容面确已删除：函数与 query 入口都不许回来。"""
+        """共享口令确已删除；但 per-session 能力串是**另一种东西**，需分开判（2026-12-06）。
+
+        改前的锁是「term.py 不许出现 hmac.compare_digest」——它防的是 x-hub-token /
+        x-term-token 那套**全服务共享**口令回来。新端点的 token 不共享：每个会话
+        一个随机串，只在该会话子进程的 env 里，作用域止于一个展示字段（不能建/杀
+        会话、不接受命令）。所以这里改为：共享入口仍禁，能力串**必须有围栏**。
+        """
         self.assertFalse(hasattr(term, "_check_term_token"),
                          "_check_term_token 又回来了 —— 共享 token 面没删干净")
         src = TERMSRC.read_text(encoding="utf-8")
         self.assertNotIn("x-term-token", src.lower(),
                          "term.py 仍出现 x-term-token")
-        self.assertNotIn("hmac.compare_digest", src,
-                         "term.py 仍在做共享 token 比较")
+        self.assertNotIn("HUB_PASSCODE", src,
+                         "共享口令又回 term.py 了")
+        # 能力串必须逐会话比对，不得退回全局常量
+        self.assertIn("hmac.compare_digest", src,
+                      "per-session token 比较消失了（上报端点被删？）")
+        self.assertIn('getattr(s, "status_token"', src,
+                      "token 必须比会话自己的 status_token，不能比全局常量")
+        self.assertIn("env[\"HUB_TERM_TOKEN\"]", src,
+                      "令牌必须只注入子进程 env（不回 hub 自身环境）")
 
 
 class TestResumeArgvHostile(unittest.TestCase):

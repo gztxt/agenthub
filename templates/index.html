@@ -349,6 +349,9 @@
            呼吸动画在 prefers-reduced-motion 下关掉。 */
         .nav-busy { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; align-self: center; }
         .nav-busy.busy { background: var(--accent); animation: navBusyPulse 1.6s ease-in-out infinite; }
+        .nav-busy.prog.blocked{background:var(--warn)}
+        .nav-busy.prog.failed{background:var(--danger)}
+        .nav-busy.prog.finished{background:var(--ok)}
         @keyframes navBusyPulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
         @media (prefers-reduced-motion: reduce) { .nav-busy.busy { animation: none; } }
         /* ── v0.12.3 菜单行 = 状态方块 + 名称（用户 09-22）─────────────────────────────
@@ -3716,7 +3719,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=d5c91b2c';
+      var HUB_SRC = '/static/hub.js?v=3e62a165';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

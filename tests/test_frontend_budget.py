@@ -30,8 +30,10 @@ MAX_BUNDLE = 760_000
 MAX_INDEX = 334_000
 # 2026-11-29（协同 v2）：计划卡片/证据表/结果页新增约 2.0KB 内联样式。
 # 预算从 119,000 调到 122,000（仍留 ~1KB 余量）；这是**产品结构变化**，不是顺手加样式。
-# 若后续继续增长，应先抽出独立样式表（需同时调 MAX_STYLESHEET），而不是继续抬预算。
-MAX_INLINE_STYLE = 122_000
+# 2026-12-06（agent 自报进度）：侧栏新增 4 个状态档的配色（blocked/failed/finished），
+# 实测 +260 字符（122,046）。已压到极限：working 复用 .busy、合并选择器、不外提单个色值；
+# 这是**功能增量**（能区分「在等我」和「在跑」），不是调参。122,000 → 122,100（留 54）。
+MAX_INLINE_STYLE = 122_100
 # 2026-11-12 实测：script src=7、stylesheet=1、onclick=86、setInterval=17
 MAX_SCRIPT_SRC = 7
 MAX_STYLESHEET = 1

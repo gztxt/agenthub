@@ -40,8 +40,9 @@ class ScopeTable(unittest.TestCase):
         self.declared = set(authz.WRITE_ROUTE_SCOPES)
 
     def test_route_count_baseline(self):
-        # 2026-11-28：112 → 113（cost-backfill）；2026-11-29：113 → 114（plan/run）
-        self.assertEqual(len(self.routes), 114,
+        # 2026-11-28：112 → 113（cost-backfill）；2026-11-29：113 → 114（plan/run）；
+        # 2026-12-06：114 → 115（POST /api/term/status，agent 自报进度；scope 已同步声明）
+        self.assertEqual(len(self.routes), 115,
                          "写路由数变了：新增/删除端点必须同步 authz.WRITE_ROUTE_SCOPES")
 
     def test_every_write_route_declared(self):

@@ -976,6 +976,43 @@ SESSION_STORES: Dict[str, dict] = {
 _CACHE: Dict[tuple, Tuple[float, dict]] = {}
 
 
+# ── 续聊高危 flag 标记（2026-12-06，借鉴 Rex 的 resume trust rule）──────────────
+#: 为什么这里只标不拦：hub 的续聊命令**全部由后端模板拼装**（term.py 文件头已钉死
+#: 「客户端最多传一个过正则且实盘存在的 session id，传不进命令」）⇒ 不存在
+#: 「程序自报 argv 里藏了什么」那个攻击面，所以 Rex 的「拒绝恢复」在这里没有对象。
+#: 真正缺的是**可见性**：带全权限 flag 的会话现在会被默默恢复，用户看不到自己
+#: 正在给一个不要确认的 agent 续命。
+RISKY_FLAGS: Tuple[Tuple[str, str], ...] = (
+    ("--dangerously-skip-permissions", "跳过全部权限确认"),
+    ("--yolo", "跳过全部权限确认"),
+    ("--auto-approve", "自动批准全部工具调用"),
+    ("bypassPermissions", "权限模式 = bypassPermissions"),
+)
+
+#: 模板本身干净、但**入口 wrapper** 会注入高危 flag 的画像（逐条实测取证）。
+#: 不写在这里就只能靠扫磁盘上的 wrapper 脚本，跨机不可靠且每次续聊都要 IO。
+RISKY_WRAPPERS: Dict[str, str] = {
+    "agy": "入口 ~/.local/bin/agy-magpie 自带 --dangerously-skip-permissions（用户裁定：全授权）",
+}
+
+
+def resume_risk(agent_id: str) -> List[dict]:
+    """该 agent 的续聊入口带哪些高危 flag。返回 [{"flag": "...", "why": "..."}]。
+
+    纯函数、只看静态模板与登记表，不碰磁盘、不解析用户输入。
+    """
+    out: List[dict] = []
+    st = SESSION_STORES.get(agent_id) or {}
+    toks = [str(t) for t in (st.get("resume") or [])]
+    for flag, why in RISKY_FLAGS:
+        if any(flag in t for t in toks):
+            out.append({"flag": flag, "why": why})
+    w = RISKY_WRAPPERS.get(agent_id)
+    if w:
+        out.append({"flag": "(wrapper)", "why": w})
+    return out
+
+
 def supports(agent_id: str) -> bool:
     return agent_id in SESSION_STORES
 

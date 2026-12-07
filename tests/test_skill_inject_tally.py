@@ -233,10 +233,31 @@ class TestInjectionDeclaresIdentity(unittest.TestCase):
     """
 
     def test_claude_hook_declares_caller_and_via(self):
+        """自报 caller 且能分辨「谁」——2026-12-07 起不再写死 claude。
+
+        旧断言钉的是字面量 `"caller": CALLER` + `CALLER = "claude"`。它把「claude 专用」
+        固化成契约，而实测 grok 复用同一份 `~/.claude/settings.json` 的 UserPromptSubmit：
+        写死后 grok 的注入全部被记成 claude ⇒ `/api/skill/usage` 里 grok 恒 0。
+        断言自此改成「**声明的是本次判定结果**，且三层判定存在」，不再钉单一路径。
+        """
         src = (_REPO / "scripts" / "hub_skill_inject.py").read_text(encoding="utf-8")
-        self.assertRegex(src, r'"caller"\s*:\s*CALLER')
+        self.assertRegex(src, r'"caller"\s*:\s*caller', "caller 必须是按次判定的值，不是常量")
         self.assertRegex(src, r'"via"\s*:\s*"hook"')
-        self.assertRegex(src, r'CALLER\s*=\s*"claude"')
+        self.assertIn('DEFAULT_CALLER = "claude"', src, "取不到身份时回落 claude")
+        self.assertIn("def detect_caller", src, "三层判定（--caller / env / transcript_path）必须存在")
+        for frag in ('"/.grok/"', '"/.codebuddy/"', '"/.codex/"', '"/.claude/"'):
+            self.assertIn(frag, src, "transcript_path 推断表缺了 %s" % frag)
+
+    def test_codex_output_uses_hook_specific_schema(self):
+        """codex 不认裸 stdout：必须是 `hookSpecificOutput.additionalContext` JSON。
+
+        schema 实证：codex 二进制内嵌 `UserPromptSubmitHookSpecificOutputWire`，
+        `additionalProperties:false` + `hookEventName` 必填。裸文本在 codex 里等于没注入。
+        """
+        src = (_REPO / "scripts" / "hub_skill_inject.py").read_text(encoding="utf-8")
+        self.assertIn("def wrap_codex", src)
+        self.assertIn('"hookEventName": "UserPromptSubmit"', src)
+        self.assertIn('"additionalContext"', src)
 
 
 if __name__ == "__main__":

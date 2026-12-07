@@ -92,6 +92,43 @@ def detect_caller(raw: str, argv: List[str]) -> str:
     return DEFAULT_CALLER
 
 
+def wrap_hermes(block: str) -> str:
+    """包成 hermes `pre_llm_call` 的输出 schema：`{"context": "..."}`。
+
+    实证：`~/.hermes/agent-hooks/hermes-session-recall.sh` 文件头明写
+    「协议：stdin 收 {"hook_event_name","session_id",...}；stdout 输出 {"context":"..."} 即注入」，
+    且 `~/.hermes/config.yaml` 的 `hooks.pre_llm_call` 已在用这条通道。
+    输入侧与 Claude/codex 同族（session_id 同名字段）。
+    """
+    return json.dumps({"context": block}, ensure_ascii=False)
+
+
+#: 调用方 → 输出壳。**一个接口、多种壳**：每家 agent 只需一行 hook 配置，壳由 caller 决定：
+#:   text   —— 纯文本 stdout（Claude Code / grok / codebuddy 直吃）
+#:   codex  —— `{"hookSpecificOutput":{"hookEventName","additionalContext"}}`
+#:   hermes —— `{"context":"..."}`
+#: ⚠️ 只登记**实测过输出协议**的调用方。workbuddy 虽基于 codebuddy CLI，但未实测其 hook 是否吃裸 stdout ⇒ 不猜，留 text。
+_FORMAT_BY_CALLER = {"codex": "codex", "hermes": "hermes"}
+
+
+def pick_format(argv: List[str], caller: str) -> str:
+    """选输出壳：`--format X` 显式 > 按 caller 推断 > text。"""
+    for i, a in enumerate(argv):
+        if a.startswith("--format="):
+            return a.split("=", 1)[1].strip() or "text"
+        if a == "--format" and i + 1 < len(argv) and argv[i + 1].strip():
+            return argv[i + 1].strip()
+    return _FORMAT_BY_CALLER.get(caller, "text")
+
+
+def wrap(block: str, fmt: str) -> str:
+    if fmt == "codex":
+        return wrap_codex(block)
+    if fmt == "hermes":
+        return wrap_hermes(block)
+    return block
+
+
 def wrap_codex(block: str) -> str:
     """包成 codex 的 UserPromptSubmit 输出 schema。
 
@@ -121,10 +158,36 @@ def first_prompt(raw: str) -> str:
         return ""
     if not isinstance(d, dict):
         return ""
-    for k in ("prompt", "user_prompt", "text", "message"):
+
+    def _unwrap(v: Any) -> str:
+        """user_message 可能是 str / {"text":...} / [{"text":...}]（多模态）——统一取文本。"""
+        if isinstance(v, str):
+            return v.strip()
+        if isinstance(v, dict):
+            for k in ("text", "content", "message", "value"):
+                s = _unwrap(v.get(k)) if k in v else ""
+                if s:
+                    return s
+            return ""
+        if isinstance(v, list):
+            for it in v:
+                s = _unwrap(it)
+                if s:
+                    return s
+        return ""
+
+    for k in ("prompt", "user_prompt", "text", "message", "user_message"):
         v = d.get(k)
         if isinstance(v, str) and v.strip():
             return v.strip()
+    # hermes `pre_llm_call`：真实载荷把提示词放在 `extra.user_message`（实测 agent/shell_hooks.py 的
+    # _payload_fields：顶层只提升 tool_name/args/session_id/parent_session_id，其余全进 extra）。
+    extra = d.get("extra")
+    if isinstance(extra, dict):
+        for k in ("user_message", "prompt", "text", "message"):
+            s = _unwrap(extra.get(k))
+            if len(s) >= MIN_PROMPT_LEN:
+                return s
     # 退一步：任何够长的字符串字段都算（总比不注入强）
     for v in d.values():
         if isinstance(v, str) and len(v.strip()) >= MIN_PROMPT_LEN:
@@ -342,6 +405,24 @@ def _self_test() -> int:
     check("codex 包壳字段", wrapped["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
     check("codex 包壳正文", wrapped["hookSpecificOutput"]["additionalContext"], "a\nb")
     check("包壳可被解析", isinstance(wrapped, dict), True)
+    # ── 2026-12-07 多壳：hermes {context} + caller 决定壳 ──
+    check("hermes 壳字段", json.loads(wrap_hermes("a\nb"))["context"], "a\nb")
+    check("codex caller 默认 codex 壳", pick_format([], "codex"), "codex")
+    check("hermes caller 默认 hermes 壳", pick_format([], "hermes"), "hermes")
+    check("claude caller 默认 text 壳", pick_format([], "claude"), "text")
+    check("--format 可覆盖推断", pick_format(["--format", "text"], "codex"), "text")
+    check("--format=X 形式", pick_format(["--format=hermes"], "claude"), "hermes")
+    check("wrap codex", json.loads(wrap("x", "codex"))["hookSpecificOutput"]["additionalContext"], "x")
+    check("wrap text 原样", wrap("x", "text"), "x")
+    # ── 2026-12-07 hermes extra.user_message（剥自 agent/shell_hooks.py _payload_fields）──
+    hy = json.dumps({"hook_event_name": "pre_llm_call", "session_id": "s1", "extra": {
+        "user_message": "给所有 skill 做一次体检", "is_first_turn": True}})
+    check("hermes extra 取到 user_message", first_prompt(hy), "给所有 skill 做一次体检")
+    hy_mm = json.dumps({"extra": {"user_message": [{"text": "多模态里的正文"}]}})
+    check("hermes 多模态取 text", first_prompt(hy_mm), "多模态里的正文")
+    hy_none = json.dumps({"extra": {"user_message": {"role": "user"}}})
+    check("hermes 取不到就空串", first_prompt(hy_none), "")
+    check("hermes 壳可选", pick_format([], "hermes"), "hermes")
     return 0 if fail == 0 else 1
 
 
@@ -349,16 +430,15 @@ def main(argv: List[str]) -> int:
     if "--self-test" in argv:
         return _self_test()
     raw = sys.stdin.read()
-    fmt = "codex" if "--format=codex" in argv or ("--format" in argv and
-            argv.index("--format") + 1 < len(argv) and argv[argv.index("--format") + 1] == "codex") else "text"
     caller = detect_caller(raw, argv)
+    fmt = pick_format(argv, caller)
     prompt = first_prompt(raw)
     if prompt:
         block = fetch(prompt, sess=session_key(raw), caller=caller)
         if block:
             # 注入块走 stdout（Claude Code 把它并入上下文；codex 需要 JSON 包壳）。**不写 stderr**——
             # stderr 在非调试模式下会进用户的转录，成为噪音。
-            sys.stdout.write((wrap_codex(block) if fmt == "codex" else block) + "\n")
+            sys.stdout.write(wrap(block, fmt) + "\n")
             return 0
     # 没候选、或 hub 不可达、或 stdin 是坏的：一律静默成功。
     # 非零退出会让 Claude 拒绝这次输入 —— 那比「没注入技能」严重得多。

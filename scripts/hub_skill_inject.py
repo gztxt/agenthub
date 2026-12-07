@@ -53,8 +53,57 @@ MIN_PROMPT_LEN = 4
 INLINE_BODY = os.environ.get("HUB_SKILL_INLINE_BODY", "1") not in ("0", "false", "no", "off")
 INLINE_MIN = float(os.environ.get("HUB_SKILL_INLINE_MIN", "20"))
 INLINE_MAX = int(os.environ.get("HUB_SKILL_INLINE_MAX", "6000"))
-#: 埋点里的调用方标识。写死为 claude：本脚本只挂在 Claude Code 的 UserPromptSubmit。
-CALLER = "claude"
+#: 埋点里的调用方标识。
+#: 2026-12-07 改：不再写死 claude。原因实测——grok 复用 `~/.claude/settings.json` 的
+#: UserPromptSubmit（`~/.grok/logs/hooks.log` 明写 `source=SettingsFile("/home/gztxt/.claude/settings.json")`，
+#: hook_count=2 均 completed），但埋点把它的注入记成 `caller=claude` ⇒ `/api/skill/usage` 里
+#: grok 恒 0、claude 虚高。三层判定：`--caller` 显式 > 环境变量 > `transcript_path` 推断 > 默认。
+DEFAULT_CALLER = "claude"
+#: transcript_path 路径前缀 → 调用方。实测各家把会话转录放在自己家目录下。
+_CALLER_BY_PATH = (
+    ("/.grok/", "grok"),
+    ("/.codebuddy/", "codebuddy"),
+    ("/.codex/", "codex"),
+    ("/.claude/", "claude"),
+)
+
+
+def detect_caller(raw: str, argv: List[str]) -> str:
+    """判定本次注入的实际调用方。**任何异常都不许抛**（hook 非零退出会拦住用户输入）。"""
+    try:
+        for i, a in enumerate(argv):
+            if a == "--caller" and i + 1 < len(argv) and argv[i + 1].strip():
+                return argv[i + 1].strip()
+            if a.startswith("--caller=") and a.split("=", 1)[1].strip():
+                return a.split("=", 1)[1].strip()
+        env = os.environ.get("HUB_SKILL_CALLER", "").strip()
+        if env:
+            return env
+        d = json.loads(raw or "{}")
+        if isinstance(d, dict):
+            for k in ("transcript_path", "cwd"):
+                v = d.get(k)
+                if isinstance(v, str):
+                    for frag, name in _CALLER_BY_PATH:
+                        if frag in v:
+                            return name
+    except Exception:
+        pass
+    return DEFAULT_CALLER
+
+
+def wrap_codex(block: str) -> str:
+    """包成 codex 的 UserPromptSubmit 输出 schema。
+
+    codex 与 Claude Code 的差别：Claude 把 hook 的**纯文本 stdout** 并入上下文，codex 要求 JSON
+    `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"..."}}`
+    （schema 实证：codex 二进制内嵌 JSON Schema `UserPromptSubmitHookSpecificOutputWire`，
+    `additionalProperties:false` + `hookEventName` 必填）。裸文本在 codex 里等于没注入。
+    输入侧两家兼容（`hook_event_name`/`transcript_path`/`session_id`/`prompt` 均在 codex 二进制里）。
+    """
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                              "additionalContext": block}},
+                      ensure_ascii=False)
 
 
 def first_prompt(raw: str) -> str:
@@ -188,7 +237,8 @@ def inline_body(item: Dict[str, Any], deadline_ms: int) -> str:
     return "\n\n### %s 正文（已自动内联，直接照做，不必再查）\n%s\n" % (name, body)
 
 
-def fetch(prompt: str, timeout_ms: int = TIMEOUT_MS, sess: str = '') -> str:
+def fetch(prompt: str, timeout_ms: int = TIMEOUT_MS, sess: str = '',
+          caller: str = DEFAULT_CALLER) -> str:
     """打一次 hub，返回注入块；**任何异常都返回空串**。
 
     连接被拒 / 超时 / 非 JSON / 404（旧版后端没有该端点）——这四种在本 hook 的语义里
@@ -201,7 +251,7 @@ def fetch(prompt: str, timeout_ms: int = TIMEOUT_MS, sess: str = '') -> str:
         # 2026-10-20：自报身份，让 /api/skill/relevant 的埋点能回答「谁自动拿的候选」。
         # via=hook 是唯一的「自动」判据（runlog._mode_of）；缺了它，这条会被记成
         # 人工查询，权重统计里就看不到 agent 的自动发现行为。
-        "caller": CALLER, "via": "hook",
+        "caller": caller, "via": "hook",
     })
     req = urllib.request.Request(HUB + "/api/skill/relevant?" + qs,
                                  headers={"Accept": "application/json"})
@@ -274,6 +324,24 @@ def _self_test() -> int:
     # ── fetch 的短路条件（不发请求）──
     check("空 prompt 不打网络", fetch(""), "")
     check("过短 prompt 不打网络", fetch("ab"), "")
+
+    # ── 2026-12-07：调用方归属与 codex 包壳 ──
+    claude_raw = json.dumps({"prompt": "帮我看看", "transcript_path":
+                             "/home/gztxt/.claude/projects/-fs-1000-ftp/abc.jsonl"})
+    grok_raw = json.dumps({"prompt": "帮我看看", "transcript_path":
+                           "/home/gztxt/.grok/sessions/abc.jsonl"})
+    codex_raw = json.dumps({"prompt": "帮我看看", "transcript_path":
+                            "/home/gztxt/.codex/sessions/abc.jsonl"})
+    check("claude 路径推断", detect_caller(claude_raw, []), "claude")
+    check("grok 路径推断", detect_caller(grok_raw, []), "grok")
+    check("codex 路径推断", detect_caller(codex_raw, []), "codex")
+    check("--caller 优先", detect_caller(grok_raw, ["--caller", "codex"]), "codex")
+    check("--caller=X 形式", detect_caller(grok_raw, ["--caller=jcode"]), "jcode")
+    check("坏 stdin 不抛", detect_caller("{{{", []), DEFAULT_CALLER)
+    wrapped = json.loads(wrap_codex("a\nb"))
+    check("codex 包壳字段", wrapped["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+    check("codex 包壳正文", wrapped["hookSpecificOutput"]["additionalContext"], "a\nb")
+    check("包壳可被解析", isinstance(wrapped, dict), True)
     return 0 if fail == 0 else 1
 
 
@@ -281,13 +349,16 @@ def main(argv: List[str]) -> int:
     if "--self-test" in argv:
         return _self_test()
     raw = sys.stdin.read()
+    fmt = "codex" if "--format=codex" in argv or ("--format" in argv and
+            argv.index("--format") + 1 < len(argv) and argv[argv.index("--format") + 1] == "codex") else "text"
+    caller = detect_caller(raw, argv)
     prompt = first_prompt(raw)
     if prompt:
-        block = fetch(prompt, sess=session_key(raw))
+        block = fetch(prompt, sess=session_key(raw), caller=caller)
         if block:
-            # 注入块走 stdout（Claude Code 会把它并入上下文）。**不写 stderr**——
+            # 注入块走 stdout（Claude Code 把它并入上下文；codex 需要 JSON 包壳）。**不写 stderr**——
             # stderr 在非调试模式下会进用户的转录，成为噪音。
-            sys.stdout.write(block + "\n")
+            sys.stdout.write((wrap_codex(block) if fmt == "codex" else block) + "\n")
             return 0
     # 没候选、或 hub 不可达、或 stdin 是坏的：一律静默成功。
     # 非零退出会让 Claude 拒绝这次输入 —— 那比「没注入技能」严重得多。

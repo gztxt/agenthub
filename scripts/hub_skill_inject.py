@@ -36,7 +36,11 @@ from typing import Any, Dict, List
 
 HUB = os.environ.get("HUB_FACADE_URL", "http://127.0.0.1:3102")
 #: 注入预算（ms）。实测 BM25 层 12~53ms；500ms 是墙钟上限，不是目标值。
-TIMEOUT_MS = int(os.environ.get("HUB_SKILL_TIMEOUT_MS", "500"))
+#: 2026-12-08 实测改：500ms 太紧。hub 的技能扫描有 30s TTL（`SKILL_SCAN_TTL`），
+#: **空闲超过 30s 后的第一条提示必然撞冷启动**（实测冷查 >500ms ⇒ 静默丢弃，
+#: codebuddy 日志里就是 `elapsed=1048ms` 却零注入）。故默认提到 1200ms，
+#: 并在超时后**再试一次**（第二跳命中热缓存，实测 10~25ms）。
+TIMEOUT_MS = int(os.environ.get("HUB_SKILL_TIMEOUT_MS", "1200"))
 #: top-N。设计书：注入时 top-3 保留全描述。
 TOP_N = 3
 #: 后端侧 token 上限；防止极端查询把注入块撑大。
@@ -319,13 +323,20 @@ def fetch(prompt: str, timeout_ms: int = TIMEOUT_MS, sess: str = '',
     req = urllib.request.Request(HUB + "/api/skill/relevant?" + qs,
                                  headers={"Accept": "application/json"})
     t0 = time.monotonic()
-    try:
-        with urllib.request.urlopen(req, timeout=max(0.05, timeout_ms / 1000.0)) as r:
-            if getattr(r, "status", 200) != 200:
+    payload = None
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(req, timeout=max(0.05, timeout_ms / 1000.0)) as r:
+                if getattr(r, "status", 200) != 200:
+                    return ""
+                payload = json.loads(r.read().decode("utf-8", "replace"))
+                break
+        except Exception:
+            # 第一跳超时多半是 hub 的 30s 扫描 TTL 冷启动：再试一次（第二跳命中热缓存）。
+            if attempt == 2:
                 return ""
-            payload = json.loads(r.read().decode("utf-8", "replace"))
-    except Exception:
-        # 刻意宽泛：这一层的存在意义就是「把任何故障都压成无候选」
+            continue
+    if payload is None:
         return ""
     block = format_skills(payload)
     if not block:
@@ -423,6 +434,8 @@ def _self_test() -> int:
     hy_none = json.dumps({"extra": {"user_message": {"role": "user"}}})
     check("hermes 取不到就空串", first_prompt(hy_none), "")
     check("hermes 壳可选", pick_format([], "hermes"), "hermes")
+    # ── 2026-12-08：冷启动预算（500ms 撞 30s 扫描 TTL 是「hook 跑了却零注入」的真因）──
+    check("默认预算已放宽到 1200ms", TIMEOUT_MS >= 1200, True)
     return 0 if fail == 0 else 1
 
 

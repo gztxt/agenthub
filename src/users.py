@@ -165,12 +165,20 @@ def issue_session(user_row: dict, scopes=None) -> str:
     """签发一个浏览器会话：随机串只进 Cookie，DB 只存 sha256（同 token 存储纪律）。
     cred_type 复用 user_credentials 表，name 前缀 session- 便于改密时整批吊销。
 
-    P0-3：`scopes` 为 None（默认）⇒ 写 NULL＝沿用现行全权；传 list/set ⇒
-    序列化成 JSON 白名单，配合 HUB_AUTHZ_ENFORCE 让受限设备会话真正生效。
-    调用方应只传 authz.SCOPES 里的已知项（parse_scopes 读取时会再过滤一次）。
+    **P6（2026-12-08 用户裁定）：登录即视为签发，默认写入全量 scope。**
+
+    为什么改默认值（这是本批最关键的一行）：用户要求「开启 scope 强制执行」
+    且「NULL 一律拒绝」。若继续写 NULL，登录 → session=NULL → 立即被拒 →
+    **重新登录也进不来 ⇒ 永久死锁**。所以这里必须同步改：登录时写入
+    `authz.SCOPES` 全集（显式声明，不是靠 NULL 隐含）。
+
+    `scopes` 仍可显式传入以签发受限会话（例如只读设备）；传 `[]` 得只读会话。
     """
     import json as _json
-    raw = _json.dumps(sorted(set(scopes))) if scopes is not None else None
+    if scopes is None:
+        import authz
+        scopes = sorted(authz.SCOPES)
+    raw = _json.dumps(sorted(set(scopes)))
     tok = _secrets.token_urlsafe(32)
     db.execute(
         "INSERT INTO user_credentials(user_id, token_hash, name, created_at, scopes)"
@@ -216,8 +224,18 @@ def identity_of(request: Request) -> Tuple[Optional[dict], Optional[set], str]:
             name, pw = raw.split(":", 1)
             rows = db.query("SELECT * FROM users WHERE username=?", (name,))
             if rows and rows[0].get("pw_hash") and verify_password(pw, rows[0]["pw_hash"]):
-                r = rows[0]
+                r = dict(rows[0])
                 perms = None if r["is_admin"] else _perm_set(r["id"])
+                # P6（2026-12-08）：Basic 身份必须携带显式 scope，否则在 enforce 下
+                # 会被当成「无令牌」一律拒绝 —— 而机器侧 6 个消费端
+                # （hub-dispatch / intake.sh / selfcheck_intake.sh / hubmcp /
+                #  hublog-cli / agent_sync.py）全部走 Basic，一拒就整个 hub 内部全死。
+                # 语义依据：**密码本身就是显式强凭据**（用户主动设置、改密即失效），
+                # 与「旧令牌=NULL」不是同一回事：后者是历史上未声明的遗留，前者是
+                # 当下的主动认证。故 Basic 授予全量 scope。
+                import json as _json_b
+                import authz as _authz_b
+                r["scopes"] = _json_b.dumps(sorted(_authz_b.SCOPES))
                 return r, perms, "basic"
         except Exception:  # noqa: BLE001 —— 坏 Basic 头按匿名处理，不回显任何内容
             pass

@@ -787,7 +787,9 @@ def hub_intake(task: str, deep: bool = False, auto_deep: bool = True,
     GitHub 仓库搜索 → 参考库卡片；联网搜索本机无可用 provider，简报里会如实写「不可用」。
     外扩结果看 `external`，**不是本机结论**，用前自己核。`escalate="off"` 可只查本地。
 
-    非 MCP 工具链用 `scripts/intake.sh "<任务>"` 取同一份简报（同一端点，无第二套口径）。"""
+    非 MCP 工具链用 `技术文档/scripts/intake.sh "<任务>"`（**工作区根下**的 scripts/，
+    不是本仓 agenthub/scripts/ —— 2026-12-08 实测：写相对路径会被读成本仓子目录，
+    于是看上去“脚本不存在”）取同一份简报（同一端点，无第二套口径）。"""
     body = {"task": task, "deep": deep, "auto_deep": auto_deep, "caller": caller,
             "escalate": escalate}
     # 参考库深查默认等 90s，外层超时必须放宽，否则 MCP 层先超时、上游还在跑。
@@ -1010,16 +1012,16 @@ if ALLOW_WRITE:
         category 可填 fact|decision|constraint|preference。"""
         # v0.13.6：写端点统一要凭据（writeauth 闸门）。本工具默认不注册（HUB_MCP_ALLOW_WRITE=1 才有），
         # 但若哪天打开，不带凭据就是"功能静默 401"——所以这里就把凭据带上。
-        _h = {"Content-Type": "application/json", **_basic_header()}
-        req = urllib.request.Request(
-            f"{HUB_URL}/api/memory/l1",
-            data=json.dumps({"content": content, "category": category, "layer": layer}).encode(),
-            headers=_h, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-                return resp.read().decode("utf-8")
-        except Exception as e:  # noqa: BLE001
-            return json.dumps({"error": f"{type(e).__name__}: {e}"}, ensure_ascii=False)
+        #
+        # P5（2026-12-08）：改走 `_post()`，不再手写 urllib。
+        # 原实现绕开了同文件已有的 `_post()`（它自带鉴权与错误归一），导致：
+        #   ① 两个函数对「凭据缺失」的口径不一致 —— `_post` 回 `error=...missing-credential`，
+        #      手写版会真发一个必然 401 的请求、再把 401 原文抛给模型；
+        #   ② 超时/异常处理两套写法，改一处不知道另一处。
+        # 审计（2026-12-08）把它列为「同一功能两套定义」的实例之一。
+        return json.dumps(_post("/api/memory/l1",
+                                {"content": content, "category": category, "layer": layer}),
+                          ensure_ascii=False)
 
 
 @server.tool()

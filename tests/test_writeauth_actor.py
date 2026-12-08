@@ -23,8 +23,14 @@ sys.path.insert(0, str(_REPO))
 
 import writeauth  # noqa: E402
 
+# P6（2026-12-08）：替身 user 行必须带 scopes，否则在 HUB_AUTHZ_ENFORCE=1 下
+# 会被判「无令牌」403。给全量（与 Basic 分支同口径）；具体 scope 限制由
+# test_scope_enforce.py 用显式 scope 单独守。
+import json as _json
+import authz as _authz
 USER = {"id": 1, "username": "gztxt", "display": "超管", "is_admin": 1,
-        "created_at": "", "updated_at": ""}
+        "created_at": "", "updated_at": "",
+        "scopes": _json.dumps(sorted(_authz.SCOPES))}
 
 
 class TestActorOf(unittest.TestCase):
@@ -62,8 +68,14 @@ class TestWriteGateStampsActor(unittest.TestCase):
         async def call_next(req):
             return sentinel
 
+        # P6（2026-12-08）：替身必须同时提供 parse_scopes —— write_gate 里
+        # `_users_dry.parse_scopes(_raw)` 也走这个 fake。缺它会被 except 吞成
+        # "干跑解析异常"，`_scopes_parsed` 停在 None ⇒ enforce=1 时判「无令牌」403
+        # （实测：单跑绿、全量红，因为全量时前序用例把 HUB_AUTHZ_ENFORCE 留成了 1）。
+        import users as _real_users
         fake_users = types.SimpleNamespace(
-            identity_of=lambda req: (identity, None, "basic" if identity else "anonymous"))
+            identity_of=lambda req: (identity, None, "basic" if identity else "anonymous"),
+            parse_scopes=_real_users.parse_scopes)
         fake_db = types.SimpleNamespace(is_open=lambda: users_ready)
         with mock.patch.dict(sys.modules, {"users": fake_users, "db": fake_db}):
             r = _FakeReq(method, path)

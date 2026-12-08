@@ -619,14 +619,19 @@ async def user_detail(name: str, request: Request):
 
 @router.post("/api/users/{name}/credentials")
 async def issue_token(name: str, request: Request, body: Optional[IssueTokenIn] = None):
-    """签发机器 token。可选 body 限定 scope 与有效期；不传则与历史行为逐字相同。
+    """签发机器 token。可选 body 限定 scope 与有效期。
 
-    P2（2026-12-08）为什么全可选、默认仍是「全权 + 永不过期」：收紧默认值会当场
-    让所有在用机器 token 失效（存量 197 行 scopes 全 NULL）。本事位只提供**能力与可见性**，
-    不改变既有授权结果 —— 要把某个 token 真正收紧，由管理员显式传 scopes 签发。
+    **P6（2026-12-08）：不传 scopes ⇒ 写全量 SCOPES，不再写 NULL。**
+
+    为什么必须改（P6 的第 5 处配套，先前漏了）：enforce 开启后 scopes=NULL 一律拒，
+    若签发仍写 NULL，在面板上「不勾任何 scope 直接签」会得到一个**签发即死**的令牌
+    （建库成功、用起来全 403）——这是最坑的形态：静默不可用。
+    不勾 的语义应当等于以前的「全权」，所以写全量，而不是写 NULL。
+    要真正的受限令牌，请显式勾选（或传 `scopes: []` 得只读）。
 
     body（均可选）：
-      scopes: ["hub.task.write", ...]   —— 只能是 authz.SCOPES 已知项，未知项 400
+      scopes: ["hub.task.write", ...]   —— 只能是 authz.SCOPES 已知项，未知项 400；
+                                        不传 = 全量（与历史「全权」同效）
       expires_in_days: 30               —— 正整数，签发时刻起算；不传 = 永不过期
     """
     me = _require_admin(request)
@@ -643,8 +648,13 @@ async def issue_token(name: str, request: Request, body: Optional[IssueTokenIn] 
             raise HTTPException(400, "未知 scope：%s（可用：%s）"
                                 % (", ".join(unknown), ", ".join(sorted(authz.SCOPES))))
         scopes_list = sorted(set(body.scopes))
-        import json as _json
-        scopes_json = _json.dumps(scopes_list)
+    else:
+        # P6：不传 = 全量（以前的「全权」），**绝不写 NULL** ——
+        # NULL 在 enforce 下会被拒，签出即死。
+        import authz
+        scopes_list = sorted(authz.SCOPES)
+    import json as _json_sc
+    scopes_json = _json_sc.dumps(scopes_list)
 
     expires_at = None
     if body is not None and body.expires_in_days is not None:

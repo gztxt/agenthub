@@ -22,8 +22,20 @@ L0 是空 HOME / 临时 DB 环境，既不会有会话行，也不该让每个�
 """
 from __future__ import annotations
 
+import json as _json
+
+
+# P6（2026-12-08）：替身必须带 `scopes` 字段，否则在 HUB_AUTHZ_ENFORCE=1 下
+# 全部写请求会被判「无令牌」403。这是 enforce 的第 6 处配套 —— **测试基础设施
+# 也是消费端**：`writeauth` 会读 `ureq.get("scopes")`，替身缺这个键就等于
+# 模拟了一个「旧 NULL 令牌」，而那正是 P6 要拒的东西。
+# 给全量（与 Basic 分支同口径）：测试里的「已登录」应等价于「有权」，
+# 具体 scope 限制由 `test_scope_enforce.py` 用显式 scope 单独守。
+import authz as _authz  # noqa: E402  （src/ 在 sys.path 里，由 conftest 保证）
+
 USER = {"id": 1, "username": "l0-test", "display": "L0 测试用户",
-        "is_admin": 1, "created_at": "", "updated_at": ""}
+        "is_admin": 1, "created_at": "", "updated_at": "",
+        "scopes": _json.dumps(sorted(_authz.SCOPES))}
 
 _CRED_HEADS = ("authorization", "x-hub-token", "x-term-token")
 _installed = False

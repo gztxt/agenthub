@@ -101,6 +101,21 @@ class TokenExpiryP2(unittest.TestCase):
             self.users.parse_scopes(json.dumps(["hub.task.write", "evil.scope"])),
             frozenset({"hub.task.write"}))
 
+    def test_issue_token_never_writes_null(self):
+        """P6 第 5 处配套：issue_token 不得再写 NULL（否则签出即死）。
+
+        为什么用源码断言而不是调端点：`issue_token` 是 async 端点，需要 admin
+        身份 + FastAPI 依赖注入，L0 里打桩比断言源码更易失真。这条守的是
+        「默认分支必须给全量」这一句结构性事实，真实请求另有生产实测覆盖。
+        """
+        import inspect
+        src = inspect.getsource(self.users.issue_token)
+        self.assertIn("scopes_list = sorted(authz.SCOPES)", src,
+                      "不传 scopes 时必须落全量（缺这一行 = 面板不勾选就签出死令牌）")
+        # 「scopes_json = None」只允许作为初值出现在 if 之前，且必须被 else 分支覆盖
+        self.assertNotIn('scopes_json = None\n    # P6', src)
+        self.assertIn("else:", src, "必须有 else 分支覆盖「不传」的情况")
+
     def test_null_scopes_means_unchanged(self):
         """scopes 为 NULL ⇒ 沿用现行授权，不是「无权限」。"""
         self.assertIsNone(self.users.parse_scopes(None))

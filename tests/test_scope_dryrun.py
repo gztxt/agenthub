@@ -7,6 +7,7 @@
   D 迁移幂等、不回填历史行；write_gate 里干跑日志真的落地且 verdict 仍是 allow
 """
 import io
+import os
 import re
 import sqlite3
 import sys
@@ -149,13 +150,21 @@ class _Req:
 
 class EWriteGateDryrun(unittest.IsolatedAsyncioTestCase):
     async def test_allow_verdict_unchanged_and_dryrun_logged(self):
+        """干跑不改变准入 —— 前提是 enforce **关**。
+
+        P6（2026-12-08）加显式 env 隔离：本用例验的是「HUB_AUTHZ_ENFORCE=0 时
+        干跑只打日志、不放行也不拦」。生产 .env 现在设了 1，若不显式覆盖，
+        测试读到的就是生产开关，用例语义当场翻转（实测：全量跑 3 条假红，
+        单跑却绿 —— 典型的非 hermetic）。
+        """
         sentinel = object()
 
         async def nxt(_r):
             return sentinel
 
         buf = io.StringIO()
-        with mock.patch("users.identity_of",
+        with mock.patch.dict(os.environ, {"HUB_AUTHZ_ENFORCE": "0"}), \
+             mock.patch("users.identity_of",
                         return_value=({"username": "u", "scopes": None}, None, "cookie")), \
              mock.patch("db.is_open", return_value=True), \
              mock.patch("approvals.ask_reason", return_value=None), \
@@ -182,14 +191,18 @@ class EWriteGateDryrun(unittest.IsolatedAsyncioTestCase):
         self.assertIn("would_allow", buf.getvalue())
 
     async def test_dryrun_parse_failure_never_blocks(self):
-        """观测面异常必须被吞掉：不能因为它把合法写请求打成 500。"""
+        """观测面异常必须被吞掉：不能因为它把合法写请求打成 500。
+
+        P6 补：显式关 enforce（否则 .env=1 时这里会被 scope 判拦，测不到解析异常路径）。
+        """
         sentinel = object()
 
         async def nxt(_r):
             return sentinel
 
         buf = io.StringIO()
-        with mock.patch("users.identity_of",
+        with mock.patch.dict(os.environ, {"HUB_AUTHZ_ENFORCE": "0"}), \
+             mock.patch("users.identity_of",
                         return_value=({"username": "u", "scopes": 12345}, None, "cookie")), \
              mock.patch("db.is_open", return_value=True), \
              mock.patch("approvals.ask_reason", return_value=None), \

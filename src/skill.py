@@ -328,7 +328,10 @@ _STATUS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 #
 # 缓存放在 `_scan_async`（`:428`）而不是各端点：它是**全部 5 处调用的唯一收口**
 # （:644 / :803 / :975 / :1003 / :1080）⇒ 改一处即覆盖所有路由，不会漏。
-_SCAN_TTL_S = float(os.getenv("SKILL_SCAN_TTL", "30"))
+# 2026-12-08 用户裁定 30→600：30s 让每次空闲后的首条提示都撞扫描冷启动，
+# 实测 hook 预算内拿不到候选（冷查 >500ms）⇒「hook 跑了却零注入」。
+# 技能文件是人工低频变更，600s 内的过期可见性代价可忽略（改动走 _invalidate_scan_cache 主动失效）。
+_SCAN_TTL_S = float(os.getenv("SKILL_SCAN_TTL", "600"))
 _scan_cache: Dict[str, Dict[str, Any]] = {}
 _scan_locks: Dict[str, "asyncio.Lock"] = {}
 # ⚠ 模块级构造 asyncio.Lock 在 Python 3.10+ 是安全的（不再绑 loop），

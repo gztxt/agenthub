@@ -119,8 +119,16 @@ class DMigration(unittest.TestCase):
         self.assertIn('_add_column_if_missing(_conn, "user_credentials", "scopes", "TEXT")', src)
 
     def test_resolve_token_selects_the_column(self):
+        """P2（2026-12-08）改判：查询列从 `c.scopes` 扩为 `c.scopes, c.expires_at`，
+        且加了过期过滤条件 ⇒ 断言从「固定字符串」改为「三件必需事实都在」，
+        否则每次加列都要改这句、也就失去了护栏意义。
+        """
         src = (SRC / "users.py").read_text(encoding="utf-8")
-        self.assertIn("c.scopes FROM user_credentials", src)
+        self.assertIn("c.scopes", src, "resolve_token 必须选 scopes 列（scope 白名单生效的前提）")
+        self.assertIn("c.expires_at", src, "resolve_token 必须选 expires_at 列（过期判定生效的前提）")
+        self.assertIn("c.revoked_at IS NULL", src, "吊销优先：已吊销 token 必须排除")
+        self.assertIn("c.expires_at IS NULL OR c.expires_at >", src,
+                      "NULL=永不过期（存量 197 行行为不变）")
 
 
 class _Req:

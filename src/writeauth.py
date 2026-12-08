@@ -342,8 +342,16 @@ async def write_gate(request, call_next):
                 import os as _os
                 import authz as _authz_e
                 _enabled = _os.getenv("HUB_AUTHZ_ENFORCE", "0") == "1"
-                _ok, _etag, _eneed, _ewhy = _authz_e.enforce_verdict(
-                    method, path, _scopes_parsed, _enabled)
+                # P6 修正（2026-12-08 事故）：enforce 只能管**写方法**。
+                # 事故经过：enforce 原本对所有 "allow" 请求都跑（GET 也走 allow 分支），
+                # enforce 改为「NULL 一律拒」后，**连 GET /health 都 403** ⇒ 全站不可用
+                # （探针、看护、前端轮询全挂）。根因是 here 从未判过方法。
+                # 与 `decide()` 的「非写方法 → allow」保持同一口径：读面不受 scope 约束。
+                if method.upper() in WRITE_METHODS:
+                    _ok, _etag, _eneed, _ewhy = _authz_e.enforce_verdict(
+                        method, path, _scopes_parsed, _enabled)
+                else:
+                    _ok, _etag, _eneed, _ewhy = True, "read", None, "读方法不受 scope 约束"
             except Exception:  # noqa: BLE001
                 _ok, _etag, _eneed, _ewhy = True, "error", None, "enforce 判定异常（fail-open）"
             if not _ok:

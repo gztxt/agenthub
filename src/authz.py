@@ -337,6 +337,11 @@ def enforce_verdict(method: str, path: str, scopes, enabled: bool):
     4. 缺 needed ⇒ **拒**（不再看是否副作用端点）
     """
     needed = scope_for_path(method, path)
+    # P6 修正（2026-12-08 事故）：纯函数层面也守一道 —— 读方法不受 scope 约束。
+    # 事故：调用方（writeauth）对 GET 也调本函数，NULL 改拒后连 /health 都 403。
+    # 两侧都守（调用方不传 / 本函数自判）是故意的：以后新增调用方不会再掉进去。
+    if method.upper() not in ("POST", "PUT", "PATCH", "DELETE"):
+        return True, "read", needed, "读方法不受 scope 约束"
     if not enabled:
         return True, "disabled", needed, "HUB_AUTHZ_ENFORCE 未开启"
     if scopes is None:

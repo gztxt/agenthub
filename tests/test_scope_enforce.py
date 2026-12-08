@@ -160,6 +160,39 @@ class CWriteGateEnforce(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(got.status_code, 403)
 
 
+class ZReadMethodsNeverScopeGated(unittest.TestCase):
+    """P6 事故回归（2026-12-08）：读方法绝不受 scope 约束。
+
+    事故经过（生产实测）：enforce 原本对**所有** verdict=allow 的请求都跑（GET 也走
+    allow 分支），而 enforce 的 NULL 语义改为「一律拒」后，**连 GET /health 都 403**
+    ⇒ 探针 / 看护 / 前端轮询全挂，全站不可用。根因是调用处从未判过方法。
+
+    两处都修（纯函数自判 + 调用方先判），本类钉纯函数那一侧。
+    """
+
+    def test_get_with_null_scopes_allowed(self):
+        ok, tag, _, _ = authz.enforce_verdict("GET", "/health", None, True)
+        self.assertTrue(ok, "GET /health 被拦 = 全站探活瘫痪（已发生过一次）")
+        self.assertEqual(tag, "read")
+
+    def test_get_api_with_null_scopes_allowed(self):
+        ok, tag, _, _ = authz.enforce_verdict("GET", "/api/agents", None, True)
+        self.assertTrue(ok)
+        self.assertEqual(tag, "read")
+
+    def test_post_still_denied_with_null(self):
+        """写方法不受读豁免影响，仍按 P6 严格判定。"""
+        ok, tag, _, _ = authz.enforce_verdict("POST", "/api/apps/bridge", None, True)
+        self.assertFalse(ok)
+        self.assertEqual(tag, "deny_no_token")
+
+    def test_head_and_options_are_reads(self):
+        for m in ("HEAD", "OPTIONS"):
+            ok, tag, _, _ = authz.enforce_verdict(m, "/health", None, True)
+            self.assertTrue(ok, "%s 不是写方法" % m)
+            self.assertEqual(tag, "read")
+
+
 class DMetaPublicRead(unittest.TestCase):
     """p4 的链路洞：裸 app 绕过 read_gate；这里挂真实中间件验证非回环匿名。"""
 

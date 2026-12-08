@@ -75,27 +75,87 @@ PROTECTED_TARGETS = frozenset({
 PROTECTED_PREFIXES = ( ".dsh/profiles/", )
 
 
+def _real_home() -> Path:
+    """解析真实 HOME（`_home()` 去过软链）。
+
+    P4（2026-12-08）：白名单比较必须用**真实身份**。若 HOME 自己就是软链（容器、
+    挂载别名、被用户改过），不解析会把所有合法路径也误抽成“不在白名单内”。
+    """
+    h = _home()
+    try:
+        return Path(os.path.realpath(h))
+    except OSError:
+        return h
+
+
+def _resolve_existing(p: Path) -> Path:
+    """解析到真实路径；**不存在的尾段逐段拼回去**（同 acpgw `policy.canonical`）。
+
+    why 不能只 `p.resolve()`：写入目标可能尚不存在（新建配置文件），`resolve()`
+    对不存在的路径行为依平台而异；而白名单要看的是“这段路径最终落在哪里”。
+    策略：从最接近的一个存在祖先开始 `realpath`，剩下的尾段原样拼回。
+    见 acpgw `internal/policy/policy.go:165 canonical()` 同一做法。
+    """
+    p = Path(os.path.abspath(str(p)))
+    tail = []
+    cur = p
+    while True:
+        if os.path.lexists(str(cur)):
+            try:
+                real = Path(os.path.realpath(str(cur)))
+            except OSError:
+                real = cur
+            return real.joinpath(*reversed(tail)) if tail else real
+        parent = cur.parent
+        if parent == cur:      # 到顶了
+            return cur
+        tail.append(cur.name)
+        cur = parent
+
+
 def _assert_target_allowed(p: Path) -> None:
     """落笔前断言：目标必须在受保护面白名单内，否则 fail-closed 抛错。
 
     逃生阀 `MODELCFG_ALLOW_UNLISTED=1` 仅供一次性排障（如模拟已下线 agent 的迁移），
     **不得用于生产**，也不得写成默认值：它就是这条闸门的绕过开关，开了等于没闸。
+
+    P4（2026-12-08）：**软链接不得绕过白名单**。
+    反例（本轮实测）：`~/.claude/settings.json` 做成指向 `~/.ssh/authorized_keys`
+    的软链接时，只比对字面路径的白名单会放行 —— 那等于用自己的名义往 ~/.ssh 里写。
+    判据同 acpgw：先取真实路径再判；**悬空软链一律拒（不是放行）**——
+    它会在下次写入时“凭空长出”目标文件，等于绕过。
     """
     if os.getenv("MODELCFG_ALLOW_UNLISTED") == "1":
         return
+    home = _real_home()
+    real = _resolve_existing(p)
+    # 悬空软链接：路径本身 lexists，但 realpath 指向不存在的目标 → 拒。
+    # 为什么这条必要：`os.replace` 会跟着软链接写，等于给白名单开了侧门。
+    if os.path.islink(str(Path(os.path.abspath(str(p))))):
+        raw_target = Path(os.path.abspath(str(p)))
+        try:
+            pointed = Path(os.path.realpath(str(raw_target)))
+        except OSError:
+            raise ValueError("受保护面白名单拒绝：无法解析软链接 %s" % p)
+        if not pointed.exists():
+            raise ValueError(
+                "受保护面白名单拒绝写入：%s 是悬空软链接（→ %s）。\n"
+                "写入会顺着链接到白名单外，先修正或删除该链接。"
+                % (p, pointed))
+        real = pointed
     rel = None
     try:
-        rel = p.relative_to(_home()).as_posix()
-    except ValueError:  # 目标不在 HOME 下
+        rel = real.relative_to(home).as_posix()
+    except ValueError:  # 真实目标不在 HOME 下
         pass
     if rel is not None and (rel in PROTECTED_TARGETS
                             or rel.startswith(PROTECTED_PREFIXES)):
         return
     raise ValueError(
-        "受保护面白名单拒绝写入：%s（相对 HOME = %r）。\n"
+        "受保护面白名单拒绝写入：%s（真实路径 %s，相对 HOME = %r）。\n"
         "hub 只允许改写下列共享配置：%s\n"
         "若这是新增的合法落点，先更新 modelcfg_writers.PROTECTED_TARGETS 并向用户报请。"
-        % (p, rel, ", ".join(sorted(PROTECTED_TARGETS))))
+        % (p, real, rel, ", ".join(sorted(PROTECTED_TARGETS))))
 
 
 def _read_text(p: Path) -> str:

@@ -1795,18 +1795,70 @@ async function usersChangePw(name) {
   });
 }
 async function usersIssue(name) {
+  /* P2（2026-12-08）：签发令牌时可选 scope 白名单与有效期。
+   * 为什么改这里：后端 `IssueTokenIn{scopes,expires_in_days}` 已上线，但前端此前
+   * 硬编码 `body: '{}'` ⇒ 实测 zzst 签发的 `api-dbf8` 落库是 scopes=NULL/expires=NULL，
+   * 等于新能力对 UI 用户不存在（后端有、前端看不见 = 功能静默不可用）。
+   *
+   * 两个字段都留空 ⇒ 与历史行为逐字相同（全权 + 永不过期），不替用户收紧。
+   * scope 清单与 `src/authz.py:SCOPES` 逐条对应；新增 scope 须同步本表（
+   * `tests/test_authz_scopes.py` 只守后端，前端靠这条注释提醒）。
+   */
+  const SCOPE_LABELS = [
+    ['hub.task.write',    '任务（起/停/重排）'],
+    ['hub.agent.write',   'Agent（注册/对话/pty）'],
+    ['hub.memory.write',  '记忆（L1/L2/L3）'],
+    ['hub.skill.write',   '技能（调用/安装）'],
+    ['hub.catalog.write', '编目/参考库/KB'],
+    ['hub.mcp.write',     'MCP server 与 ACL'],
+    ['hub.settings.write','设置（模型/GitHub）'],
+    ['hub.ops.write',     '运维（重启/扫描/审批）'],
+    ['hub.user.admin',    '用户与凭据管理'],
+  ];
+  const scopeHtml = '<div class="hint" style="margin:10px 0 4px;line-height:1.7">' +
+    '<b>权限范围</b>：全不勾 = 与以前一样（全权）。勾选则只能做勾上的事。</div>' +
+    '<div id="uf-scopes" style="display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;margin-bottom:8px">' +
+    SCOPE_LABELS.map(([v, t]) =>
+      '<label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm)">' +
+      '<input type="checkbox" data-scope="' + v + '" style="flex:0 0 auto">' +
+      escapeHtml(t) + '</label>').join('') +
+    '</div>';
   openUserModal({
     title: '签发令牌：' + name,
-    text: '<div class="hint" style="line-height:1.7">将签发一枚新的访问令牌。<b>明文只显示这一次</b>，请立即复制保存。</div>',
+    text: '<div class="hint" style="line-height:1.7">将签发一枚新的访问令牌。<b>明文只显示这一次</b>，请立即复制保存。</div>' +
+          scopeHtml,
+    fields: [
+      { id: 'expires', label: '有效期（天）', type: 'text',
+        help: '留空 = 永不过期（与以前一致）；填正整数则到期自动失效。' },
+    ],
     confirmText: '签发',
     onSubmit: async (v, m) => {
+      const body = {};
+      const picked = Array.from(m.querySelectorAll('#uf-scopes input[data-scope]:checked'))
+        .map(el => el.getAttribute('data-scope'));
+      if (picked.length) body.scopes = picked;
+      const days = (v.expires || '').trim();
+      if (days) {
+        if (!/^\d+$/.test(days) || parseInt(days, 10) <= 0) {
+          throw new Error('有效期必须是正整数（天数），留空表示永不过期');
+        }
+        body.expires_in_days = parseInt(days, 10);
+      }
       const d = await api('/api/users/' + encodeURIComponent(name) + '/credentials',
-        { method: 'POST', body: '{}' });
+        { method: 'POST', body: JSON.stringify(body) });
       if (!d.token) throw new Error(d.detail || '签发失败，请重试');
+      /* 回包回显实际生效的 scopes/expires —— 让用户自己看到“到底签了什么”，
+       * 而不是签完只能去库里查。两个都 null 时明确说“全权/永不过期”。 */
+      const eff = [
+        '<div class="hint" style="margin-top:6px">权限：' +
+          (d.scopes && d.scopes.length ? escapeHtml(d.scopes.join(', ')) : '<b>全权</b>（沿用现行）') + '</div>',
+        '<div class="hint">有效期：' +
+          (d.expires_at ? escapeHtml(d.expires_at) : '<b>永不过期</b>') + '</div>',
+      ].join('');
       openUserModal({
         title: '令牌已签发',
         text: '<div class="token-box" id="usersNewToken">' + escapeHtml(d.token) + '</div>' +
-              '<div class="hint">请立即复制保存，关闭后不再显示。</div>',
+              '<div class="hint">请立即复制保存，关闭后不再显示。</div>' + eff,
         confirmText: '复制令牌',
         onSubmit: async () => {
           try { await navigator.clipboard.writeText(d.token); toast('已复制令牌', 'ok'); }

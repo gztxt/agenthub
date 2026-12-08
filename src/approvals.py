@@ -133,10 +133,28 @@ def _gc(now: Optional[float] = None) -> None:
 
 
 def create(method: str, path: str, actor: str, reason: str,
-           preview: Optional[Dict[str, Any]] = None, now: Optional[float] = None) -> Dict[str, Any]:
-    """建一条 pending 审批。返回**对外可见**的记录（**绝不含 ticket**）。"""
+           preview: Optional[Dict[str, Any]] = None, now: Optional[float] = None,
+           ctx: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """建一条 pending 审批。返回**对外可见**的记录（**绝不含 ticket**）。
+
+    P3（2026-12-08）：新增 `ctx` —— 把「这条审批是谁发起的」带上，供面板按
+    来源筛选与冒泡。涉及的键：
+      task_id / run_id / session_id / agent / parent  —— 任一或全部可缺
+
+    ❗ 为什么是**可选参数而非必填**：存量调用点（`writeauth.py:362`）拿不到
+    task/run 上下文（hub 的 agent 是 pty 终端，不是任务执行器）——它发起的审批
+    天然就是「无关联」。把 ctx 做成必填会让这个真实场景无法调用，只能被迫填假值，
+    那就变成了「字段有了、语义是编的」，比没有更糟。
+
+    ❗ 为什么**不**做「子任务审批冒泡到父线程」：acpgw 能冒泡是因为它一个进程管
+    所有 ACP 会话、持有完整调用树。hub 这边没有这个树（`task_runs.parent_run_id`
+    只用于重拆轮次，与审批无连接）。真要冒泡得先建「审批→任务」的写入链路，
+    而当前**没有任何调用方会提供 task_id** —— 做了就是一段永不执行的分支。
+    先把字段留好、把真实来源记下，等有调用方再谈冒泡。
+    """
     t = _now() if now is None else now
     aid = _secrets.token_urlsafe(12)
+    link = {k: str(v) for k, v in (ctx or {}).items() if v}
     with _lock:
         _gc(t)
         if len(_store) >= _MAX_PENDING:
@@ -145,7 +163,7 @@ def create(method: str, path: str, actor: str, reason: str,
             oldest = min(_store, key=lambda k: _store[k]["created_at"])
             _store.pop(oldest, None)
         _store[aid] = {"id": aid, "method": method.upper(), "path": path, "actor": actor,
-                       "reason": reason, "preview": preview or {},
+                       "reason": reason, "preview": preview or {}, "link": link,
                        "state": "pending", "ticket": None, "by": None,
                        "created_at": t, "decided_at": None, "consumed_at": None}
         return public(aid)
@@ -153,7 +171,7 @@ def create(method: str, path: str, actor: str, reason: str,
 
 def _public(rec: Dict[str, Any]) -> Dict[str, Any]:
     return {k: rec[k] for k in ("id", "method", "path", "actor", "reason", "preview",
-                                "state", "by", "created_at") if k in rec}
+                                "link", "state", "by", "created_at") if k in rec}
 
 
 def public(aid: str) -> Dict[str, Any]:
@@ -264,17 +282,53 @@ class DecisionIn(BaseModel):
 
 
 @router.get("/api/approvals")
-async def list_approvals(limit: int = Query(default=50, le=_MAX_PENDING)):
-    """待批准队列（只读）。**故意不列已决定的** —— 队列页只关心还要不要人动手。"""
+async def list_approvals(request: Request, limit: int = Query(default=50, le=_MAX_PENDING),
+                        agent: str = "", task: str = ""):
+    """待批准队列（只读）。**故意不列已决定的** —— 队列页只关心还要不要人动手。
+
+    P3：可按 `agent` / `task` 过滤（对应 `link` 里的来源字段），方便面板做
+    「只看某个 agent 的待审批」。两者都不传 ⇒ 与历史逐字相同。
+    """
     rows = pending(limit)
+    if agent:
+        rows = [r for r in rows if (r.get("link") or {}).get("agent") == agent]
+    if task:
+        rows = [r for r in rows if (r.get("link") or {}).get("task_id") == task]
+
+    # P3：可见面按身份收窄。admin 看全量；普通用户只看**自己发起的**（actor 匹配）。
+    # 为什么不是「全部只读给所有人」：审批的 preview 含请求体片段（已脱敏但仍是
+    # 别人的请求内容），越权可见就是横向信息泄露。
+    u = getattr(request.state, "user", None)
+    if not (u and u.get("is_admin")):
+        me = ("user:%s" % u["username"]) if u else "anonymous"
+        rows = [r for r in rows if r.get("actor") == me]
     return {"pending": rows, "count": len(rows), "ttl_s": TTL_S,
             "ask_prefixes": list(configured_prefixes())}
 
 
 @router.post("/api/approvals/{aid}/approve")
 async def approve_one(aid: str, request: Request):
+    """批准一条审批。
+
+    P3（2026-12-08）两个收紧：
+    ① **必须已登录**（cookie/basic 解析出身份），匿名不能批。
+       此前该端点只靠上游 write_gate 的 scope 声明（`HUB_AUTHZ_ENFORCE` 默认关
+       = 不生效），而 ask 面默认空集 ⇒ 实际上等于无人把守。
+    ② **批准人记真实身份**，不再是写死的 `user:approve-endpoint`。
+       为什么重要：`by` 是审计字段，写死等于事后分不清“谁批的”——这正是
+       「最贵的故障形态是静默不可用」的反面：静默错误归因。
+
+    至于“是否必须 admin”：**不做 admin 硬门槛**。理由：审批的对象是「阻塞中的
+    请求」，让发起人自己能批才是主场景（人在终端里就等这个）；强行只允许 admin
+    会让普通会话卡死等一个可能不在线的人。真正防越权的是「只能看见自己的」
+    （见 list 端点）与 scope 声明（`hub.ops.write`）。
+    """
+    u = getattr(request.state, "user", None)
+    if not u:
+        raise HTTPException(401, "审批需要登录身份（不接受匿名批准）")
+    by = "user:%s" % u["username"]
     try:
-        out = approve(aid, by="user:approve-endpoint")
+        out = approve(aid, by=by)
     except KeyError:
         raise HTTPException(404, "审批不存在或已过期")
     except ValueError as e:
@@ -286,9 +340,14 @@ async def approve_one(aid: str, request: Request):
 
 
 @router.post("/api/approvals/{aid}/deny")
-async def deny_one(aid: str, body: DecisionIn = DecisionIn()):
+async def deny_one(aid: str, request: Request, body: DecisionIn = DecisionIn()):
+    """拒绝一条审批。同 approve 的身份要求（必须已登录）。"""
+    u = getattr(request.state, "user", None)
+    if not u:
+        raise HTTPException(401, "审批需要登录身份（不接受匿名拒绝）")
     try:
-        return {"ok": True, "approval": deny(aid, reason=body.reason)}
+        return {"ok": True, "approval": deny(aid, reason=body.reason,
+                                              by="user:%s" % u["username"])}
     except KeyError:
         raise HTTPException(404, "审批不存在或已过期")
     except ValueError as e:

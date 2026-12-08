@@ -45,6 +45,59 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# ── 受保护面白名单（acpgw `internal/policy/policy.go:44 DefaultProtected()` 的等价物）──
+# 为什么需要：hub 是这些共享配置的**唯一写入者**（每个都是 AGENTS.md 列的受保护面），
+# 但「只写这 14 个文件」此前是散落在各 `_xxx_write()` 里的**隐式约定** —— 没有任何
+# 一处能让「新加一个写入点」这件事被看见。2026-12-08 实测：全仓 `_atomic_write` 有
+# 4 个调用点（本文件 3 + `modelcfg.py:773/869`），其中 `modelcfg.py:869` 的路径**来自
+# 数据库记录**（`Path(f["file"])`），是全仓唯一的动态落点。
+# 白名单把约定变成唯一一处可执行断言：fail-closed，未列即拒。
+# 匹配用**相对 HOME 的路径**（不是绝对）—— `_home()` 每次现取，L0 用例靠改 HOME 造假盘，
+# 绝对路径会让所有 hermetic 测试误报。
+PROTECTED_TARGETS = frozenset({
+    ".claude/settings.json",
+    ".jcode/config.toml",
+    ".codex/config.toml",
+    ".pi/agent/models-store.json",
+    ".pi/agent/settings.json",
+    ".pi/agent/models.json",
+    ".grok/config.toml",
+    ".hermes/config.yaml",
+    ".config/opencode/opencode.json",
+    ".qoder/settings.json",
+    ".cursor/cli-config.json",
+    ".kimi-code/config.toml",
+    ".codebuddy/models.json",
+    ".workbuddy/models.json",
+})
+
+#: 目录型落点（`_dsh_paths()` 返回三份 profile 的 patch 文件）
+PROTECTED_PREFIXES = ( ".dsh/profiles/", )
+
+
+def _assert_target_allowed(p: Path) -> None:
+    """落笔前断言：目标必须在受保护面白名单内，否则 fail-closed 抛错。
+
+    逃生阀 `MODELCFG_ALLOW_UNLISTED=1` 仅供一次性排障（如模拟已下线 agent 的迁移），
+    **不得用于生产**，也不得写成默认值：它就是这条闸门的绕过开关，开了等于没闸。
+    """
+    if os.getenv("MODELCFG_ALLOW_UNLISTED") == "1":
+        return
+    rel = None
+    try:
+        rel = p.relative_to(_home()).as_posix()
+    except ValueError:  # 目标不在 HOME 下
+        pass
+    if rel is not None and (rel in PROTECTED_TARGETS
+                            or rel.startswith(PROTECTED_PREFIXES)):
+        return
+    raise ValueError(
+        "受保护面白名单拒绝写入：%s（相对 HOME = %r）。\n"
+        "hub 只允许改写下列共享配置：%s\n"
+        "若这是新增的合法落点，先更新 modelcfg_writers.PROTECTED_TARGETS 并向用户报请。"
+        % (p, rel, ", ".join(sorted(PROTECTED_TARGETS))))
+
+
 def _read_text(p: Path) -> str:
     try:
         return p.read_text(encoding="utf-8")
@@ -90,6 +143,7 @@ def _atomic_write(p: Path, text: str) -> None:
     把用户 0644 的配置改成只有自己能读。
     """
     mode = p.stat().st_mode & 0o777
+    _assert_target_allowed(p)
     fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=f".{p.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

@@ -41,6 +41,7 @@ admin 用户：绕过 perms 过滤（全模块可见）；普通用户按 user_p
 from __future__ import annotations
 
 import base64
+import datetime as _dt
 import hashlib
 import hmac
 import os as _os
@@ -115,9 +116,17 @@ def resolve_token(provided: str) -> Tuple[Optional[dict], Optional[set], bool]:
     ⇒ 调用方走 .env 兼容口令（全模块）。绝不把 token 值写进日志。"""
     if not provided:
         return None, None, True
+    # P2（2026-12-08）：过期 token 在 SQL 层就过滤掉 —— 不写 Python 分支，避免
+    # 「命中但过期」与「未命中」两种路径分叉。`expires_at` 为 NULL ⇒ 永不过期
+    # （存量 197 行全是 NULL，行为不变）；非空是 `db._now()` 同格式的 ISO8601 UTC，
+    # 同格式字符串比较即时间比较。过期 token 走未命中 ⇒ 调用方再看 .env 兼容口令，
+    # 而那是个具体值不匹配过期 token ⇒ 最终判匿名，**不会提权**。
     rows = db.query("SELECT u.id, u.username, u.display, u.is_admin,"
-                    " c.id AS cred_id, c.scopes FROM user_credentials c JOIN users u ON u.id=c.user_id"
-                    " WHERE c.token_hash=? AND c.revoked_at IS NULL", (_sha(provided),))
+                    " c.id AS cred_id, c.scopes, c.expires_at"
+                    " FROM user_credentials c JOIN users u ON u.id=c.user_id"
+                    " WHERE c.token_hash=? AND c.revoked_at IS NULL"
+                    " AND (c.expires_at IS NULL OR c.expires_at > ?)",
+                    (_sha(provided), db._now()))
     if rows:
         r = rows[0]
         perms = None if r["is_admin"] else _perm_set(r["id"])
@@ -226,6 +235,12 @@ class UserIn(BaseModel):
 
 class PermsIn(BaseModel):
     modules: List[str] = []
+
+
+class IssueTokenIn(BaseModel):
+    """P2（2026-12-08）：签发机器 token 的可选限定。两个字段都不传 ⇒ 与历史行为逐字相同。"""
+    scopes: Optional[List[str]] = None
+    expires_in_days: Optional[int] = None
 
 
 
@@ -585,18 +600,54 @@ async def user_detail(name: str, request: Request):
 
 
 @router.post("/api/users/{name}/credentials")
-async def issue_token(name: str, request: Request):
+async def issue_token(name: str, request: Request, body: Optional[IssueTokenIn] = None):
+    """签发机器 token。可选 body 限定 scope 与有效期；不传则与历史行为逐字相同。
+
+    P2（2026-12-08）为什么全可选、默认仍是「全权 + 永不过期」：收紧默认值会当场
+    让所有在用机器 token 失效（存量 197 行 scopes 全 NULL）。本事位只提供**能力与可见性**，
+    不改变既有授权结果 —— 要把某个 token 真正收紧，由管理员显式传 scopes 签发。
+
+    body（均可选）：
+      scopes: ["hub.task.write", ...]   —— 只能是 authz.SCOPES 已知项，未知项 400
+      expires_in_days: 30               —— 正整数，签发时刻起算；不传 = 永不过期
+    """
     me = _require_admin(request)
     rows = [r for r in _user_rows() if r["username"] == name]
     if not rows:
         raise HTTPException(404, "用户不存在")
+
+    scopes_json = None
+    scopes_list = None
+    if body is not None and body.scopes is not None:
+        import authz
+        unknown = sorted(set(body.scopes) - authz.SCOPES)
+        if unknown:
+            raise HTTPException(400, "未知 scope：%s（可用：%s）"
+                                % (", ".join(unknown), ", ".join(sorted(authz.SCOPES))))
+        scopes_list = sorted(set(body.scopes))
+        import json as _json
+        scopes_json = _json.dumps(scopes_list)
+
+    expires_at = None
+    if body is not None and body.expires_in_days is not None:
+        if body.expires_in_days <= 0:
+            raise HTTPException(400, "expires_in_days 必须是正整数")
+        expires_at = (_dt.datetime.now(_dt.timezone.utc)
+                      + _dt.timedelta(days=body.expires_in_days)).isoformat()
+
     tok = _secrets.token_urlsafe(32)
     db.execute(
-        "INSERT INTO user_credentials(user_id, token_hash, name, created_at) VALUES(?,?,?,?)",
-        (rows[0]["id"], _sha(tok), f"api-{_secrets.token_hex(2)}", db._now()))
+        "INSERT INTO user_credentials(user_id, token_hash, name, created_at, scopes, expires_at)"
+        " VALUES(?,?,?,?,?,?)",
+        (rows[0]["id"], _sha(tok), f"api-{_secrets.token_hex(2)}", db._now(),
+         scopes_json, expires_at))
     db.log_asset_event("user", name, "create", f"user:{me['username']}",
-                       {"detail": "issued credential (plaintext only in this response)"})
+                       {"detail": "issued credential (plaintext only in this response)"
+                                  + " scopes=" + (scopes_json or "全权")
+                                  + " expires=" + (expires_at or "永不")})
     return {"ok": True, "token": tok,
+            "scopes": scopes_list,
+            "expires_at": expires_at,
             "note": "仅此一次可见；请让用户妥善保管（写入各工具链客户端配置），重发只能先吊销再新建"}
 
 

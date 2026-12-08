@@ -230,6 +230,7 @@ CREATE TABLE IF NOT EXISTS user_credentials (
     name TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     revoked_at TEXT                    -- NULL=有效；非 NULL=已吊销（保留行供审计）
+    ,expires_at TEXT                   -- NULL=永不过期；非空=ISO8601 UTC 到期时间
 );
 CREATE INDEX IF NOT EXISTS idx_usercred_hash ON user_credentials(token_hash);
 CREATE TABLE IF NOT EXISTS user_perms (
@@ -354,6 +355,10 @@ def init_db(path: Path) -> None:
         # 普通用户按 user_perms），非 NULL = JSON 数组形式的显式 scope 白名单。
         # 存量行一律 NULL，不回填 —— 回填等于替历史编造授权。
         _add_column_if_missing(_conn, "user_credentials", "scopes", "TEXT")
+        # P2（2026-12-08）：token 过期时间。NULL = 永不过期（**存量 197 行一律 NULL，
+        # 不回填** —— 回填等于替历史编造过期时间）；非空 = ISO8601 UTC，校验时过期即无效。
+        # 为什么默认 NULL 而不是给个期限：收紧默认值会当场让所有在用机器 token 失效。
+        _add_column_if_missing(_conn, "user_credentials", "expires_at", "TEXT")
         _conn.commit()
 
 

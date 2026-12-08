@@ -36,10 +36,17 @@ class AEnforceVerdict(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(tag, "disabled")
 
-    def test_legacy_null_scopes_allows_even_when_enabled(self):
-        ok, tag, _, _ = authz.enforce_verdict("POST", SIDE, None, True)
-        self.assertTrue(ok)
-        self.assertEqual(tag, "legacy")
+    def test_legacy_null_scopes_denied_when_enabled(self):
+        """P6（2026-12-08 用户裁定）改判：NULL 不再「沿用现行」，一律拒。
+
+        原用例名 `test_legacy_null_scopes_allows_even_when_enabled` 断言放行，
+        与用户新裁定相反 ⇒ 断言随之翻转。旧令牌/旧会话（130 条 session + 全部
+        api-*）在 enforce 下失效，用户需重新登录或重签。
+        """
+        ok, tag, _, why = authz.enforce_verdict("POST", SIDE, None, True)
+        self.assertFalse(ok)
+        self.assertEqual(tag, "deny_no_token")
+        self.assertIn("重新登录", why)
 
     def test_missing_scope_on_side_effect_denied(self):
         ok, tag, need, _ = authz.enforce_verdict("POST", SIDE, frozenset(), True)
@@ -47,10 +54,12 @@ class AEnforceVerdict(unittest.TestCase):
         self.assertEqual(tag, "deny")
         self.assertEqual(need, "hub.ops.write")
 
-    def test_missing_scope_on_plain_write_still_allowed(self):
-        ok, tag, _, _ = authz.enforce_verdict("PUT", PLAIN, frozenset(), True)
-        self.assertTrue(ok)
-        self.assertEqual(tag, "would_deny_but_not_side_effect")
+    def test_missing_scope_on_plain_write_now_denied(self):
+        """P6 改判：不再只强制 22 条副作用端点，所有写端点只要缺 scope 就拒。"""
+        ok, tag, need, _ = authz.enforce_verdict("PUT", PLAIN, frozenset(), True)
+        self.assertFalse(ok)
+        self.assertEqual(tag, "deny")
+        self.assertIsNotNone(need)
 
     def test_holding_scope_allowed(self):
         ok, tag, _, _ = authz.enforce_verdict(
@@ -72,12 +81,18 @@ class AEnforceVerdict(unittest.TestCase):
 
 
 class BIssueScopedCredential(unittest.TestCase):
-    def test_issue_session_default_writes_null(self):
+    def test_issue_session_default_writes_full_scopes(self):
+        """P6 改判：默认写全量 scope，不再写 NULL。
+
+        这一行是防「登录即死锁」的关键：enforce 下 NULL 一律拒，若登录仍写 NULL，
+        用户登录后立刻被踢 ⇒ 永远进不来。故登录 session 必须显式带 scope。
+        """
         with mock.patch("db.execute") as ex, mock.patch("db._now", return_value="t"):
             users.issue_session({"id": 7})
         sql, args = ex.call_args[0]
         self.assertIn("scopes", sql)
-        self.assertIsNone(args[-1], "默认不传 scopes 必须落 NULL＝沿用现行")
+        self.assertIsNotNone(args[-1], "默认不得再落 NULL")
+        self.assertEqual(users.parse_scopes(args[-1]), frozenset(authz.SCOPES))
 
     def test_issue_session_writes_json_scopes(self):
         with mock.patch("db.execute") as ex, mock.patch("db._now", return_value="t"):
@@ -139,9 +154,10 @@ class CWriteGateEnforce(unittest.IsolatedAsyncioTestCase):
                                            {"HUB_AUTHZ_ENFORCE": "1"})
         self.assertIs(got, sentinel)
 
-    async def test_enabled_legacy_session_allows(self):
-        got, sentinel, _ = await self._run(None, {"HUB_AUTHZ_ENFORCE": "1"})
-        self.assertIs(got, sentinel)
+    async def test_enabled_legacy_session_returns_403(self):
+        """P6 改判：enforce 下旧会话（scopes=NULL）必须被拦。"""
+        got, _, _ = await self._run(None, {"HUB_AUTHZ_ENFORCE": "1"})
+        self.assertEqual(got.status_code, 403)
 
 
 class DMetaPublicRead(unittest.TestCase):

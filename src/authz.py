@@ -322,21 +322,28 @@ def is_side_effect_path(method: str, path: str) -> bool:
 
 
 def enforce_verdict(method: str, path: str, scopes, enabled: bool):
-    """P0-3 准入判定（纯函数）：返回 (allow, tag, needed_scope, why)。
+    """P6（2026-12-08 用户裁定）准入判定：返回 (allow, tag, needed_scope, why)。
 
-    只有四个条件**同时**成立才拒：enabled、scopes 非 None（显式受限会话）、
-    缺所需 scope、且该端点在 22 条副作用集合内。其余一律放行 ——
-    这是「先只对副作用端点强制」的落地，其余 75 条保持登录即放行。
+    **语义已从“只强制 22 条副作用端点”改为“所有写端点强制”**：
+    用户要求「开启 scope 强制；未签发令牌的用户禁止使用，包括所有旧令牌」。
+
+    判定顺序（enabled 时）：
+    1. scopes is None ⇒ **拒**（tag=deny_no_token）
+       旧令牌/旧会话全是 NULL —— 这正是用户要失效的那批。
+       ⚠️ 配套必须同时改 `users.issue_session()` 默认写全量 scope，
+       否则登录后写 NULL → 立即被拒 → **永久死锁**（登录都进不去）。
+    2. 端点无 scope 声明（needed is None）⇒ 放行（待补表，不能因漏声明而乱拒）
+    3. 持有 needed ⇒ 放行
+    4. 缺 needed ⇒ **拒**（不再看是否副作用端点）
     """
     needed = scope_for_path(method, path)
     if not enabled:
         return True, "disabled", needed, "HUB_AUTHZ_ENFORCE 未开启"
     if scopes is None:
-        return True, "legacy", needed, "NULL=沿用现行，放行"
+        return False, "deny_no_token", needed, \
+            "令牌无 scope 声明（旧令牌/旧会话）——已按 P6 裁定一律拒绝，请重新登录或重签"
     if needed is None:
         return True, "unscoped", None, "端点无 scope 声明，放行（待补表）"
     if needed in scopes:
         return True, "would_allow", needed, "会话已持该 scope"
-    if not is_side_effect_path(method, path):
-        return True, "would_deny_but_not_side_effect", needed, "仅对 22 条副作用端点强制"
-    return False, "deny", needed, "会话缺该 scope 且端点有外部副作用"
+    return False, "deny", needed, "会话缺该 scope"

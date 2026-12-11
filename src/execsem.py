@@ -82,7 +82,12 @@ STATUS_MAP: Dict[str, Dict[str, str]] = {
                   # 一律未映射，runlog 里显示 unknown，等于把「处置了」说成「看不懂」。
                   "model_fallback": "degraded", "model_switch": "degraded",
                   "retry": "degraded", "escalate": "degraded",
-                  "downgrade": "degraded", "mismatch": "degraded"},
+                  "downgrade": "degraded", "mismatch": "degraded",
+                  # T-09A 单文件快照/恢复（窄版）：skipped=判据外跳过（不算失败）；
+                  # snapshot_failed=快照没成但任务放行（增强层降级）；kept/restore_ok=动作完成。
+                  "snapshot_skipped": "skipped", "snapshot_ok": "ok",
+                  "snapshot_failed": "degraded", "snapshot_kept": "ok",
+                  "restore_ok": "ok", "restore_failed": "failed"},
     # v0.13.168：重拆只有两种写点 —— 成功生成下一轮（`replan`）、LLM/DAG 失败（`fail`）。
     # 闸门拒绝（complete/max_rounds/same_failure/budget）**不落事件**：那是正常结论，
     # 落成 failed 会让「重拆失败率」恒高且不可解释。
@@ -92,7 +97,7 @@ STATUS_MAP: Dict[str, Dict[str, str]] = {
     # 自动串行补救 ⇒ 记 degraded（退化确实发生了，只是被兜住），不能记 ok。
     "task_plan": {"low_parallelism": "degraded", "file_overlap": "degraded"},
     # v0.13.191：回收成功 = 正常动作完成（`ok`）；没有孤儿时不落事件，故无需空态映射。
-    "task_run": {"reap_orphans": "ok"},
+    "task_run": {"reap_orphans": "ok", "snapshot_pruned": "ok"},
     "cron_run": {"success": "ok", "fail": "failed", "skipped": "skipped"},
     "mcp_call": {"success": "ok", "fail": "failed"},
     # PT-20261110-01：抓取/安装只有「成了」与「挂了」两态；degraded 不落 profile_event

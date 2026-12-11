@@ -82,3 +82,49 @@ def profiles_last_check(snap: Optional[Dict[str, Any]],
         out["stale"] = bool(every and age > STALE_ROUNDS * every)
         out["state"] = "stale" if out["stale"] else "ok"
     return out
+
+
+def _as_count(v) -> Optional[int]:
+    """把计数折成 int；不可判定时返回 None（bool 不是计数，单独排除）。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, (list, tuple, set, frozenset)):
+        return len(v)
+    return None
+
+
+def authz_health(gaps: Optional[Dict[str, Any]], err_count) -> Dict[str, Any]:
+    """T-04：enforce 可观测面折成 /health 可读的三态（纯函数，无 I/O）。
+
+    返回 `{"state", "unscoped", "enforce_errors", "reason"}`：
+      · `degraded`     —— 未声明写端点 >0，或 enforce 判定异常累计 >0
+        （fail-open 放行过，但证据链有洞，不能报 ok）；
+      · `ok`           —— 两者皆 0（且 `gaps` 可用，有据可查的 0）；
+      · `insufficient` —— `gaps` 为 None / 非 dict / 取不到 `unscoped`，
+        或 `err_count` 不可判定。**缺数据不许缺省 ok**：没查过 ≠ 查过且为 0。
+    `reason` 在 `ok` 时为 None，其余给出人话原因。
+    """
+    n_unscoped = _as_count(gaps.get("unscoped")) if isinstance(gaps, dict) else None
+    n_err = _as_count(err_count)
+    out: Dict[str, Any] = {
+        "state": "insufficient",
+        "unscoped": n_unscoped if n_unscoped is not None else 0,
+        "enforce_errors": n_err if n_err is not None else 0,
+        "reason": None,
+    }
+    if n_unscoped is None or n_err is None:
+        out["reason"] = "authz 自检数据不可用（gaps 缺失或 err_count 不可判定），不缺省 ok"
+        return out
+    if n_unscoped > 0 or n_err > 0:
+        out["state"] = "degraded"
+        parts = []
+        if n_unscoped > 0:
+            parts.append(f"未声明写端点 {n_unscoped} 条")
+        if n_err > 0:
+            parts.append(f"enforce 判定异常 {n_err} 次（已 fail-open 放行）")
+        out["reason"] = "；".join(parts)
+        return out
+    out["state"] = "ok"
+    return out

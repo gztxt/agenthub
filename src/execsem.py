@@ -87,7 +87,10 @@ STATUS_MAP: Dict[str, Dict[str, str]] = {
                   # snapshot_failed=快照没成但任务放行（增强层降级）；kept/restore_ok=动作完成。
                   "snapshot_skipped": "skipped", "snapshot_ok": "ok",
                   "snapshot_failed": "degraded", "snapshot_kept": "ok",
-                  "restore_ok": "ok", "restore_failed": "failed"},
+                  "restore_ok": "ok", "restore_failed": "failed",
+                  # T-07：状态机 shadow 校验不通过的留痕（只记不拦时）。
+                  # 同 mcp_acl_shadow.would_deny 口径：观测到异常但未阻断 ⇒ degraded。
+                  "status_mismatch": "degraded"},
     # v0.13.168：重拆只有两种写点 —— 成功生成下一轮（`replan`）、LLM/DAG 失败（`fail`）。
     # 闸门拒绝（complete/max_rounds/same_failure/budget）**不落事件**：那是正常结论，
     # 落成 failed 会让「重拆失败率」恒高且不可解释。

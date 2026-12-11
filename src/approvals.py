@@ -23,6 +23,15 @@
 
 票据**单次使用**且绑定 `(method, path, actor)`：换路径 / 换人 / 重放一律拒。
 
+【落盘口径（T-01）】审批态默认落 SQLite 表 `approvals_task`（复用 `db` 同一连接，
+与主库同生命周期，重启后 pending/已批仍可恢复；过期行由 `ensure_schema` 启动期
+清理）。开关 `APPROVALS_STORE=sqlite|memory`（默认 `sqlite`）：`memory` 保留进程内
+字典路径（测试隔离用）；`sqlite` 模式下 db 未初始化时回落 memory（保未连库的
+L0 纯函数测试原路径），未显式设开关且 `HUB_TEST_MODE` 已开时亦回落 memory
+（全量 hermetic 单进程内全局连接已被先序测试打开，同理保原路径）。
+ticket **只存 sha256 哈希**（`ticket_hash`），明文只在
+approve 回包出现一次，不落库、不进 `public()` 视图。
+
 【为什么默认空集】ASK 是**新准入语义**。把既有路由默认改成「先审批」＝行为回归，
 撞「新能力不换旧默认」。故 `ASK_PREFIXES` 默认**空**，由 `HUB_ASK_PREFIXES`
 （逗号分隔的前缀）显式开启。默认下本模块对请求零影响。
@@ -32,12 +41,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import secrets as _secrets
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+import db as _db
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
@@ -109,10 +121,106 @@ def build_preview(method: str, path: str, actor: str, query: str = "",
     }
 
 
-# ── 存储（进程内；单机自用，重启即清空——审批是**短暂**授权，不该跨重启存活）──
+# ── 存储（双模式：sqlite 落盘默认 / memory 进程内，APPROVALS_STORE 开关）──
+# sqlite：表 approvals_task 与主库同连接（db.execute/db.query 同款口径）；
+# ticket 只存 sha256（ticket_hash），明文只回包一次。memory：保留原字典路径
+# （db 未初始化时 sqlite 模式亦回落此路，保 L0 未连库测试原语义）。
 _lock = threading.Lock()
 _store: Dict[str, Dict[str, Any]] = {}
 _MAX_PENDING = 200
+
+_STORE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS approvals_task (
+    id TEXT PRIMARY KEY,
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    preview_json TEXT NOT NULL DEFAULT '{}',
+    link_json TEXT NOT NULL DEFAULT '{}',
+    state TEXT NOT NULL DEFAULT 'pending',
+    ticket_hash TEXT,
+    by TEXT,
+    created_at REAL NOT NULL,
+    decided_at REAL,
+    consumed_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_appr_state_created ON approvals_task(state, created_at);
+CREATE INDEX IF NOT EXISTS idx_appr_created ON approvals_task(created_at);
+"""
+_AT_COLS = ("id", "method", "path", "actor", "reason", "preview_json", "link_json",
+            "state", "ticket_hash", "by", "created_at", "decided_at", "consumed_at")
+
+
+def _store_mode() -> str:
+    """读 env 开关（每次调用读，测试可动态切换）；未知值按默认 sqlite。
+
+    例外：未显式设置 APPROVALS_STORE 且 HUB_TEST_MODE 已开时回落 memory。
+    理由：全量 hermetic 是单进程 discover，先序测试会 init_db 打开全局连接并保持，
+    存量 L0 测试若被迫走 sqlite 路径，get() 按「明文只回包一次」返回 None 会误红；
+    HUB_TEST_MODE 是既有的测试态标记（test_approvals_p1_2_l0 导入时即置位）。
+    显式 APPROVALS_STORE 永远优先于该回落，生产环境无 HUB_TEST_MODE ⇒ 默认 sqlite。
+    """
+    raw = (os.getenv("APPROVALS_STORE") or "").strip().lower()
+    if raw:
+        return "memory" if raw == "memory" else "sqlite"
+    if (os.getenv("HUB_TEST_MODE") or "").strip().lower() in ("1", "true", "yes"):
+        return "memory"
+    return "sqlite"
+
+
+def _use_sqlite() -> bool:
+    try:
+        return _store_mode() == "sqlite" and _db.is_open()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _ticket_hash(ticket: str) -> str:
+    return hashlib.sha256(str(ticket).encode("utf-8")).hexdigest()
+
+
+def prune(now: Optional[float] = None) -> None:
+    """删 created_at 超过 TTL 的行（sqlite）；memory 路径沿用 _gc（此处仅 sqlite）。"""
+    if not _use_sqlite():
+        return
+    t = _now() if now is None else now
+    _db.execute("DELETE FROM approvals_task WHERE created_at < ?", (t - TTL_S,))
+
+
+def ensure_schema(now: Optional[float] = None) -> bool:
+    """启动期建表 + 过期清理。db 未开/ memory 模式返回 False（不抛，保启动不挂）。"""
+    if not _use_sqlite():
+        return False
+    _db.execute_script(_STORE_TABLE_SQL)
+    prune(now)
+    return True
+
+
+def _ensure_sqlite(now: Optional[float] = None) -> None:
+    _db.execute_script(_STORE_TABLE_SQL)
+    prune(now)
+
+
+def _row_to_rec(row: Dict[str, Any]) -> Dict[str, Any]:
+    def _loads(v: Any) -> Any:
+        try:
+            d = json.loads(v or "{}")
+            return d if isinstance(d, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
+    return {"id": row["id"], "method": row["method"], "path": row["path"],
+            "actor": row["actor"], "reason": row["reason"],
+            "preview": _loads(row.get("preview_json")), "link": _loads(row.get("link_json")),
+            "state": row["state"], "ticket": None, "ticket_hash": row.get("ticket_hash"),
+            "by": row.get("by"), "created_at": float(row["created_at"]),
+            "decided_at": (float(row["decided_at"]) if row.get("decided_at") is not None else None),
+            "consumed_at": (float(row["consumed_at"]) if row.get("consumed_at") is not None else None)}
+
+
+def _fetch_sqlite(aid: str) -> Optional[Dict[str, Any]]:
+    rows = _db.query("SELECT %s FROM approvals_task WHERE id=?" % ",".join(_AT_COLS), (aid,))
+    return _row_to_rec(rows[0]) if rows else None
 
 
 def _now() -> float:
@@ -120,9 +228,12 @@ def _now() -> float:
 
 
 def reset() -> None:
-    """测试用：清空存储。"""
+    """测试用：清空存储（sqlite 模式清表，memory 模式清字典；两者都清防串扰）。"""
     with _lock:
         _store.clear()
+    if _use_sqlite():
+        _ensure_sqlite()
+        _db.execute("DELETE FROM approvals_task")
 
 
 def _gc(now: Optional[float] = None) -> None:
@@ -153,6 +264,22 @@ def create(method: str, path: str, actor: str, reason: str,
     先把字段留好、把真实来源记下，等有调用方再谈冒泡。
     """
     t = _now() if now is None else now
+    if _use_sqlite():
+        _ensure_sqlite(t)
+        link0 = {k: str(v) for k, v in (ctx or {}).items() if v}
+        cnt = _db.query("SELECT COUNT(*) AS n FROM approvals_task")[0]["n"]
+        if cnt >= _MAX_PENDING:  # 与 memory 路径同口径：丢最老的
+            _db.execute("DELETE FROM approvals_task WHERE id IN "
+                        "(SELECT id FROM approvals_task ORDER BY created_at ASC LIMIT ?)",
+                        (int(cnt) - _MAX_PENDING + 1,))
+        aid0 = _secrets.token_urlsafe(12)
+        _db.execute(
+            "INSERT INTO approvals_task(id,method,path,actor,reason,preview_json,link_json,"
+            "state,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (aid0, method.upper(), path, actor, reason,
+             json.dumps(preview or {}, ensure_ascii=False, default=str),
+             json.dumps(link0, ensure_ascii=False, default=str), "pending", float(t)))
+        return _public(_fetch_sqlite(aid0))
     aid = _secrets.token_urlsafe(12)
     link = {k: str(v) for k, v in (ctx or {}).items() if v}
     with _lock:
@@ -176,11 +303,18 @@ def _public(rec: Dict[str, Any]) -> Dict[str, Any]:
 
 def public(aid: str) -> Dict[str, Any]:
     """对外视图：**永不含 ticket**（ticket 只在 approve 的回包里出现一次）。"""
+    if _use_sqlite():
+        _ensure_sqlite()
+        rec = _fetch_sqlite(aid)
+        return _public(rec) if rec else {}
     rec = _store.get(aid)
     return _public(rec) if rec else {}
 
 
 def get(aid: str) -> Optional[Dict[str, Any]]:
+    if _use_sqlite():
+        _ensure_sqlite()
+        return _fetch_sqlite(aid)
     with _lock:
         _gc()
         rec = _store.get(aid)
@@ -188,6 +322,12 @@ def get(aid: str) -> Optional[Dict[str, Any]]:
 
 
 def pending(limit: int = 50) -> List[Dict[str, Any]]:
+    if _use_sqlite():
+        _ensure_sqlite()
+        rows = _db.query("SELECT %s FROM approvals_task WHERE state='pending' "
+                         "ORDER BY created_at ASC LIMIT ?" % ",".join(_AT_COLS),
+                         (int(limit),))
+        return [_public(_row_to_rec(r)) for r in rows]
     with _lock:
         _gc()
         rows = [r for r in _store.values() if r["state"] == "pending"]
@@ -202,6 +342,22 @@ def approve(aid: str, by: str = "user", now: Optional[float] = None) -> Dict[str
     **不换发新 ticket** —— 换发等于给「重放」开了后门。
     """
     t = _now() if now is None else now
+    if _use_sqlite():
+        _ensure_sqlite(t)
+        rec0 = _fetch_sqlite(aid)
+        if not rec0:
+            raise KeyError(aid)
+        if rec0["state"] != "pending":
+            raise ValueError("审批已处于 %s，不可重复批准" % rec0["state"])
+        tk = _secrets.token_urlsafe(24)
+        n = _db.execute(
+            "UPDATE approvals_task SET state='approved',ticket_hash=?,by=?,decided_at=? "
+            "WHERE id=? AND state='pending'",
+            (_ticket_hash(tk), by, float(t), aid))
+        if n != 1:  # 并发下状态已被改走：重读给准确冲突态，不换发新票
+            cur = _fetch_sqlite(aid)
+            raise ValueError("审批已处于 %s，不可重复批准" % (cur["state"] if cur else "gone"))
+        return {"approval": _public(_fetch_sqlite(aid)), "ticket": tk}
     with _lock:
         _gc(t)
         rec = _store.get(aid)
@@ -218,6 +374,21 @@ def approve(aid: str, by: str = "user", now: Optional[float] = None) -> Dict[str
 
 def deny(aid: str, reason: str = "", by: str = "user", now: Optional[float] = None) -> Dict[str, Any]:
     t = _now() if now is None else now
+    if _use_sqlite():
+        _ensure_sqlite(t)
+        rec0 = _fetch_sqlite(aid)
+        if not rec0:
+            raise KeyError(aid)
+        if rec0["state"] != "pending":
+            raise ValueError("审批已处于 %s，不可驳回" % rec0["state"])
+        new_reason = ("%s｜驳回：%s" % (rec0["reason"], reason)) if reason else rec0["reason"]
+        n = _db.execute(
+            "UPDATE approvals_task SET state='denied',by=?,decided_at=?,reason=? "
+            "WHERE id=? AND state='pending'", (by, float(t), new_reason, aid))
+        if n != 1:
+            cur = _fetch_sqlite(aid)
+            raise ValueError("审批已处于 %s，不可驳回" % (cur["state"] if cur else "gone"))
+        return _public(_fetch_sqlite(aid))
     with _lock:
         _gc(t)
         rec = _store.get(aid)
@@ -245,6 +416,31 @@ def verify_and_consume(aid: str, ticket: str, method: str, path: str, actor: str
       5. 未被消费过（消费即置 consumed）。
     """
     t = _now() if now is None else now
+    if _use_sqlite():
+        _ensure_sqlite(t)
+        rec0 = _fetch_sqlite(aid)
+        if not rec0:
+            return False, "审批不存在或已过期"
+        if rec0["consumed_at"] is not None:
+            return False, "票据已被使用过（一次性）"
+        if rec0["state"] != "approved":
+            return False, "审批状态为 %s（需先 /approve）" % rec0["state"]
+        if t - (rec0["decided_at"] or rec0["created_at"]) > TTL_S:
+            return False, "票据超出 TTL（%.0fs）" % TTL_S
+        if not ticket or not _secrets.compare_digest(_ticket_hash(str(ticket)),
+                                                     str(rec0["ticket_hash"] or "")):
+            return False, "票据不匹配"
+        if rec0["method"] != method.upper() or rec0["path"] != path:
+            return False, "票据绑定的动作不符（%s %s）" % (rec0["method"], rec0["path"])
+        if rec0["actor"] != actor:
+            return False, "票据绑定的身份不符"
+        # 单次消费靠条件 UPDATE 原子完成：并发双消费只有一个 rowcount=1。
+        n = _db.execute(
+            "UPDATE approvals_task SET state='consumed',consumed_at=? "
+            "WHERE id=? AND state='approved' AND consumed_at IS NULL", (float(t), aid))
+        if n != 1:
+            return False, "票据已被使用过（一次性）"
+        return True, "已批准"
     with _lock:
         _gc(t)
         rec = _store.get(aid)

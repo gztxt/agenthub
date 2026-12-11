@@ -32,6 +32,25 @@ import mcpregistry  # PT-20261110-01：源 / 目录 / server.json 映射（纯�
 #: 但**云元数据端点任何场景都拒**（`outbound` 里硬编码，不受本开关影响）。
 MCP_ALLOW_PRIVATE = os.getenv("HUB_MCP_ALLOW_PRIVATE", "1").strip().lower() not in (
     "0", "false", "no", "off")
+
+def _acl_global_mode(raw=None) -> str:
+    """T-16：全局 ACL 模式（区别于逐规则 `effect`，见 `_acl_effect`）。
+
+    * `shadow`（**默认**，第一阶段）：现行放行/拒绝决定不变，只多记一条盘点事件；
+    * `enforce`（第二阶段预留，本单不启用为默认）：零命中改为默认拒绝；
+    * `allow`：旧行为（不盘点、不改决定），留作显式回退位。
+    未设/空/无法识别一律折算 `shadow` —— 默认值必须与第一阶段口径一致，
+    不能因为手滑写错一个词就静默翻转成 enforce 或退回无盘点。
+    """
+    v = (os.getenv("MCP_ACL_MODE", "shadow") if raw is None else raw)
+    v = str(v or "shadow").strip().lower()
+    return v if v in ("shadow", "enforce", "allow") else "shadow"
+
+
+#: T-16 第一阶段开关。导入时读一次（与 `MCP_ALLOW_PRIVATE` 同风格）；
+#: 运行时以 `_current_acl_mode()` 归一化后再用，测试可直接改本模块变量。
+MCP_ACL_MODE = _acl_global_mode()
+ACL_MODES = ("shadow", "enforce", "allow")
 from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel
 
@@ -151,9 +170,7 @@ def _resolve_acl(rows: list, server_id: str, tool: str) -> Tuple[bool, str, List
     同一份数据的判定结果就会**翻面**（deny 抢先 = 原本放行的 agent 直接 403）。
     那是"优先级 = 插入顺序"的隐藏语义，实测复现过，故改为显式 deny 优先。
     """
-    covering = [r for r in rows
-                if (not r["server_id"] or r["server_id"] == server_id)
-                and fnmatch.fnmatch(tool, r["tool_pattern"] or "")]
+    covering = _acl_covering(rows, server_id, tool)
     if not covering:
         if not rows:
             return True, "无规则行：默认放行（首次接入零摩擦）", []
@@ -176,6 +193,116 @@ def _acl_effect(row: dict) -> str:
     return "shadow" if v == "shadow" else "enforce"
 
 
+def _current_acl_mode() -> str:
+    """运行时全局模式：模块变量为准（测试 monkeypatch 它即可），归一化兜底。"""
+    return _acl_global_mode(MCP_ACL_MODE)
+
+
+def _acl_covering(rows: list, server_id: str, tool: str) -> list:
+    """覆盖本 server/tool 的规则行（不限 effect）。
+
+    这是全文件**唯一**的 fnmatch 匹配入口（`test_no_duplicate_acl_implementation` 钉着）：
+    `_resolve_acl` 与全局盘点的 rule_hit 都走这里，不许各抄一份匹配式。
+    """
+    return [r for r in rows
+            if (not r["server_id"] or r["server_id"] == server_id)
+            and fnmatch.fnmatch(tool, r["tool_pattern"] or "")]
+
+
+def _shadow_record_view(rec) -> Optional[Dict[str, Any]]:
+    """把一条盘点记录（db 行 / detail dict / 直传 dict）归一成聚合视图。
+
+    纯函数：不碰 db。识别 `detail` 为 JSON 字符串或 dict 两种形态；
+    `rule_hit` 缺失时由 `rules/shadow_rules` 是否非空推断——**有规则覆盖即不算零命中**。
+    """
+    if rec is None:
+        return None
+    try:
+        outer = dict(rec)
+    except Exception:  # noqa: BLE001
+        return None
+    detail: Dict[str, Any] = {}
+    raw = outer.get("detail")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            detail = parsed if isinstance(parsed, dict) else {}
+        except Exception:  # noqa: BLE001
+            detail = {}
+    elif isinstance(raw, dict):
+        detail = raw
+    merged = {**outer, **detail}
+    subject = str(outer.get("subject") or detail.get("subject") or "")
+    subj_server, _, subj_tool = subject.partition("/")
+    server = (merged.get("server_id") or merged.get("server") or merged.get("server_name")
+              or merged.get("name") or subj_server or "")
+    tool = str(merged.get("tool") or subj_tool or "")
+    if "rule_hit" in merged:
+        rule_hit = bool(merged.get("rule_hit"))
+    else:
+        rule_hit = bool(merged.get("rules") or merged.get("shadow_rules")
+                        or merged.get("decided_by"))
+    if "would_deny" in merged:
+        would_deny = bool(merged.get("would_deny"))
+    elif "global_would_deny" in merged:
+        would_deny = bool(merged.get("global_would_deny"))
+    elif "shadow_would_deny" in merged:
+        would_deny = bool(merged.get("shadow_would_deny"))
+    else:
+        would_deny = str(outer.get("status") or "") == "would_deny"
+    return {"server_id": str(server), "server": str(server), "tool": tool,
+            "agent_id": str(merged.get("agent_id") or ""),
+            "rule_hit": rule_hit, "would_deny": would_deny}
+
+
+def acl_shadow_report(records=None) -> dict:
+    """T-16 聚合：从 shadow 盘点记录生「无规则命中却放行」清单 + 建议基线行。
+
+    入参 `records` 可直接传记录列表（纯函数路径，L0 用）；为 `None` 时读既有事件面
+    `profile_events` 里 `source='mcp_acl_shadow'` 的行。**只聚合、绝不写规则库**——
+    基线行是供人审的文本（每 server 一行 `tool_pattern=*`），落库须人工走 `POST /mcp/acl`。
+    逐规则 shadow 的 `would_deny`（有规则覆盖）不进零命中清单。
+    """
+    if records is None:
+        try:
+            records = db.query(
+                "SELECT source,subject,status,detail,created_at FROM profile_events"
+                " WHERE source='mcp_acl_shadow' ORDER BY id")
+        except Exception:  # noqa: BLE001  无库/未建表时给空盘点，不炸读方
+            records = []
+    records = list(records or [])
+    agg: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    for rec in records:
+        view = _shadow_record_view(rec)
+        if not view or not view["server_id"]:
+            continue
+        if not view["would_deny"] or view["rule_hit"]:
+            continue
+        key = (view["server_id"], view["tool"], view["agent_id"])
+        row = agg.get(key)
+        if row is None:
+            row = {"server_id": view["server_id"], "server": view["server_id"],
+                   "tool": view["tool"], "agent_id": view["agent_id"],
+                   "rule_hit": False, "would_deny": True, "count": 0}
+            agg[key] = row
+        row["count"] += 1
+    no_rule_hit = [agg[k] for k in sorted(agg)]
+    servers = sorted({r["server_id"] for r in no_rule_hit})
+    baseline_lines = [
+        f"agent_id=* server_id={sid} tool_pattern=* allow=1 effect=enforce"
+        f"  # T-16 shadow 建议基线，人审后手工写入 mcp_acl（勿自动落库）"
+        for sid in servers]
+    mode = _current_acl_mode()
+    return {"mode": mode, "acl_mode": mode,
+            "total_records": len(records),
+            "no_rule_hit": no_rule_hit,
+            "uncovered": no_rule_hit,
+            "allowed_without_rule": no_rule_hit,
+            "servers": servers,
+            "baseline_lines": baseline_lines,
+            "baseline": baseline_lines}
+
+
 def _acl_check(agent_id: Optional[str], server_id: str, tool: str) -> dict:
     """ACL 判定（P2 C2 起**返回决定对象**而不是只抛异常）。
 
@@ -184,6 +311,13 @@ def _acl_check(agent_id: Optional[str], server_id: str, tool: str) -> dict:
       · 另把 `enforce+shadow` 全量算一遍；两者不一致（全量会拒、实际放行）⇒ 记一条
         `mcp_acl_shadow` 的 `would_deny`，供「新规则先跑一段再上任」。
     shadow 规则**只会多说话，不会少拦**：实际为拒时照旧 403。
+
+    T-16 全局盘点（`MCP_ACL_MODE`，默认 `shadow`）：实际放行但**无任何规则覆盖**
+    （不限 effect）时，再记一条同名事件（`kind=no_rule_hit, would_deny=true`），
+    表示「第二阶段翻 default-deny 后此调用将被拒」。命中规则则不记全局
+    `would_deny`（逐规则 shadow 另算）。全局 `enforce` 是第二阶段预留分支：
+    本单默认不走它，只有显式把开关设成 `enforce` 才把零命中翻成 403。
+    两类盘点互斥（零命中 ⇒ 无 shadow 规则可致 would_deny），故每次放行至多一条事件。
     """
     aid = (agent_id or "anon").strip() or "anon"   # 缺省身份折算成 anon，受 `*` 规则约束
     # 改前：`if not agent_id: return` —— agent_id 来自请求体自报，留空即跳过整套 ACL；
@@ -191,23 +325,45 @@ def _acl_check(agent_id: Optional[str], server_id: str, tool: str) -> dict:
     rows = _acl_rows(aid)
     enforced = [r for r in rows if _acl_effect(r) == "enforce"]
     allowed, reason, by = _resolve_acl(enforced, server_id, tool)
+    mode = _current_acl_mode()
+    rule_hit = bool(_acl_covering(rows, server_id, tool))
     decision = {"allowed": allowed, "reason": reason, "rules": by,
-                "shadow_would_deny": False, "shadow_rules": []}
+                "shadow_would_deny": False, "shadow_rules": [],
+                "acl_mode": mode, "mode": mode, "rule_hit": rule_hit,
+                "would_deny": False, "global_would_deny": False}
     if allowed:
+        # 第二阶段预留：显式 enforce 才翻转零命中；默认 shadow 永不进此支。
+        if mode == "enforce" and not rule_hit:
+            raise HTTPException(
+                403, f"ACL 拒绝 {aid} 调用 {server_id}/{tool}：{reason}"
+                     "；MCP_ACL_MODE=enforce 无规则命中默认拒绝")
+        per_rule_would_deny = False
+        s_reason = reason
         shadows = [r for r in rows if _acl_effect(r) == "shadow"]
         if shadows:
             s_allowed, s_reason, s_by = _resolve_acl(rows, server_id, tool)
             if not s_allowed:
+                per_rule_would_deny = True
                 decision["shadow_would_deny"] = True
                 decision["shadow_rules"] = [int(i) for i in s_by]
-                try:
-                    db.log_profile_event(
-                        "mcp_acl_shadow", f"{server_id}/{tool}", "would_deny", None,
-                        detail={"agent_id": aid, "reason": s_reason,
-                                "rules": decision["shadow_rules"],
-                                "actual": "allow（shadow 不拦）"})
-                except Exception:  # noqa: BLE001  记账不得带倒一次真实调用
-                    pass
+        global_would_deny = (mode == "shadow" and not rule_hit)
+        decision["global_would_deny"] = bool(global_would_deny)
+        decision["would_deny"] = bool(per_rule_would_deny or global_would_deny)
+        if mode == "shadow" and decision["would_deny"]:
+            kind = "no_rule_hit" if global_would_deny else "shadow_rule"
+            try:
+                db.log_profile_event(
+                    "mcp_acl_shadow", f"{server_id}/{tool}", "would_deny", None,
+                    detail={"agent_id": aid, "server_id": server_id,
+                            "server": server_id, "tool": tool,
+                            "rule_hit": rule_hit, "would_deny": True,
+                            "global_would_deny": bool(global_would_deny),
+                            "acl_mode": mode, "kind": kind,
+                            "reason": s_reason if per_rule_would_deny else reason,
+                            "rules": decision["shadow_rules"],
+                            "actual": "allow（shadow 不拦）"})
+            except Exception:  # noqa: BLE001  记账不得带倒一次真实调用
+                pass
         return decision
     raise HTTPException(403, f"ACL 拒绝 {aid} 调用 {server_id}/{tool}：{reason}"
                         + (f"（规则 {by}）" if by else ""))
@@ -676,7 +832,11 @@ async def _call_one(body: CallIn) -> dict:
                                      "idempotency_key": idem,
                                      # P2 C2：影子规则「本应拒绝」的可查证据
                                      "acl_shadow_would_deny": (acl_decision or {}).get("shadow_would_deny"),
-                                     "acl_shadow_rules": (acl_decision or {}).get("shadow_rules")})
+                                     "acl_shadow_rules": (acl_decision or {}).get("shadow_rules"),
+                                     # T-16：全局盘点三元组（模式/是否命中/将来是否会拒）
+                                     "acl_mode": (acl_decision or {}).get("acl_mode"),
+                                     "acl_rule_hit": (acl_decision or {}).get("rule_hit"),
+                                     "acl_would_deny": (acl_decision or {}).get("would_deny")})
     # PT-20261110-01 ④「用过的服务器持久化」：成功才计一次，记账失败不倒带调用。
     if out.get("ok"):
         try:

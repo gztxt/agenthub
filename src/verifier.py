@@ -12,15 +12,32 @@
     insufficient 判不了（未知 kind / 产物缺失 / 判据缺失）—— **不是** pass
 
 【返回形状（调用方据此决定重跑还是上报，不解析自然语言）】
-    {"status", "kind", "gaps":[{"id","detail"}…], "repairable", "detail"}
+    {"status", "kind", "gaps":[{"id","detail"}…], "repairable", "detail",
+     "reviewer_same_model"}
 
 【kind 与各自判据】
     nonempty    产物去空白后非空，且不算「自述没做成」/「拒答」/「审核标签」
     json_array  产物（剥围栏后）可解析为 JSON 数组
     contains    产物包含 `expect` 子串
+    artifacts   先过 nonempty 文本门，再委托 `artifact_verify.check` 判产物落地
+                （存在/非空/任务开始后被改）。调用方须传 `files`（+可选 `cwd`/
+                `since`/`prompt`）；`files=None` 时只做文本门并在 detail 里明示
+                未判落地——这是为兼容 runner 的「文本 PASS → artifact overlay」
+                链路：runner 只传 output/expect，落地由其 overlay 用任务行
+                `files` 判，overlay 未跑到之前这里不得冒充已验产物。
+                `files` 显式给出（含空表）则落地结论为准：缺文件 ⇒ fail，
+                无从判定 ⇒ insufficient，绝不放行。
+
+【reviewer_same_model 口径（T-08 同模型自审标注）】
+    对 Leader（拆解）/ judge（评审或判官）/ executor（执行）三方模型名比对：
+    已知模型名 ≥2 且全部相同 ⇒ True；已知 ≥2 且存在相异 ⇒ False；
+    已知 <2 ⇒ None（不编造）。模型名只做去空白+大小写归一，不做别名/前缀
+    推断（`claude/x` 与 `x` 视为不同名）。缺参即未知：拆解调用不回传 Leader
+    实际模型时传 None，计划评审未钉模型时 judge 也传 None。
 
 【与 evidence.py 的关系】同一口径：`insufficient` 不是「没问题」，是「还没判出来」。
-本模块是纯函数，不读盘不打网络不碰 db。
+除 `artifacts` 传文件上下文时委托 `artifact_verify` 读盘外，本模块是纯函数，
+不打网络不碰 db。
 """
 import json
 import re
@@ -38,9 +55,27 @@ def _gap(gid: str, detail: str) -> dict:
 
 
 def _verdict(status: str, kind: str, gaps: Optional[List[dict]] = None,
-             repairable: bool = False, detail: str = "") -> dict:
+             repairable: bool = False, detail: str = "",
+             reviewer_same_model: Optional[bool] = None) -> dict:
     return {"status": status, "kind": kind, "gaps": gaps or [],
-            "repairable": repairable, "detail": detail}
+            "repairable": repairable, "detail": detail,
+            "reviewer_same_model": reviewer_same_model}
+
+
+def _norm_model_name(name) -> Optional[str]:
+    v = re.sub(r"\s+", "", str(name or "")).lower()
+    return v or None
+
+
+def reviewer_same_model(leader_model=None, judge_model=None,
+                        executor_model=None) -> Optional[bool]:
+    """三方同模型自审比对（口径见模块头注）。缺数据返回 None，绝不编造。"""
+    known = [v for v in (_norm_model_name(leader_model),
+                         _norm_model_name(judge_model),
+                         _norm_model_name(executor_model)) if v]
+    if len(known) < 2:
+        return None
+    return len(set(known)) == 1
 
 
 def _strip_fence(text: str) -> str:
@@ -155,11 +190,31 @@ def _verify_contains(output: Optional[str], expect=None) -> Tuple[str, List[dict
     return (STATUS_PASS, [], False, "含要求子串")
 
 
+def _verify_artifacts(output: Optional[str], expect=None, *, files=None,
+                      cwd=None, since=None, prompt=None) -> Tuple[str, List[dict], bool, str]:
+    """写类任务验收：文本门（nonempty）+ 产物落地（artifact_verify.check）。
+
+    `files=None` = 调用方未给文件上下文（runner 主链即此形态）：只判文本门，
+    落地交给 runner 的 artifact overlay，detail 明示未判落地，不冒充已验。
+    `files` 显式给出则落地结论为准（空表 ⇒ insufficient/no_files）。
+    """
+    status, gaps, repairable, detail = _verify_nonempty(output, expect)
+    if status != STATUS_PASS:
+        return (status, gaps, repairable, detail)
+    if files is None:
+        return (STATUS_PASS, [], False,
+                "文本非空；未提供文件上下文（files=None），产物落地未判，由调用方/runner overlay 负责")
+    import artifact_verify as _av  # 懒引入：其余 kind 保持纯函数、零新依赖面
+    r = _av.check(files, cwd=cwd, since=since, prompt=prompt)
+    return (r["status"], r["gaps"], r["repairable"], r["detail"])
+
+
 #: kind → 验证函数 (output, expect) -> (status, gaps, repairable, detail)
 VERIFIERS: Dict[str, object] = {
     "nonempty": _verify_nonempty,
     "json_array": _verify_json_array,
     "contains": _verify_contains,
+    "artifacts": _verify_artifacts,
 }
 
 
@@ -168,18 +223,29 @@ def known_kinds() -> tuple:
 
 
 def verify(kind: Optional[str], *, output: Optional[str] = None,
-           expect: Optional[str] = None) -> dict:
+           expect: Optional[str] = None, files=None, cwd=None, since=None,
+           prompt=None, leader_model=None, judge_model=None,
+           executor_model=None) -> dict:
     """按 kind 验产物。**唯一铁律：判不了（insufficient）绝不放行成 pass。**
 
     未知 kind / 产物缺失 / 判据缺失 ⇒ `insufficient`，永不 `pass`。
+    `artifacts` 额外接受 `files/cwd/since/prompt` 文件上下文（见 `_verify_artifacts`）；
+    三个 `*_model` 参数只用于回填 `reviewer_same_model` 标注，不影响三态结论。
     """
+    rsm = reviewer_same_model(leader_model, judge_model, executor_model)
     fn = VERIFIERS.get(kind or "")
     if fn is None:
         return _verdict(STATUS_INSUFFICIENT, kind or "",
                         [_gap("unknown_kind", "没有 %r 的验证判据" % (kind or ""))],
-                        False, "未知验证 kind，判不了")
+                        False, "未知验证 kind，判不了", reviewer_same_model=rsm)
     if output is None:
         return _verdict(STATUS_INSUFFICIENT, kind,
-                        [_gap("no_output", "执行者未回产物")], False, "没有可验的产物")
-    status, gaps, repairable, detail = fn(output, expect)
-    return _verdict(status, kind, gaps, repairable, detail)
+                        [_gap("no_output", "执行者未回产物")], False, "没有可验的产物",
+                        reviewer_same_model=rsm)
+    if kind == "artifacts":
+        status, gaps, repairable, detail = fn(output, expect, files=files,
+                                              cwd=cwd, since=since, prompt=prompt)
+    else:
+        status, gaps, repairable, detail = fn(output, expect)
+    return _verdict(status, kind, gaps, repairable, detail,
+                    reviewer_same_model=rsm)

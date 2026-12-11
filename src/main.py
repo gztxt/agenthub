@@ -1470,6 +1470,54 @@ async def health(request: Request):
     except Exception as e:  # noqa: BLE001  # 情报字段不得把 /health 打挂
         out["profiles_last_check"] = {"state": "error",
                                      "error": f"{type(e).__name__}: {str(e)[:120]}"}
+    # 判官可观测（T-02）：calls 计数进 /health，静默零判定报 degraded。
+    # mode 只读 chain_judge.MODE（模块级常量，读它不要调判定函数）；
+    # submitted_24h = tasks.submitted_at 近 24h 行数（submitted_at 在过
+    # verifier 时写，AUTO_ACCEPT 时同写 accepted_at；取不到传 None 不编造）。
+    # 纯读、不改 status，异常不得把 /health 打挂。
+    try:
+        import chain_judge as _chain_judge_h
+        import local_judge as _local_judge_h
+        _judge_stats = _local_judge_h.stats()
+        _submitted_24h = None
+        _submitted_err = None
+        try:
+            from datetime import timedelta as _td
+            _cutoff = (datetime.now(timezone.utc) - _td(hours=24)).isoformat()
+            _rows = db.query(
+                "SELECT COUNT(*) AS n FROM tasks WHERE COALESCE(submitted_at,'') >= ?",
+                (_cutoff,))
+            _submitted_24h = int((_rows[0] if _rows else {}).get("n") or 0)
+        except Exception as _e_sub:  # noqa: BLE001
+            _submitted_err = f"{type(_e_sub).__name__}: {str(_e_sub)[:120]}"
+        _judge = healthx.judge_health(
+            _judge_stats, _submitted_24h, mode=getattr(_chain_judge_h, "MODE", None))
+        if _submitted_err and _judge.get("submitted_24h") is None:
+            _judge["submitted_query_error"] = _submitted_err
+        out["judge"] = _judge
+    except Exception as e:  # noqa: BLE001  # 情报字段不得把 /health 打挂
+        out["judge"] = healthx.judge_health(
+            None, None, mode=None)
+        log.warning(f"[health] judge 字段组装失败：{type(e).__name__}: {str(e)[:120]}")
+    # authz 三态接线（T-04 已落地纯函数，本单只接线）：路由表来源为
+    # app.routes 现枚举 (method,path)（main.py 无现成枚举口径可复用；
+    # Route.methods/path 即 Starlette 的声明模板，与 declaration_gaps 约定一致）。
+    # 纯读、不改 status，异常给 insufficient 不许缺省 ok。
+    try:
+        import authz as _authz_h
+        _routes = []
+        for _r in app.routes:
+            _methods = getattr(_r, "methods", None) or ()
+            _path = getattr(_r, "path", None)
+            if not isinstance(_path, str):
+                continue
+            for _m in _methods:
+                _routes.append((_m, _path))
+        out["authz"] = healthx.authz_health(
+            _authz_h.declaration_gaps(_routes), writeauth.enforce_error_count())
+    except Exception as e:  # noqa: BLE001  # 情报字段不得把 /health 打挂
+        out["authz"] = healthx.authz_health(None, None)
+        log.warning(f"[health] authz 字段组装失败：{type(e).__name__}: {str(e)[:120]}")
     if not db_ok:
         out["status"] = "degraded"
     return out

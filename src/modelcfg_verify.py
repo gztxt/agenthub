@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -268,6 +269,62 @@ def drift_report() -> List[dict]:
     return out
 
 
+_DRIFT_SKIP_COUNTS: Dict[str, int] = {}
+_DRIFT_LAST_SIG: Dict[str, str] = {}
+
+
+def _drift_sig(files) -> str:
+    """文件签名：(mtime_ns,size) + 内容 sha256 前16位，按路径排序拼接。
+
+    mtime 变化但内容不变（误触）不算外部改动；内容 hash 变了才算真改动。
+    """
+    parts = []
+    for f in sorted(str(x) for x in (files or [])):
+        try:
+            data = open(f, "rb").read()
+            stat = os.stat(f)
+            h = hashlib.sha256(data).hexdigest()[:16]
+            parts.append("%s|%d|%d|%s" % (f, stat.st_mtime_ns, stat.st_size, h))
+        except OSError:
+            parts.append("%s|missing" % f)
+    return ";".join(parts)
+
+
+def _drift_seen_externally(aid: str, files, want: str, current: str, drift_owned) -> bool:
+    """本轮现值是否被外部改过：在上轮见过的签名之后文件又变了（mtime/hash 变）且现值≠hub 值。
+
+    语义（T-06 第 3 点「在上次巡检后被外部改动」）：必须先有上轮基线签名，
+    本轮签名与之不同才算「巡检间手工改动」⇒ 跳过本轮；签名没再变 ⇒ 放行写回。
+    首轮无基线 ⇒ 记录基线后放行（无从判断何时改的，不无端拖延既有 CCR 重写修复）。
+    取舍：进程内 dict，重启清零 ⇒ 重启后首轮只记基线不跳过；外部恰在重启窗口改文件
+    的互踩面由写后回读与 flock（hub 侧）对冲，此处只防巡检与外部写手来回踩。
+    """
+    cur = str(current or "")
+    if cur == want and not drift_owned:
+        _DRIFT_LAST_SIG.pop(aid, None)
+        _DRIFT_SKIP_COUNTS.pop(aid, None)
+        return False
+    sig = _drift_sig(files)
+    prev = _DRIFT_LAST_SIG.get(aid)
+    if prev is None:
+        _DRIFT_LAST_SIG[aid] = sig
+        return False
+    # 基线来自另一文件集（换 HOME 的 L0 夹具 / 落点增减）⇒ 旧签名不可比，重置为新基线。
+    # 不重置会把上轮残留误判成「巡检间外部改动」恒跳过（2026-12-11 实测：codebuddy 两例连跑即红）。
+    prev_files = {part.split("|", 1)[0] for part in str(prev).split(";") if part}
+    cur_files = {str(x) for x in (files or [])}
+    if prev_files != cur_files:
+        _DRIFT_LAST_SIG[aid] = sig
+        _DRIFT_SKIP_COUNTS.pop(aid, None)
+        return False
+    if sig != prev:
+        _DRIFT_LAST_SIG[aid] = sig
+        _DRIFT_SKIP_COUNTS[aid] = _DRIFT_SKIP_COUNTS.get(aid, 0) + 1
+        return True
+    _DRIFT_SKIP_COUNTS.pop(aid, None)
+    return False
+
+
 def repair_drift(only: Optional[List[str]] = None, dry_run: bool = False) -> dict:
     """把漂移的 agent 配置文件写回 hub 持久化值（用户 09-28 授权，默认开启）。
 
@@ -301,6 +358,12 @@ def repair_drift(only: Optional[List[str]] = None, dry_run: bool = False) -> dic
         except ModelCfgError as e:
             out["skipped"].append({"id": aid, "reason": f"持久化模型 ID 不合法：{e.args[0]}"})
             continue
+        if not dry_run and _drift_seen_externally(aid, files, want, d.get("current") or "",
+                                                  d.get("owned") or {}):
+            out["skipped"].append({"id": aid,
+                                   "reason": "疑似外部写手刚改动，本轮跳过",
+                                   "owned": d.get("owned") or {}})
+            continue
         if dry_run:
             out["repaired"].append({"id": aid, "model": want, "dry_run": True,
                                     "owned": d.get("owned") or {}})
@@ -310,6 +373,9 @@ def repair_drift(only: Optional[List[str]] = None, dry_run: bool = False) -> dic
         except ModelCfgError as e:
             out["skipped"].append({"id": aid, "reason": f"写回失败：{e.args[0]}"})
             continue
+        # 写回成功只清「跳过计数」，保留基线签名：下轮外部再改文件时签名必变 → 仍跳一轮。
+        # （若一并清 sig，基线轮后外部改动会变「首见」直接放行，互踩护栏落空。）
+        _DRIFT_SKIP_COUNTS.pop(aid, None)
         out["repaired"].append({"id": aid, "model": want,
                                 "backups": [a["backup"] for a in res["applied"]],
                                 "owned": d.get("owned") or {}})

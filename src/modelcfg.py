@@ -70,6 +70,7 @@ from modelcfg_writers import *  # noqa: F401,F403
 from modelcfg_writers import _atomic_write, _backup, _home, _now, _read_text  # 私有名
 from modelcfg_writers import _dsh_sync_models  # 私有名：dsh 目录同步
 from modelcfg_writers import _pi_sync_models   # 私有名：pi 目录同步（2026-11-05）
+from modelcfg_writers import _acquire_hub_lock, _release_hub_lock  # 私有名：T-06 flock
 from modelcfg_verify import *  # noqa: F401,F403
 
 # 放宽字符集等于给引号逃逸与 argv 注入开门。
@@ -729,6 +730,57 @@ def _apply_via_magpie(agent_id: str, model: str) -> dict:
             "argv": terminal_argv(agent_id, model), "at": _now()}
 
 
+def _verify_hub_readback(agent_id: str, model: str, spec: dict, writes) -> None:
+    """hub 写后回读（T-06）：逐目标文件读回须包含期望 model 片段，不一致抛 ModelCfgError。
+
+    判据复用 _apply_via_magpie 的回读逻辑（不新发明）：
+      ① 文件文本子串包含 model（bare id 形状兜底：含 bare 或 model 含 got）；
+      ② spec.read() 的 current 与 model 满足 got==model 或 got.endswith(model) 或 model.endswith(got)。
+    pi/codebuddy 的 models.json 是清单型：写入≠默认落点，① 子串仍成立（清单含新 id）。
+    grok 的写面是 [model.ccr-hub].model=model，read() current 同为该 id ⇒ ② 成立。
+    skip-only 的写条目（to==期望值）仍须子串在盘上，与改动与否无关。
+    """
+    write_paths = {str(p) for p, _n, _c in writes}
+    fails = []
+    got_by_file = {}
+    for p, _new, _c in writes:
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            fails.append("%s: 读不回" % p)
+            continue
+        if model in text:
+            continue
+        try:
+            bare = bare_model_id(agent_id, model)
+        except Exception:  # noqa: BLE001
+            bare = ""
+        if bare and bare in text:
+            continue
+        fails.append("%s: 文本不含 %s" % (p, model))
+    try:
+        got = str((spec["read"]() or {}).get("current") or "")
+    except Exception:  # noqa: BLE001
+        got = ""
+    # 清单型 read：current 是第一条 ≠ 默认值，用 catalog_ids 兜（与 drift_report 同口径）
+    try:
+        st = spec["read"]() or {}
+    except Exception:  # noqa: BLE001
+        st = {}
+    catalog_ids_read = st.get("catalog_ids")
+    got_core = got.split("#")[0].strip() if got else ""
+    read_ok = (got == model or got_core == model
+               or (got and (got.endswith(model) or model.endswith(got)))
+               or (got_core and got_core.endswith(model)))
+    if catalog_ids_read is not None and model in [str(x) for x in (catalog_ids_read or [])]:
+        read_ok = True
+    if write_paths and not read_ok:
+        fails.append("%s: 回读 current=%s ≠ 期望 %s" % (agent_id, got or "空", model))
+    if fails:
+        raise ModelCfgError(
+            "hub 写入后回读不一致（未记成功账）：%s" % "; ".join(fails), 502)
+
+
 def apply_model(agent_id: str, model: str) -> dict:
     """落笔：先备份 → 再写 → 再存 Hub 侧。任一步失败即抛错（不半写）。"""
     if not (model or "").strip():
@@ -764,25 +816,36 @@ def apply_model(agent_id: str, model: str) -> dict:
             raise ModelCfgError(
                 f"配置文件不可写：{p}（常见原因是被设了不可变属性或只读挂载；"
                 f"`lsattr {p}` 若见 i 标记，需 `chattr -i {p}` 后才能保存）", 409)
-    backups = [_backup(p, agent_id) for p, _n, _c in writes]
-    hub_from = hub_model(agent_id)
-    applied = []
+    # T-06：hub 写路径跨进程互斥（旁路 flock）。锁在算 diff 之后、备份之前拿，
+    # 覆盖「备份→写→回读」全程；回读不过不记账（set_hub_model/_record_write 在回读后）。
+    # ⚠ 多文件按排序序抢锁（防跨 agent 写同一文件时死锁）；进程退出 flock 自动释放。
+    # magpie 路径（上方 _apply_via_magpie）不加 hub 锁：它在外部进程改同一文件，靠回读+漂移告警对冲。
+    lock_fds = []
     try:
-        for (p, new, changes), bak in zip(writes, backups):
-            # 原子写（v0.13.181）：本行原先是 p.write_text(new, ...)，见 _atomic_write 注释。
-            _atomic_write(p, new)
-            applied.append({"file": str(p), "backup": bak,
-                            "changes": [c for c in changes if c.get("op") != "skip"]})
-    except OSError as e:  # noqa: BLE001
-        # 半写止损：把已写的从备份还原回去，不让配置文件停在半截状态
-        for (p, _n, _c), bak in zip(writes, backups):
-            try:
-                shutil.copy2(bak, p)
-            except OSError:
-                pass
-        raise ModelCfgError(f"写入失败已回滚：{e}", 500) from e
-    set_hub_model(agent_id, model)
-    _record_write(agent_id, hub_from, applied)
+        for p in sorted({p for p, _n, _c in writes}, key=str):
+            lock_fds.append(_acquire_hub_lock(p))
+        backups = [_backup(p, agent_id) for p, _n, _c in writes]
+        hub_from = hub_model(agent_id)
+        applied = []
+        try:
+            for (p, new, changes), bak in zip(writes, backups):
+                _atomic_write(p, new)
+                applied.append({"file": str(p), "backup": bak,
+                                "changes": [c for c in changes if c.get("op") != "skip"]})
+        except OSError as e:  # noqa: BLE001
+            for (p, _n, _c), bak in zip(writes, backups):
+                try:
+                    shutil.copy2(bak, p)
+                except OSError:
+                    pass
+            raise ModelCfgError(f"写入失败已回滚：{e}", 500) from e
+        _verify_hub_readback(agent_id, model, spec, writes)
+        # 回读通过才记账：此前 set_hub_model/_record_write 紧跟写盘，写坏了也记成功账。
+        set_hub_model(agent_id, model)
+        _record_write(agent_id, hub_from, applied)
+    finally:
+        for fd in reversed(lock_fds):
+            _release_hub_lock(fd)
     return {"agent_id": agent_id, "model": model, "mode": "set", "applied": applied,
             "write_mode": WRITE_MODE.get(agent_id, "argv"),
             "argv": terminal_argv(agent_id, model), "at": _now()}

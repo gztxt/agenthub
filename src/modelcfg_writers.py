@@ -12,6 +12,7 @@ import re
 import shutil
 import tempfile
 import time
+import fcntl
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -218,6 +219,47 @@ def _atomic_write(p: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+# ── hub 写前文件锁（T-06，双写手互斥）────────────────────────────────
+_HUB_LOCK_RETRIES = 3
+_HUB_LOCK_INTERVAL_S = 0.1
+
+
+def _lock_path(target: Path) -> Path:
+    return target.with_name(target.name + ".hub.lock")
+
+
+def _acquire_hub_lock(target: Path):
+    """对单目标抢旁路 flock。成功返回 fd（调用方 finally 关闭）；失败抛 ModelCfgError。
+
+    旁路锁文件 `<target>.hub.lock` 刻意不 unlink：删锁文件会让等待者锁到旧 inode、
+    新进者锁到新 inode（经典 unlink 竞态）⇒ 假互斥。保留空文件无害，下次复用同一 inode。
+    flock 语义：进程退出 fd 关闭即自动释放，不依赖 finally。
+    """
+    lp = _lock_path(target)
+    fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        for attempt in range(_HUB_LOCK_RETRIES + 1):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if attempt >= _HUB_LOCK_RETRIES:
+                    raise ModelCfgError(
+                        "配置正被另一写手占用：%s（旁路锁 %s，3 次重试仍抢不到）"
+                        % (target, lp), 409)
+                time.sleep(_HUB_LOCK_INTERVAL_S)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _release_hub_lock(fd) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 # ── 定点改写工具（只动目标 key，绝不整文件重写 / 全局替换）────────────

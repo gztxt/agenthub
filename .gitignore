@@ -14,6 +14,11 @@ data/
 # `git ls-files -- '*.bak-*'`，匹配不到 .bak2- ⇒ 会被误收进提交（v0.13.42 后实测）
 *.bak[0-9]
 *.bak[0-9]-*
+# sed 备份件凭据误提交面：`sed -i` 改 `.env` 时留下的 `.env.sedbak`/`.env.sedbak2`/
+# `.env.sedbak-<时间戳>` 与现役 `.env` 含同一批 token，不匹配 `*.bak-*`（后缀是 sedbak），
+# 曾可被误收进提交 ⇒ 用通用 `*.sedbak*` 兜住整类命名（不是写死单文件名），防同类再漏。
+.env.sedbak*
+*.sedbak*
 *.log
 
 # 仓根误产生的空 sqlite（2026-11-04 实测两个 0 字节 `agents.db`/`hub.db`）：

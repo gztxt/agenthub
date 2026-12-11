@@ -22,7 +22,7 @@
 #   bash scripts/bak_archive.sh            # dry：只报候选与将落点
 #   bash scripts/bak_archive.sh --apply    # 真做（需用户授权；09-24 已授权 PT-20260924-14②）
 #   KEEP=5 bash scripts/bak_archive.sh     # 改保留窗
-set -uo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO=$(pwd)
 APPLY=0; [ "${1:-}" = "--apply" ] && APPLY=1
@@ -42,6 +42,73 @@ BEXPR=(-name '*.bak' -o -name '*.bak-*' -o -name '*.bak[0-9]' -o -name '*.bak[0-
 OUTROOT=${OUTROOT:-/vol1/backups}
 TS=$(date +%Y%m%d_%H%M%S)
 OUT="$OUTROOT/agent-hub-bakclean-$TS"
+
+# ── data 根 DB 备份轮换（T-03，默认 dry-run，零写入）──────────────────
+# 扫描 data/ 根下（maxdepth 1，不下探子目录）的 DB 备份件：
+#   agents.db.bak-* / agents.db.snap-*，以及同前缀的编号变体
+#   agents.db.bak[0-9]* / agents.db.snap[0-9]*（如 .bak2-…）。
+# 策略：按 mtime 保留「最近 2 份 ∪ 7 天内全部」，其余列为待归档。
+# 只有 HUB_BAK_ROTATE=apply 才真正 mv 到 data/_archive/（移动，不删除）；
+# 默认 dry-run 只打印，没有任何写操作（含不创建 data/_archive）。
+# 无论哪种模式都打印：保留数 / 待归档数 / 总字节，并对保留集里
+# mtime 最新那份跑 PRAGMA integrity_check（sqlite3 不可用就如实打印
+# `sqlite3 not available` 并注明未验证，绝不假装通过）。
+rotate_data_db_backups() {
+  local mode="dry-run" apply=0
+  if [ "${HUB_BAK_ROTATE:-}" = "apply" ]; then mode="apply"; apply=1; fi
+  local -a files=() pending=()
+  if [ -d data ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] && files+=("$line")
+    done < <(find data -maxdepth 1 -type f \
+              \( -name 'agents.db.bak-*' -o -name 'agents.db.snap-*' \
+                 -o -name 'agents.db.bak[0-9]*' -o -name 'agents.db.snap[0-9]*' \) \
+              -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+  fi
+  local now cutoff total=0 keep=0 pend=0 keep_bytes=0 pend_bytes=0 idx=0
+  local latest="" f mtime sz
+  now=$(date +%s); cutoff=$((now - 7 * 86400))
+  for f in "${files[@]}"; do
+    mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+    sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+    total=$((total + sz))
+    if [ "$idx" -lt 2 ] || [ "$mtime" -ge "$cutoff" ]; then
+      keep=$((keep + 1)); keep_bytes=$((keep_bytes + sz))
+      if [ -z "$latest" ]; then latest="$f"; fi
+    else
+      pend=$((pend + 1)); pend_bytes=$((pend_bytes + sz)); pending+=("$f")
+    fi
+    idx=$((idx + 1))
+  done
+  printf 'data 根 DB 备份轮换(%s): 保留=%d 待归档=%d 总字节=%d (保留字节=%d 待归档字节=%d)\n' \
+         "$mode" "$keep" "$pend" "$total" "$keep_bytes" "$pend_bytes"
+  if [ "$pend" -gt 0 ]; then
+    printf '待归档清单:\n'; printf '  %s\n' "${pending[@]}"
+  fi
+  # 完整性自证：只对保留集最新一份；不可用就明说，不许假装通过。
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    echo "PRAGMA integrity_check: sqlite3 not available（未验证，不假装通过）"
+  elif [ -z "$latest" ]; then
+    echo "PRAGMA integrity_check: 无保留备份，跳过"
+  else
+    local ic=""
+    ic=$(sqlite3 "$latest" "PRAGMA integrity_check;" 2>&1) || ic="sqlite3_failed"
+    printf 'PRAGMA integrity_check(%s): %s\n' "$latest" "$ic"
+  fi
+  if [ "$apply" -eq 1 ]; then
+    if [ "$pend" -gt 0 ]; then
+      mkdir -p data/_archive
+      local pf
+      for pf in "${pending[@]}"; do
+        mv -- "$pf" data/_archive/
+        echo "已归档: $pf -> data/_archive/"
+      done
+    fi
+  else
+    echo "data 根 DB 备份轮换: dry-run，未移动任何文件（HUB_BAK_ROTATE=apply 才移动到 data/_archive/）"
+  fi
+  return 0
+}
 
 # ── 选候选（与 bak_inventory.sh 同判据）──────────────────────────────
 cands=()
@@ -72,6 +139,9 @@ bytes=0; for f in "${cands[@]}"; do s=$(stat -c %s "$f" 2>/dev/null || echo 0); 
 printf '仓内 .bak 总份数=%s　候选(超出 KEEP=%d 且非 rollback/pre-)=%d　候选字节=%s (%s MB)\n' \
        "$total_all" "$KEEP" "$nc" "$bytes" "$(awk -v b="$bytes" 'BEGIN{printf "%.1f", b/1048576}')"
 printf '归档落点=%s\n' "$OUT"
+# data 根 DB 备份轮换汇总在「无候选提前退出」之前先打（dry-run 零写入），
+# 这样仓内没有 .bak 候选时这段也不会被跳过。
+rotate_data_db_backups
 if [ "$nc" -eq 0 ]; then echo "无候选，无需动作。"; exit 0; fi
 printf '候选样例（前 5）：\n'; printf '  %s\n' "${cands[@]:0:5}"
 

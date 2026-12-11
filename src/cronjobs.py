@@ -21,8 +21,15 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 import db
+import execsem
 
 log = logging.getLogger(__name__)
+
+#: T-07：cron 的 success/fail 原始词从 execsem 词表反查（outcome→raw），
+#: 不再在本文件自创一份字面量 —— 词表改名时这里自动跟随，存进 jobs.last_status 的字符串不变。
+_CRON_BY_OUTCOME = {outcome: raw for raw, outcome in execsem.STATUS_MAP["cron_run"].items()}
+_CRON_OK = _CRON_BY_OUTCOME["ok"]
+_CRON_FAIL = _CRON_BY_OUTCOME["failed"]
 
 router = APIRouter()
 
@@ -149,7 +156,7 @@ async def run_job_now(jid: str):
 async def _fire(job: dict) -> None:
     jid, kind, payload = job["id"], job["kind"], job["payload"]
     t0 = time.monotonic()
-    status, result = "fail", None
+    status, result = _CRON_FAIL, None
     try:
         if kind == "shell":
             argv = shlex.split(payload)
@@ -160,7 +167,7 @@ async def _fire(job: dict) -> None:
                     subprocess.run, argv, capture_output=True, text=True,
                     timeout=SHELL_TIMEOUT)
                 ok = proc.returncode == 0
-                status = "success" if ok else "fail"
+                status = _CRON_OK if ok else _CRON_FAIL
                 result = (proc.stdout or proc.stderr)[:1000]
         elif kind == "agent_prompt":
             agent = job.get("agent_id") or "jcode"
@@ -169,13 +176,13 @@ async def _fire(job: dict) -> None:
                 result = "chat 引擎未就绪"
             else:
                 r = await chat_fn(agent, payload, f"cron-{jid}-{int(t0)}")
-                status = "success" if r.get("success") else "fail"
+                status = _CRON_OK if r.get("success") else _CRON_FAIL
                 result = (r.get("response") or r.get("error"))[:1000]
         elif kind == "http":
             import aiohttp
             async with aiohttp.ClientSession() as s:
                 async with s.get(payload, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                    status = "success" if resp.status < 400 else "fail"
+                    status = _CRON_OK if resp.status < 400 else _CRON_FAIL
                     result = f"HTTP {resp.status}"
     except subprocess.TimeoutExpired:
         result = f"执行超时 {SHELL_TIMEOUT}s"

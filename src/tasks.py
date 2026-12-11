@@ -532,7 +532,7 @@ _RUN_AGG_SQL = """
            SUM(CASE WHEN t.status='blocked' THEN 1 ELSE 0 END) blocked,
            SUM(CASE WHEN t.status='running' THEN 1 ELSE 0 END) running,
            SUM(CASE WHEN t.status='pending' THEN 1 ELSE 0 END) pending,
-           SUM(CASE WHEN t.status IN ('waiting_input','waiting_approval','paused')
+           SUM(CASE WHEN t.status IN (%(parked_in)s)
                     THEN 1 ELSE 0 END) waiting,
            SUM(CASE WHEN t.status='submitted' THEN 1 ELSE 0 END) submitted,
            MIN(t.created_at) created_at, MAX(t.finished_at) finished_at,
@@ -550,7 +550,7 @@ _RUN_AGG_SQL = """
            MAX(t.updated_at) updated_at
     FROM tasks t LEFT JOIN task_runs r ON r.run_id = t.run_id
     GROUP BY t.run_id
-"""
+""" % {"parked_in": ",".join("'%s'" % s for s in _tiers.PARKED_STATUSES)}
 
 #: run 状态判定（唯一定义处，同 `_RUN_AGG_SQL`）。
 _RUN_STATE_SQL = """CASE WHEN a.running > 0 THEN 'running'

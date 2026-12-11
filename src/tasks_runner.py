@@ -36,6 +36,51 @@ import dispatch_artifacts as _dart
 
 log = logging.getLogger(__name__)
 
+
+def set_task_status(run_id, task_id, to, *, why="", sets=None, where_extra=None):
+    """统一状态写入入口（T-07，shadow 优先）。
+
+    先读当前状态用 `tasks_tiers.transition_ok` 校验：
+    · 合法 ⇒ 直接执行 UPDATE；
+    · 非法 + shadow（TASK_SM_ENFORCE 未设或 !=1）⇒ warning 日志 +
+      `task_exec/status_mismatch` 事件留痕（execsem 已登记为 degraded），仍执行 UPDATE（行为不变）；
+    · 非法 + enforce（TASK_SM_ENFORCE=1）⇒ 抛 ValueError，不执行 UPDATE，由调用方处理。
+
+    `sets=[(片段, 参数元组), ...]`：承载原 UPDATE 中 status 以外的列赋值（逐字等价搬运）。
+    `where_extra=(片段, 参数元组)`：追加的 AND 条件（如恢复路径的 `status='running'` 守卫）。
+    行不存在（SELECT 无结果）⇒ frm=None，不校验直接执行（UPDATE 本来也影响 0 行，与原行为一致）。
+    返回 `db.execute` 的影响行数。
+    """
+    rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
+                    (run_id, task_id))
+    frm = rows[0]["status"] if rows else None
+    if frm is not None and not _tiers.transition_ok(frm, to):
+        msg = _tiers.explain(frm, to)
+        if os.getenv("TASK_SM_ENFORCE", "").strip() == "1":
+            raise ValueError("非法状态转移 run=%s task=%s why=%s：%s"
+                             % (run_id, task_id, why, msg))
+        log.warning("[task_sm] shadow 非法转移 run=%s task=%s why=%s：%s",
+                    run_id, task_id, why, msg)
+        try:
+            db.log_profile_event("task_exec", "runner", "status_mismatch", 0,
+                                 trace_id=run_id,
+                                 detail={"task": task_id, "from": frm, "to": to,
+                                         "why": why, "explain": msg})
+        except Exception:  # noqa: BLE001 —— 留痕失败不得带倒任务
+            pass
+    sql = "UPDATE tasks SET status=?"
+    params = [to]
+    for frag, fparams in (sets or []):
+        sql += "," + frag
+        params.extend(fparams)
+    sql += " WHERE run_id=? AND task_id=?"
+    params.extend([run_id, task_id])
+    if where_extra:
+        frag, fparams = where_extra
+        sql += " AND " + frag
+        params.extend(fparams)
+    return db.execute(sql, tuple(params))
+
 # ── T-09A 单文件写类任务快照/恢复（窄版）─────────────────────────────
 # 判据在 dispatch_artifacts.resolve_single_deliverable（deliverable 恰好一个
 # 仓内普通文件）；判据外一律 snapshot_skipped 且不恢复。事件名全部登记在
@@ -453,15 +498,15 @@ def resume_expired_waits(now: Optional[str] = None) -> int:
     resumed_runs = set()
     for r in rows:
         if int(r["wake_count"] or 0) >= _tiers.MAX_WAKES:
-            db.execute("UPDATE tasks SET status='failed',error=?,finished_at=?,updated_at=?"
-                       " WHERE run_id=? AND task_id=?",
-                       ("等待超时（已唤醒 %d 次仍无输入）" % _tiers.MAX_WAKES, now, now,
-                        r["run_id"], r["task_id"]))
+            set_task_status(r["run_id"], r["task_id"], "failed", why="resume_expired_waits:max_wakes",
+                            sets=[("error=?", ("等待超时（已唤醒 %d 次仍无输入）" % _tiers.MAX_WAKES,)),
+                                  ("finished_at=?", (now,)), ("updated_at=?", (now,))])
         else:
-            db.execute("UPDATE tasks SET status='pending',error=NULL,wait_until=NULL,"
-                       "wake_count=COALESCE(wake_count,0)+1,"
-                       "dispatch_seq=COALESCE(dispatch_seq,0)+1,updated_at=?"
-                       " WHERE run_id=? AND task_id=?", (now, r["run_id"], r["task_id"]))
+            set_task_status(r["run_id"], r["task_id"], "pending", why="resume_expired_waits:wake",
+                            sets=[("error=NULL", ()), ("wait_until=NULL", ()),
+                                  ("wake_count=COALESCE(wake_count,0)+1", ()),
+                                  ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                                  ("updated_at=?", (now,))])
             resumed_runs.add(r["run_id"])
     for rid in resumed_runs:
         _start_runner(rid)
@@ -867,8 +912,9 @@ async def _settle_self_failure(run_id: str, row: dict, result: dict, attempts_do
         else:
             # §7-①：复核走**线程**（`to_thread`）而非就地同步调用 —— 否则协程从不 yield，
             # 置下的 `verifying` 在 DB 上没人读得到。
-            db.execute("UPDATE tasks SET status='verifying',verify_started_at=?,updated_at=?"
-                       " WHERE run_id=? AND task_id=?", (_tiers._now(), _tiers._now(), run_id, row["task_id"]))
+            set_task_status(run_id, row["task_id"], "verifying", why="settle_self_failure:verify",
+                            sets=[("verify_started_at=?", (_tiers._now(),)),
+                                  ("updated_at=?", (_tiers._now(),))])
             v0 = asyncio.get_event_loop().time()
             verdict = await asyncio.to_thread(verifier.verify, kind,
                                               output=produced,
@@ -899,12 +945,12 @@ async def _settle_self_failure(run_id: str, row: dict, result: dict, attempts_do
         #   `verdict` 必须 NULL**」，而 P0-b 闸门 `test_verdict_null_on_self_reported_failure`
         #   钉着这一条。所以本条修复**不写 `verdict`**（保持 NULL），复核结论落 `verify_reason`
         #   + `mismatch` 事件 —— 目的（**不再静默**）达到了，且不破别人的契约。
-        db.execute("UPDATE tasks SET status='failed',error=?,verify_reason=?,"
-                   "verify_ms=?,"
-                   "duration_ms=?,spent_ms=?,spent_tokens=?,model=?,finished_at=?,updated_at=?"
-                   " WHERE run_id=? AND task_id=?",
-                   (err, reason, verify_ms, dur, dur, spent_tokens, used_model,
-                    _tiers._now(), _tiers._now(), run_id, row["task_id"]))
+        set_task_status(run_id, row["task_id"], "failed", why="settle_self_failure:fail",
+                        sets=[("error=?", (err,)), ("verify_reason=?", (reason,)),
+                              ("verify_ms=?", (verify_ms,)), ("duration_ms=?", (dur,)),
+                              ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                              ("model=?", (used_model,)), ("finished_at=?", (_tiers._now(),)),
+                              ("updated_at=?", (_tiers._now(),))])
         db.log_profile_event("task_exec", row["agent_id"], event, dur,
                              trace_id=row["trace_id"],
                              detail={"task": row["task_id"], "verify": kind,
@@ -1011,9 +1057,10 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
     """
     # ④ **执行者不自证**：先 verifying，再由 verifier 独立判产物（P0-3 主判据）。
     kind = row.get("verify_kind") or verifier.DEFAULT_KIND
-    db.execute("UPDATE tasks SET status='verifying',spent_ms=?,spent_tokens=?,updated_at=?,"
-               "verify_started_at=? WHERE run_id=? AND task_id=?",
-               (dur, spent_tokens, _tiers._now(), _tiers._now(), run_id, row["task_id"]))
+    set_task_status(run_id, row["task_id"], "verifying", why="verify_and_settle:verify",
+                    sets=[("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                          ("updated_at=?", (_tiers._now(),)),
+                          ("verify_started_at=?", (_tiers._now(),))])
     v0 = asyncio.get_event_loop().time()
     # §7-①：走线程 ⇒ 协程在此 yield，外部读得到 `verifying`
     verdict = await asyncio.to_thread(verifier.verify, kind,
@@ -1091,24 +1138,25 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
                 pass
         need_review = decision["review"]
         if decision["accept"]:
-            db.execute("UPDATE tasks SET status='success',output=?,duration_ms=?,spent_ms=?,"
-                       "spent_tokens=?,model=?,verdict=?,verify_reason=?,verify_ms=?,"
-                       "judge_json=?,submitted_at=?,accepted_at=?,accepted_by=?,"
-                       "finished_at=?,updated_at=?"
-                       " WHERE run_id=? AND task_id=?",
-                       (out, dur, dur, spent_tokens, used_model, verdict["status"], None,
-                        verify_ms, judge_json, _tiers._now(), _tiers._now(), "auto", _tiers._now(), _tiers._now(),
-                        run_id, row["task_id"]))
+            set_task_status(run_id, row["task_id"], "success", why="verify_and_settle:pass",
+                            sets=[("output=?", (out,)), ("duration_ms=?", (dur,)),
+                                  ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                                  ("model=?", (used_model,)), ("verdict=?", (verdict["status"],)),
+                                  ("verify_reason=?", (None,)), ("verify_ms=?", (verify_ms,)),
+                                  ("judge_json=?", (judge_json,)), ("submitted_at=?", (_tiers._now(),)),
+                                  ("accepted_at=?", (_tiers._now(),)), ("accepted_by=?", ("auto",)),
+                                  ("finished_at=?", (_tiers._now(),)), ("updated_at=?", (_tiers._now(),))])
         else:
             # need_review 时这里就是「verifier 过了但判定说答非所问」——原因写进
             # verify_reason（它此时必为 NULL），让复核的人知道**不是** verifier 失败。
             reason = decision["reason"]
-            db.execute("UPDATE tasks SET status='submitted',output=?,duration_ms=?,spent_ms=?,"
-                       "spent_tokens=?,model=?,verdict=?,verify_reason=?,verify_ms=?,"
-                       "judge_json=?,submitted_at=?,updated_at=?"
-                       " WHERE run_id=? AND task_id=?",
-                       (out, dur, dur, spent_tokens, used_model, verdict["status"], reason,
-                        verify_ms, judge_json, _tiers._now(), _tiers._now(), run_id, row["task_id"]))
+            set_task_status(run_id, row["task_id"], "submitted", why="verify_and_settle:review",
+                            sets=[("output=?", (out,)), ("duration_ms=?", (dur,)),
+                                  ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                                  ("model=?", (used_model,)), ("verdict=?", (verdict["status"],)),
+                                  ("verify_reason=?", (reason,)), ("verify_ms=?", (verify_ms,)),
+                                  ("judge_json=?", (judge_json,)), ("submitted_at=?", (_tiers._now(),)),
+                                  ("updated_at=?", (_tiers._now(),))])
         db.log_profile_event("task_exec", row["agent_id"],
                              "success" if (_tiers.AUTO_ACCEPT and not need_review) else "submitted",
                              dur,
@@ -1127,18 +1175,18 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
         # 只对 `repairable` 重试：`insufficient`（未知 kind / 无产物）重跑也不会变好。
         # 次数写进 `attempts` 列并在重跑时把上次的 verify_reason 接进 prompt（否则就是原样再赌）。
         if _tiers.should_retry(verdict["status"], verdict.get("repairable"), attempts_done):
-            db.execute("UPDATE tasks SET status='pending',attempts=?,error=?,verify_reason=?,"
-                       "verdict=?,verify_ms=?,spent_ms=?,spent_tokens=?,model=?,"
-                       "finished_at=NULL,updated_at=?"
-                       " WHERE run_id=? AND task_id=?",
-                       (attempts_done + 1,
-                        ("%s（自动重试 %d/%d，升档 %s）"
-                         % (err, attempts_done + 1, _tiers.MAX_AUTO_RETRY,
-                            _tiers._next_escalation_note(exec_agent, exec_model,
-                                                  attempts_done + 1,
-                                                  row.get("tier"))))[:500],
-                        gaps[:500], verdict["status"], verify_ms, dur, spent_tokens,
-                        used_model, _tiers._now(), run_id, row["task_id"]))
+            set_task_status(run_id, row["task_id"], "pending", why="verify_and_settle:auto_retry",
+                            sets=[("attempts=?", (attempts_done + 1,)),
+                                  ("error=?", (("%s（自动重试 %d/%d，升档 %s）"
+                                                 % (err, attempts_done + 1, _tiers.MAX_AUTO_RETRY,
+                                                    _tiers._next_escalation_note(exec_agent, exec_model,
+                                                                          attempts_done + 1,
+                                                                          row.get("tier"))))[:500],)),
+                                  ("verify_reason=?", (gaps[:500],)),
+                                  ("verdict=?", (verdict["status"],)),
+                                  ("verify_ms=?", (verify_ms,)), ("spent_ms=?", (dur,)),
+                                  ("spent_tokens=?", (spent_tokens,)), ("model=?", (used_model,)),
+                                  ("finished_at=NULL", ()), ("updated_at=?", (_tiers._now(),))])
             db.log_profile_event("task_exec", row["agent_id"], "retry", dur,
                                  trace_id=row["trace_id"],
                                  detail={"task": row["task_id"], "verify": kind,
@@ -1146,12 +1194,12 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
                                          "attempt": attempts_done + 1,
                                          "model": used_model})
             return
-        db.execute("UPDATE tasks SET status='failed',error=?,duration_ms=?,spent_ms=?,"
-                   "spent_tokens=?,model=?,verdict=?,verify_reason=?,"
-                   "finished_at=?,updated_at=?"
-                   " WHERE run_id=? AND task_id=?",
-                   (err, dur, dur, spent_tokens, used_model, verdict["status"], gaps[:500],
-                    _tiers._now(), _tiers._now(), run_id, row["task_id"]))
+        set_task_status(run_id, row["task_id"], "failed", why="verify_and_settle:fail",
+                        sets=[("error=?", (err,)), ("duration_ms=?", (dur,)),
+                              ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                              ("model=?", (used_model,)), ("verdict=?", (verdict["status"],)),
+                              ("verify_reason=?", (gaps[:500],)),
+                              ("finished_at=?", (_tiers._now(),)), ("updated_at=?", (_tiers._now(),))])
         db.log_profile_event("task_exec", row["agent_id"], "fail", dur,
                              trace_id=row["trace_id"],
                              detail={"task": row["task_id"], "verify": kind,
@@ -1166,8 +1214,9 @@ async def _run_task(run_id: str, row: dict):
         pass
     chat_fn = _tiers._ctx.get("chat_fn")
     if not chat_fn:
-        db.execute("UPDATE tasks SET status='failed',error='chat 引擎未就绪',updated_at=? "
-                   "WHERE run_id=? AND task_id=?", (_tiers._now(), run_id, row["task_id"]))
+        set_task_status(run_id, row["task_id"], "failed", why="run_task:no_chat_fn",
+                        sets=[("error=?", ("chat 引擎未就绪",)),
+                              ("updated_at=?", (_tiers._now(),))])
         return
     prompt = await _prepare_prompt(run_id, row)
     if row.get("recovery_note"):
@@ -1193,11 +1242,11 @@ async def _run_task(run_id: str, row: dict):
         # 命中回执 = 上一次生命周期已派发过该外部动作。为杜绝重复对外动作，
         # 不重新派发；首次执行被重启打断时其结果可能已丢失，故落 failed 待人工
         # 按现场核对后决定是否重跑（不静默假装成功、也不静默挂死）。
-        db.execute("UPDATE tasks SET status='failed',error=?,finished_at=?,updated_at=?"
-                   " WHERE run_id=? AND task_id=?",
-                   ("重启恢复：外部动作已派发（command 回执命中），跳过以避免重复对外动作；"
-                    "请核对现场后决定是否重跑", _tiers._now(), _tiers._now(),
-                    run_id, row["task_id"]))
+        set_task_status(run_id, row["task_id"], "failed", why="run_task:command_receipt",
+                        sets=[("error=?", ("重启恢复：外部动作已派发（command 回执命中），跳过以避免重复对外动作；"
+                                            "请核对现场后决定是否重跑",)),
+                              ("finished_at=?", (_tiers._now(),)),
+                              ("updated_at=?", (_tiers._now(),))])
         _restore_existing_snapshot(run_id, row, "failed")
         return
     snap_ctx = _begin_file_snapshot(run_id, row)
@@ -1245,11 +1294,11 @@ async def _run_task(run_id: str, row: dict):
             # §7-②：等待**必须有期限**（旧实现不写期限 ⇒ 无人叫醒就永久悬空）
             deadline = (datetime.now(timezone.utc)
                         + timedelta(seconds=_tiers.WAIT_RESUME_S)).isoformat()
-            db.execute("UPDATE tasks SET status=?,spent_ms=?,spent_tokens=?,model=?,wait_until=?,"
-                       "wake_count=COALESCE(wake_count,0),updated_at=?"
-                       " WHERE run_id=? AND task_id=?",
-                       (waiting, dur, spent_tokens, used_model, deadline, _tiers._now(),
-                        run_id, row["task_id"]))
+            set_task_status(run_id, row["task_id"], waiting, why="run_task:parked",
+                            sets=[("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                                  ("model=?", (used_model,)), ("wait_until=?", (deadline,)),
+                                  ("wake_count=COALESCE(wake_count,0)", ()),
+                                  ("updated_at=?", (_tiers._now(),))])
             db.log_profile_event("task_exec", row["agent_id"], "parked", dur,
                                  trace_id=row["trace_id"],
                                  detail={"task": row["task_id"], "waiting": waiting})
@@ -1257,10 +1306,11 @@ async def _run_task(run_id: str, row: dict):
         # ② 预算：超限一律 failed（不静默放过）。
         over = _tiers.budget_exceeded(row, dur, spent_tokens)
         if over:
-            db.execute("UPDATE tasks SET status='failed',error=?,spent_ms=?,spent_tokens=?,"
-                       "model=?,finished_at=?,updated_at=? WHERE run_id=? AND task_id=?",
-                       ("预算耗尽: " + over, dur, spent_tokens, used_model,
-                        _tiers._now(), _tiers._now(), run_id, row["task_id"]))
+            set_task_status(run_id, row["task_id"], "failed", why="run_task:budget",
+                            sets=[("error=?", ("预算耗尽: " + over,)),
+                                  ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
+                                  ("model=?", (used_model,)), ("finished_at=?", (_tiers._now(),)),
+                                  ("updated_at=?", (_tiers._now(),))])
             db.log_profile_event("task_exec", row["agent_id"], "fail", dur,
                                  trace_id=row["trace_id"],
                                  detail={"task": row["task_id"], "budget": over})
@@ -1299,11 +1349,12 @@ async def _run_task(run_id: str, row: dict):
             _fix_retry_columns(run_id, row["task_id"], exec_model, None, 0, "timeout")
             _finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
-        db.execute("UPDATE tasks SET status='failed',error=?,spent_ms=?,model=NULL,"
-                   "model_sent=?,tokens_estimated=0,last_fail_kind='timeout',"
-                   "finished_at=?,updated_at=? WHERE run_id=? AND task_id=?",
-                   (_err, _tout * 1000, exec_model, _tiers._now(), _tiers._now(),
-                    run_id, row["task_id"]))
+        set_task_status(run_id, row["task_id"], "failed", why="run_task:timeout",
+                        sets=[("error=?", (_err,)), ("spent_ms=?", (_tout * 1000,)),
+                              ("model=NULL", ()), ("model_sent=?", (exec_model,)),
+                              ("tokens_estimated=0", ()), ("last_fail_kind='timeout'", ()),
+                              ("finished_at=?", (_tiers._now(),)),
+                              ("updated_at=?", (_tiers._now(),))])
         db.log_profile_event("task_exec", row["agent_id"], "fail", _tout * 1000,
                              trace_id=row["trace_id"],
                              detail={"task": row["task_id"], "timeout": True,
@@ -1316,9 +1367,9 @@ async def _run_task(run_id: str, row: dict):
                                 row.get("model_planned") or row.get("model_choice")):
             _finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
-        db.execute("UPDATE tasks SET status='failed',error=?,finished_at=?,updated_at=?"
-                   " WHERE run_id=? AND task_id=?",
-                   (_err, _tiers._now(), _tiers._now(), run_id, row["task_id"]))
+        set_task_status(run_id, row["task_id"], "failed", why="run_task:exception",
+                        sets=[("error=?", (_err,)), ("finished_at=?", (_tiers._now(),)),
+                              ("updated_at=?", (_tiers._now(),))])
         _finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
 
 
@@ -1355,6 +1406,7 @@ async def _execute_run(run_id: str):
                 if not deps:
                     continue
                 if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
+                    # T-07 声明：blocked→pending 是运维复活（不在 TRANSITIONS 内，终态须无出边），故意直写、不经 set_task_status。
                     db.execute("UPDATE tasks SET status='pending',error=NULL,"
                                "finished_at=NULL,updated_at=? WHERE run_id=? AND task_id=?",
                                (_tiers._now(), run_id, r["task_id"]))
@@ -1405,9 +1457,10 @@ async def _execute_run(run_id: str):
                     continue
                 deps = json.loads(r["deps"] or "[]")
                 if any(status.get(d) in ("failed", "blocked", "cancelled") for d in deps):
-                    db.execute("UPDATE tasks SET status='blocked',error='上游失败',finished_at=?,"
-                               "updated_at=? WHERE run_id=? AND task_id=?",
-                               (_tiers._now(), _tiers._now(), run_id, r["task_id"]))
+                    set_task_status(run_id, r["task_id"], "blocked", why="execute_run:upstream_failed",
+                                    sets=[("error=?", ("上游失败",)),
+                                          ("finished_at=?", (_tiers._now(),)),
+                                          ("updated_at=?", (_tiers._now(),))])
                     status[r["task_id"]] = "blocked"
                     _restore_existing_snapshot(run_id, r, "blocked")
                     continue
@@ -1417,20 +1470,20 @@ async def _execute_run(run_id: str):
                     # 避免与 parked/submitted 的挂起逻辑打架。
                     r_over = _tiers.run_budget_exceeded(run_id)
                     if r_over:
-                        db.execute("UPDATE tasks SET status='failed',error=?,finished_at=?,"
-                                   "updated_at=? WHERE run_id=? AND task_id=?",
-                                   ("run 预算耗尽: " + r_over, _tiers._now(), _tiers._now(),
-                                    run_id, r["task_id"]))
+                        set_task_status(run_id, r["task_id"], "failed", why="execute_run:run_budget",
+                                        sets=[("error=?", ("run 预算耗尽: " + r_over,)),
+                                              ("finished_at=?", (_tiers._now(),)),
+                                              ("updated_at=?", (_tiers._now(),))])
                         db.log_profile_event("task_exec", r.get("agent_id") or "-", "fail", None,
                                              trace_id=r.get("trace_id"),
                                              detail={"task": r["task_id"],
                                                      "run_budget": r_over})
                         continue
-                    db.execute("UPDATE tasks SET status='running',started_at=?,"
-                               "last_progress_at=?,last_cpu_ticks=NULL,updated_at=?"
-                               " WHERE run_id=? AND task_id=?",
-                               (_tiers._now(), _tiers._now(), _tiers._now(),
-                                run_id, r["task_id"]))
+                    set_task_status(run_id, r["task_id"], "running", why="execute_run:dispatch",
+                                    sets=[("started_at=?", (_tiers._now(),)),
+                                          ("last_progress_at=?", (_tiers._now(),)),
+                                          ("last_cpu_ticks=NULL", ()),
+                                          ("updated_at=?", (_tiers._now(),))])
 
                     async def guarded(row=r):
                         async with sem:
@@ -1518,6 +1571,7 @@ async def _execute_run(run_id: str):
                     return
                 if pend:
                     # 依赖既非交付也非失败 ⇒ 真悬挂（正常调度到不了这里）
+                    # T-07 声明：整 run 批量收敛 pending→failed，多行无单任务 frm 可校验，故意直写、不经 set_task_status。
                     db.execute("UPDATE tasks SET status='failed',error='无法调度(疑似悬挂)',"
                                "updated_at=? WHERE run_id=? AND status='pending'", (_tiers._now(), run_id))
                     return
@@ -1649,9 +1703,10 @@ def recover_interrupted_tasks() -> int:
     if not rows and not runs:
         return 0
     for r in rows:
-        db.execute("UPDATE tasks SET status='pending',recovery_note=?,error=NULL,updated_at=?"
-                   " WHERE run_id=? AND task_id=? AND status='running'",
-                   (RECOVERY_NOTE, now, r["run_id"], r["task_id"]))
+        set_task_status(r["run_id"], r["task_id"], "pending", why="recover_interrupted",
+                        sets=[("recovery_note=?", (RECOVERY_NOTE,)), ("error=NULL", ()),
+                              ("updated_at=?", (now,))],
+                        where_extra=("status='running'", ()))
         runs.add(r["run_id"])
     for rid in runs:
         _start_runner(rid)
@@ -1681,9 +1736,10 @@ async def sweep_stale_tasks():
                     else _tiers.TASK_HARD_TIMEOUT_S
                 cutoff = datetime.now(timezone.utc).timestamp() - (budget_s + 120)
                 if started < cutoff:
-                    db.execute("UPDATE tasks SET status='failed',error='超时兜底',finished_at=?,"
-                               "updated_at=? WHERE run_id=? AND task_id=?",
-                               (_tiers._now(), _tiers._now(), r["run_id"], r["task_id"]))
+                    set_task_status(r["run_id"], r["task_id"], "failed", why="sweep_stale:timeout",
+                                    sets=[("error=?", ("超时兜底",)),
+                                          ("finished_at=?", (_tiers._now(),)),
+                                          ("updated_at=?", (_tiers._now(),))])
             # §7-②：等待态自愈（过期唤醒 / 到顶失败）——挂在这里是为了共用这个已有的心跳，
             # 不为等待态另起一个 loop。
             resume_expired_waits()

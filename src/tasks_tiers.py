@@ -66,6 +66,55 @@ SUBMITTED_STATUSES = ("submitted",)
 #: 与 PARKED_STATUSES 区分：parked 是「没有产物、等外部输入」，那种才真该挂起。
 DEP_OK_STATUSES = ("success", "submitted")
 
+# ── 转移表（T-07）────────────────────────────────────────────────────
+# 反推依据：全仓 `UPDATE tasks SET status=` 写点逐一登记（2026-12-11 grep 全量）。
+# 规范转移（主干）在此；两条运维复活**故意不在表内**，留在直写 SQL 并在此声明：
+#   · failed→pending   （tasks.retry_run 人工/自动重跑）
+#   · blocked→pending  （runner blocked 自愈：上游恢复后复活）
+# 理由：任务书硬要求「终态无出边」；把复活写进表会让终态有出边、状态机失去收敛语义。
+# 复活路径若被 shadow 校验扫到，只会记 status_mismatch 留痕，不拦截（见 tasks_runner.set_task_status）。
+#: from → 合法 to 集。终态四项无出边（空 frozenset）。
+TRANSITIONS: dict = {
+    "pending": frozenset({"running", "blocked", "failed", "paused", "cancelled"}),
+    "running": frozenset({"verifying", "pending", "failed",
+                          "waiting_input", "waiting_approval", "paused", "cancelled"}),
+    "verifying": frozenset({"success", "submitted", "failed", "pending", "cancelled"}),
+    "submitted": frozenset({"success", "failed", "cancelled"}),
+    # PARKED 出口以 requeue_waiting 为准（→pending）；另有两条现网事实：
+    # →failed（resume_expired_waits 等待超时收尸）、waiting_*→paused（pause_run 暂停整 run）。
+    # paused 本身即 parked，故 waiting→paused 不违反「parked 只回 pending 或进终态」精神，单列声明。
+    "waiting_input": frozenset({"pending", "failed", "cancelled", "paused"}),
+    "waiting_approval": frozenset({"pending", "failed", "cancelled", "paused"}),
+    "paused": frozenset({"pending", "failed", "cancelled"}),
+    "success": frozenset(),
+    "failed": frozenset(),
+    "blocked": frozenset(),
+    "cancelled": frozenset(),
+}
+
+
+def transition_ok(frm, to) -> bool:
+    """(frm→to) 是否在 TRANSITIONS 内。纯函数，不连库；未知 frm/to 一律 False。"""
+    return to in TRANSITIONS.get(frm, frozenset())
+
+
+def explain(frm, to) -> str:
+    """人话原因。合法时说明合法；非法时给出合法去向（终态/未知态给出对应提示）。"""
+    legal = TRANSITIONS.get(frm)
+    if legal is None:
+        return ("未知状态 %r（不在 TASK_STATUSES）；合法状态：%s"
+                % (frm, ", ".join(TASK_STATUSES)))
+    if to in legal:
+        return "%s → %s 合法" % (frm, to)
+    if not legal:
+        return ("%s → %s 非法：%s 是终态（TERMINAL_STATUSES）无出边；"
+                "合法去向：无（复活须走 retry_run/自愈直写路径）" % (frm, to, frm))
+    if to not in TASK_STATUSES:
+        return ("%s → %r 非法：目标不是合法状态；%s 的合法去向：%s"
+                % (frm, to, frm, ", ".join(sorted(legal))))
+    return ("%s → %s 非法：不在转移表内；合法去向：%s"
+            % (frm, to, ", ".join(sorted(legal))))
+
 #: 无显式 `max_minutes` 的任务的墙钟兜底上限（秒）。档位超时（t2=600s）原被当硬墙 ⇒
 #: 仍在干活的长任务被拦腰砍断（acfcc06995 的 t1：kill 前 4s 心跳 ticks 仍在增长）。
 #: 真止损仍是心跳判据（`HEARTBEAT_STALL_S`=120s，CPU ticks 不增长才杀）。

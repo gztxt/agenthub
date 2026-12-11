@@ -587,7 +587,8 @@ def _norm_accept(v: Any) -> List[dict]:
 
 
 def _validate_dag(items: list, known_agents: set, default_agent: str,
-                  allowed_models: Optional[Dict[str, set]] = None) -> List[dict]:
+                  allowed_models: Optional[Dict[str, set]] = None,
+                  default_verify_kind: Optional[str] = None) -> List[dict]:
     """校验并归一 DAG。
 
     `allowed_models`：`{agent_id: {合法模型 ID}}`，**只校验在册的 agent**。
@@ -639,6 +640,35 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
         # 有产物路径但没有验收条件 ⇒ 自动补一条 artifact 检查（不靠 Leader 记得写）。
         if deliverable and not accept:
             accept = [{"kind": "artifact", "path": deliverable}]
+        # T-08 写类默认验收升级（逐项，优先级：单项显式 > run 级显式非默认 > 机械默认）：
+        #   含 deliverable ⇒ artifacts（产物落地校验）；无 deliverable ⇒ nonempty 并显式记
+        #   weak_verify。run 级传默认 "nonempty" 视为未显式指定（DecomposeIn 默认值不可分辨），
+        #   故须与逐项默认合并判定；显式指定的路径一律不改（兼容铁律）。
+        _explicit_vk = str(it.get("verify_kind") or "").strip()
+        _verify_note = str(it.get("verify_note") or "").strip()[:300]
+        _vk_derived = False
+        if _explicit_vk in verifier.known_kinds():
+            verify_kind_item = _explicit_vk
+            if not _verify_note and verify_kind_item == "nonempty" and not deliverable:
+                _verify_note = "weak_verify(explicit): 显式指定 nonempty 且无 deliverable，长文非空即可通过"
+        elif (default_verify_kind and default_verify_kind != "nonempty"
+              and default_verify_kind in verifier.known_kinds()):
+            verify_kind_item = default_verify_kind
+        elif deliverable:
+            # 推导值：`_create_run` 可被调用方显式 run 级值覆盖（T-08 回归修复）。
+            verify_kind_item = "artifacts"
+            _vk_derived = True
+        else:
+            # 同样是推导值（nonempty 是机械默认，不是谁的显式意图）。
+            # 不打此标记会让「重拆链」丢失 run 级 `contains`：第 2 轮 item 自带
+            # nonempty ⇒ 盖掉 `first.verify_kind=contains` ⇒ stop_reason 变 complete
+            # （`test_task_rounds_l0.test_second_round_stops_at_cap` 的成因）。
+            verify_kind_item = "nonempty"
+            _vk_derived = True
+            if not _verify_note:
+                _verify_note = "weak_verify(default): 无 deliverable，降级 nonempty 验收（长文非空即可通过）"
+        # 自愈：T-08 默认升级标记写进 normalized 项（`_create_run` 据此裁决优先级）；
+        # 注：早前误写成 `it = dict(it, ...)`，只改了循环内局部变量，标记随 append 丢失。
         normalized.append({"id": tid, "task": task_text, "title": title,
                            "action": str(it.get("action") or task_text).strip(),
                            "role": role, "agent_id": agent,
@@ -650,6 +680,9 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
                            "rollback": str(it.get("rollback") or "").strip()[:500],
                            "checkpoint": str(it.get("checkpoint") or "").strip()[:500],
                            "model_class": model_class,
+                           "verify_kind": verify_kind_item,
+                           "verify_note": _verify_note,
+                           "_vk_derived": _vk_derived,
                            "max_minutes": _clamp_minutes(it.get("max_minutes"))})
     for n in normalized:
         for d in n["deps"]:
@@ -735,7 +768,9 @@ def ensure_synthesis(items: List[dict], default_agent: str) -> tuple:
                     "agent_id": default_agent, "deps": list(leaves),
                     "difficulty": 2, "model": None, "pinned_tier": "top",
                     "deliverable": "", "accept": [], "rollback": "",
-                    "checkpoint": "", "model_class": "strong", "max_minutes": 0}]
+                    "checkpoint": "", "model_class": "strong", "max_minutes": 0,
+                    "verify_kind": "nonempty",
+                    "verify_note": "weak_verify(default): 汇总节点无 deliverable，降级 nonempty 验收（长文非空即可通过）"}]
     return out, {"added": True, "id": sid, "deps": leaves}
 
 
@@ -756,6 +791,16 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
         pass
     now = _tiers._now()
     for it in items:
+        # T-08：逐项 verify_kind 落既有列。优先级（T-08 回归修复，2026-12-12）：
+        #   ① 单项显式合法值（调用方/Leader 亲口指定）——最高；
+        #   ② 调用方显式传入的 run 级 verify_kind（`decompose(body.verify_kind)`、
+        #      `tasks_replan` 沿用首项值）——覆盖我们推导出的默认升级，否则调用方
+        #      一指定就被静默改判（`test_task_rounds_l0` 因此红过）；
+        #   ③ 我们推导出的逐项值（含 deliverable ⇒ artifacts）——最弱。
+        _vk = it.get("verify_kind")
+        _derived = bool(it.get("_vk_derived"))
+        if _vk not in verifier.known_kinds() or (_derived and verify_kind):
+            _vk = verify_kind
         db.execute(
             "INSERT INTO tasks(run_id,task_id,trace_id,goal,prompt,agent_id,deps,status,"
             "verify_kind,budget_ms,budget_tokens,difficulty,model_choice,"
@@ -763,7 +808,7 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
             "title,action,role,deliverable,accept_json,rollback,checkpoint,model_class,max_minutes)"
             " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (run_id, it["id"], run_id, goal, it["task"], it["agent_id"],
-             json.dumps(it["deps"]), verify_kind, budget_ms, budget_tokens,
+             json.dumps(it["deps"]), _vk, budget_ms, budget_tokens,
              it.get("difficulty"), it.get("model"),
              it.get("tier"), it.get("model_planned"), it.get("tier_reason"),
              it.get("agent_promoted_from") or "", now, now,
@@ -781,6 +826,22 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
                 1 if auto_rounds else 0,
                 (_tiers.clamp_rounds(max_rounds) if max_rounds is not None else None), now))
     return run_id
+
+
+def _annotate_reviewer_models(items: List[dict], leader_model=None,
+                              judge_model=None) -> None:
+    """T-08 同模型自审标注：逐项写入 `reviewer_same_model` + `reviewer_models`。
+
+    口径见 `verifier.reviewer_same_model`：已知 ≥2 全等⇒True，任一相异⇒False，
+    已知 <2⇒None（不编造）。executor 取单项计划模型（`model`/`model_planned`）；
+    Leader 拆解调用不回传实际模型 ⇒ 传 None；计划评审未钉模型时 judge 也为 None。
+    """
+    for it in items:
+        exe = it.get("model") or it.get("model_planned")
+        it["reviewer_same_model"] = verifier.reviewer_same_model(
+            leader_model, judge_model, exe)
+        it["reviewer_models"] = {"leader": leader_model, "judge": judge_model,
+                                 "executor": exe}
 
 
 def _allowed_models_for(known_agents: set) -> Optional[Dict[str, set]]:
@@ -1140,7 +1201,8 @@ async def decompose(body: DecomposeIn):
                 max_tokens=plan_tokens),
                 timeout=float(os.getenv("PLAN_TIMEOUT_S", "60")))
             items = _validate_dag(_extract_json_array(answer, extract_notes),
-                                  known, default, allowed)
+                                  known, default, allowed,
+                                  default_verify_kind=body.verify_kind)
         except HTTPException:
             raise
         except asyncio.TimeoutError:
@@ -1154,13 +1216,22 @@ async def decompose(body: DecomposeIn):
     #     否则会 dep 到一个已经不是叶子的节点（冗余等待，且掩盖真正缺口）；
     #   · 之前（相对档位层）：叶子才钉最高档，档位层必须看到最终形态。
     if client_plan:
-        items = _validate_dag(items, known, default, allowed)
+        items = _validate_dag(items, known, default, allowed,
+                              default_verify_kind=body.verify_kind)
     items, file_note = serialize_file_overlaps(items)
     # 汇总节点在 try 之外补：它抛错是**我们的** bug，不该被报成「Leader 拆解失败」。
     items, synth = ensure_synthesis(items, default)
     # 2026-11-30：契约机械补齐放在**评审之前** —— 让评审看到真实计划，
     # 而不是报一堆“deliverable 为空”这种确定性可补的 issue（它们会让闸门永远清不了零）。
     items, contract_note = autofill_contracts(items)
+    # T-08：契约补齐后新得 deliverable 的默认项（note 仍为 weak_verify(default)）升级为
+    # artifacts 并清注记；显式 nonempty 项带 weak_verify(explicit)，不在此列（兼容铁律）。
+    for _it in items:
+        if (str(_it.get("deliverable") or "").strip()
+                and _it.get("verify_kind") == "nonempty"
+                and str(_it.get("verify_note") or "").startswith("weak_verify(default)")):
+            _it["verify_kind"] = "artifacts"
+            _it["verify_note"] = ""
     # 2026-11-27（T5）：强制执行者放在这里 —— 两个边界都必须满足：
     #   · 在 `ensure_synthesis` **之后**：汇总节点靠 `pinned_tier=top` 被抬到顶层执行者，
     #     先强制会把汇总也钉成用户选的 a1/a2（实测第一版就出了 `reason=forced` 的汇总节点）；
@@ -1205,6 +1276,10 @@ async def decompose(body: DecomposeIn):
     if body.plan_review:
         brief_for_review = _brief_text(body.goal, context_block, items, agent_note)
         review = await _review_plan(body.goal, brief_for_review, items)
+    # T-08 同模型标注（拆解 Leader 实际模型未回传 ⇒ leader=None；未评/未钉 judge=None）
+    _annotate_reviewer_models(
+        items, leader_model=None,
+        judge_model=(review.get("model") if body.plan_review else None))
     # 2026-11-30（用户令「零提醒才能启动」的落地）：
     # **阻断型** = 可机械判定、可修的结构问题（并行度 / 文件重叠 / 执行者 / 线索不可用 /
     # 评审未跑完）。**建议型** = 评审员对计划的文字意见 —— 它们是开放集合，实测「6→3→6」
@@ -1262,6 +1337,18 @@ async def decompose(body: DecomposeIn):
                                  0, trace_id=run_id, detail=dict(file_note, run=run_id))
         except Exception:  # noqa: BLE001 —— 留痕失败不得让拆解整体失败
             pass
+    try:
+        db.log_profile_event(
+            "task_plan", body.default_agent or "leader", "verify_policy", 0,
+            trace_id=run_id,
+            detail={"run": run_id, "tasks": [
+                {"id": _it.get("id"), "verify_kind": _it.get("verify_kind"),
+                 "verify_note": _it.get("verify_note"),
+                 "reviewer_same_model": _it.get("reviewer_same_model"),
+                 "reviewer_models": _it.get("reviewer_models")}
+                for _it in items]})
+    except Exception:  # noqa: BLE001 —— 留痕失败不得让拆解整体失败
+        pass
     if par_note:
         # 只有真落库的 run 才留痕（dry_run 不写库是既有约定，见 DecomposeIn.dry_run 注释）
         try:

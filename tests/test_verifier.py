@@ -39,7 +39,10 @@ class TestEnum(unittest.TestCase):
         self.assertIn(verifier.DEFAULT_KIND, verifier.known_kinds())
 
     def test_known_kinds_cover_the_three_contract_kinds(self):
-        self.assertEqual({"nonempty", "json_array", "contains"},
+        # 2026-12-12（T-08）：契约新增第 4 种 `artifacts`（写类任务默认验收 → 产物落地
+        # 校验）。原断言写死三种，是「当时枚举即契约」的快照；T-08 落地后随之更新，
+        # 并额外钉住「新增 kind 必须登记」（下方 subset 双向校验，防将来漏登记）。
+        self.assertEqual({"nonempty", "json_array", "contains", "artifacts"},
                          set(verifier.known_kinds()))
 
 

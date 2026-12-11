@@ -586,6 +586,40 @@ def _norm_accept(v: Any) -> List[dict]:
     return out
 
 
+#: 既有汇总标记的两种形态（run_summary.pick_synthesis 同口径）：role 或 t_sum 前缀/id。
+def _is_synth_node(node: dict) -> bool:
+    return (str(node.get("role") or "") == "synthesize"
+            or str(node.get("id") or "").startswith(SYNTH_ID))
+
+
+def _is_leaf_ok(node: dict) -> bool:
+    v = node.get("leaf_ok")
+    return v is True or v == 1 or (isinstance(v, str) and v.strip().lower() in ("1", "true", "yes"))
+
+
+def _orphan_leaves(items: List[dict]) -> List[str]:
+    """最终图上的孤儿叶子：无下游、非汇总、无 leaf_ok 标记的叶子。
+
+    豁免：只有一个叶子时它就是结论出口（run_summary 口径②），不算孤儿；
+    单节点图同理。多个叶子时汇总节点/leaf_ok 之外的叶子即孤儿——它们跑完
+    没有任何节点收口，正是 runner「无法调度（疑似悬挂）」整批强杀的成因之一。
+    """
+    leaves = _leaves(items)
+    if len(leaves) <= 1:
+        return []
+    by_id = {x["id"]: x for x in items}
+    return [lid for lid in leaves
+            if not _is_synth_node(by_id[lid]) and not _is_leaf_ok(by_id[lid])]
+
+
+def _assert_no_orphan_leaves(items: List[dict]) -> None:
+    bad = _orphan_leaves(items)
+    if bad:
+        raise HTTPException(
+            400, "孤儿叶子（无下游且非汇总、未标 leaf_ok）: %s"
+                 "；请让总结/汇总节点 deps 覆盖它们，或给叶子标 leaf_ok=true" % ",".join(bad))
+
+
 def _validate_dag(items: list, known_agents: set, default_agent: str,
                   allowed_models: Optional[Dict[str, set]] = None) -> List[dict]:
     """校验并归一 DAG。
@@ -651,10 +685,24 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
                            "checkpoint": str(it.get("checkpoint") or "").strip()[:500],
                            "model_class": model_class,
                            "max_minutes": _clamp_minutes(it.get("max_minutes"))})
+        if _is_leaf_ok(it):
+            normalized[-1]["leaf_ok"] = True
     for n in normalized:
         for d in n["deps"]:
             if d not in ids:
-                raise HTTPException(400, f"依赖不存在的任务: {n['id']} -> {d}")
+                raise HTTPException(400, f"悬挂依赖（deps 指向不存在的节点）: {n['id']} -> {d}")
+    # 12 满挤占策略（T-12）：满员且多叶子、又没有现成汇总收口时，后续无法追加汇总
+    # 节点（ensure_synthesis 只能静默放弃）⇒ 创建期拒单，报错点名叶子与容量。
+    if len(normalized) >= _tiers.MAX_TASKS:
+        leaves = _leaves(normalized)
+        if len(leaves) > 1 and not any(_is_synth_node(x) for x in normalized):
+            if not all(_is_leaf_ok(x) for x in normalized if x["id"] in leaves):
+                raise HTTPException(
+                    400,
+                    "已达 %d 条上限且有 %d 个叶子（%s），无汇总节点可收口、又不能追加汇总节点"
+                    "；请合并任务或预留汇总格（降到 %d 条内）"
+                    % (_tiers.MAX_TASKS, len(leaves), ",".join(leaves),
+                       _tiers.LEADER_MAXN))
     # Kahn 环检测
     indeg = {n["id"]: len(n["deps"]) for n in normalized}
     children: Dict[str, list] = {n["id"]: [] for n in normalized}
@@ -671,7 +719,8 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
             if indeg[ch] == 0:
                 queue.append(ch)
     if visited != len(normalized):
-        raise HTTPException(400, "检测到循环依赖，已拒绝该 DAG")
+        cyclic = sorted(k for k, v in indeg.items() if v > 0)
+        raise HTTPException(400, "检测到循环依赖，已拒绝该 DAG（环上节点: %s）" % ",".join(cyclic))
     return normalized
 
 
@@ -1158,6 +1207,10 @@ async def decompose(body: DecomposeIn):
     items, file_note = serialize_file_overlaps(items)
     # 汇总节点在 try 之外补：它抛错是**我们的** bug，不该被报成「Leader 拆解失败」。
     items, synth = ensure_synthesis(items, default)
+    # T-12：落库前最终形态再检孤儿叶子。_validate_dag 阶段多叶子合法（汇总还没补），
+    # 只有到这里才能判定「谁被收口、谁是真孤儿」；手动/API 直落库（client_plan /
+    # plan/run）与 LLM 拆解共用本入口，同一把尺。
+    _assert_no_orphan_leaves(items)
     # 2026-11-30：契约机械补齐放在**评审之前** —— 让评审看到真实计划，
     # 而不是报一堆“deliverable 为空”这种确定性可补的 issue（它们会让闸门永远清不了零）。
     items, contract_note = autofill_contracts(items)

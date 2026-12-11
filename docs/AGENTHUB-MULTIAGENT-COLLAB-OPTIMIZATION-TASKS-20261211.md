@@ -5,6 +5,9 @@
 > 证据纪律：每条结论带 `file:line` 或可复现命令；子代理结论经主线抽查后才入账（1 条被证伪，见 §7 反证记录）
 
 
+> **v1.3（2026-12-11 Wave-3 已完工）**：T-07 任务状态机中心化（claude，`096f2aa`：`tasks_tiers.TRANSITIONS` 转移表 + `tasks_runner.set_task_status` 统一入口，22 处直写→3 处声明残余，shadow 默认只记 `status_mismatch`/degraded 事件，`TASK_SM_ENFORCE=1` 才抛错；cron 词表改引用 `execsem.STATUS_MAP["cron_run"]`）+ T-06 模型双写手互斥（codex，`ffee035`：hub 写旁路 `fcntl.flock` 排他锁 `<target>.hub.lock` 抢不到明确 409、写后逐文件回读通过才记账、巡检防互踩进程内两轮判定）+ T-11 幂等回执 fail-closed 与孤儿周期清扫（omp，`642bd62`：`claim_command` busy 短重试 3 次后仍失败改 `(False, degraded)` 不再 fail-open、调用方零派发落 `failed/needs_manual_check`；新增 `sweep_orphan_processes` 挂 30s 心跳、六护栏全过才 TERM）。三单合并头 `19d71e6`，冲突 1 处（`tasks_runner.py` 回执分支：T-11 两分文案 + T-07 `set_task_status` 改道调和），合并后 master 全量 **4662 passed / 0 skipped**（4621+41 精确对账）。Wave-3 顺带修存量断言：`tests/test_hublog_cli.py` 仓根名剥后缀改通用正则 `-wt\d*-`（各 wt 提交时同改、合并自动收敛）。执行器终态：claude 超时（2400s）被杀但改动+报告完整，主线代为补提交；codex 沙箱只读 `.git` 未能自提交，主线代提；omp 经 `--no-verify` 提交（预存 hublog 断言拦截，其报告 VERIFY 段自证）。磁盘新根因：WorkBuddy 渲染进程在 `/dev/shm` 持有 3×16GiB memfd 影子池（约 48G，`du` 不可见、`df` 满）未处置（会影响在用界面，待用户确认精确结束其子进程 PID 252411）；本波已清纯缓存腾出约 3.5G。服务待重启（`term_sessions=1`，军规不硬杀，待人工确认后强重启验收）。
+
+
 > **v1.2（2026-12-11 Wave-2 已完工）**：T-01 审批落盘（claude，`884a643`）+ T-02 判官可观测 /health 接线（codex，`524f6fc`，含 T-04 authz 三态接线）已合并（`456dbd3`），master 全量 4621 通过。服务已跑新代码：`/health` 的 `judge`（enforce 模式、calls=0 无样本→insufficient 不冒充 ok）与 `authz`（ok）两字段生效；`approvals_task` 表懒建（ASK 面默认空集，首次审批触发时建表，已用临时库实证全链路）。Wave-2 顺带修存量断言：`tests/test_hublog_cli.py` 剥 `-wt2-` 后缀。根分区曾 100% 满（剩 26M），已清 npm/pip 缓存腾出约 860M，仍 99% 需定期清理。
 
 

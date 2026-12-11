@@ -4,6 +4,10 @@
 > 方法：4 路子代理只读代码审计（入口鉴权部署 / 终端会话适配 / 任务编排协同 / 记忆技能数据）+ 主线实测抽查 + 联网抓取官方文档对标
 > 证据纪律：每条结论带 `file:line` 或可复现命令；子代理结论经主线抽查后才入账（1 条被证伪，见 §7 反证记录）
 
+
+> **v1.2（2026-12-11 Wave-2 已完工）**：T-01 审批落盘（claude，`884a643`）+ T-02 判官可观测 /health 接线（codex，`524f6fc`，含 T-04 authz 三态接线）已合并（`456dbd3`），master 全量 4621 通过。服务已跑新代码：`/health` 的 `judge`（enforce 模式、calls=0 无样本→insufficient 不冒充 ok）与 `authz`（ok）两字段生效；`approvals_task` 表懒建（ASK 面默认空集，首次审批触发时建表，已用临时库实证全链路）。Wave-2 顺带修存量断言：`tests/test_hublog_cli.py` 剥 `-wt2-` 后缀。根分区曾 100% 满（剩 26M），已清 npm/pip 缓存腾出约 860M，仍 99% 需定期清理。
+
+
 > **v1.1（2026-12-11 Wave-1 已完工）**：用户裁定 T-09 采用 **A 窄版（只覆盖单文件写类）**。Wave-1 四单已由 claude/codex/omp/pi 四执行器在独立 worktree 内按「修复→验证→验收→完成」流水线闭环并合并至 master（`30d87a7`/`6064692`/`15f3f3e`/`94ffab5`，合并头 `2d066de`）：
 > - T-03（claude）：sedbak 入仓面止血 + data 根 DB 备份轮换（dry-run 默认）
 > - T-05（codex）：dataset 入样三字段脱敏 + redact_hits 落库

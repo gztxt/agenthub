@@ -127,23 +127,51 @@ class TestEndToEndFakeInstall(unittest.TestCase):
         exe.write_text("#!/bin/sh\necho selftest-ok \"$@\"\n", encoding="utf-8")
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
         # 本地注册表缓存（fresh，避免任何出网）
-        (self.data / "public_registry_cache.json").write_text(json.dumps({
-            "_cached_at": time.time(),
-            "data": {"meta": {"repo": "test"}, "clis": [{
-                "name": "selftest", "display_name": "Self Test",
-                "version": "1.0.0", "description": "L0 fake app",
-                "category": "test", "entry_point": self.ENTRY,
-                # bundled = 「入口已在 PATH 上，不跑包管理器」；用 npm/pip 会让
-                # 本用例真的去装/卸全局包（生产机上绝对不行），且卸载分支还会
-                # 因为「入口仍在 PATH」按上游设计保留安装态（那是正确行为）。
-                "package_manager": "bundled",
-            }]},
-        }), encoding="utf-8")
+        # 2026-12-12（Wave-4 集成者修）：原实现只写 `public_registry_cache.json`，
+        # 但 `install()`/`get_app()` 走 `catalog()`，对 `_CATALOG_SOURCES` 里**每个
+        # required 源**都要求缓存新鲜（`catalog_cache_fresh`）——`harness` 那份缺失
+        # ⇒ 断言「不出网」失效，实际去拉 hkuds.github.io。三源全写才是真 hermetic。
+        _entry = {"_cached_at": time.time(),
+                  "data": {"meta": {"repo": "test"}, "clis": [{
+                      "name": "selftest", "display_name": "Self Test",
+                      "version": "1.0.0", "description": "L0 fake app",
+                      "category": "test", "entry_point": self.ENTRY,
+                      # bundled = 「入口已在 PATH 上，不跑包管理器」；用 npm/pip 会让
+                      # 本用例真的去装/卸全局包（生产机上绝对不行），且卸载分支还会
+                      # 因为「入口仍在 PATH」按上游设计保留安装态（那是正确行为）。
+                      "package_manager": "bundled",
+                  }]}}
+        for _src in ("harness", "public", "extensions"):
+            (self.data / f"{_src}_registry_cache.json").write_text(
+                json.dumps(_entry), encoding="utf-8")
         self._env = {k: os.environ.get(k) for k in
                      ("HUB_APPS_WORKSPACE", "HUB_APPS_DATA", "PATH")}
         os.environ["HUB_APPS_WORKSPACE"] = str(self.ws)
         os.environ["HUB_APPS_DATA"] = str(self.data)
         os.environ["PATH"] = str(self.bin) + os.pathsep + os.environ.get("PATH", "")
+        # 2026-12-12（Wave-4 集成者修）：本条 `test_full_cycle` 违反本文件头注
+        # 「不出网、不装真包」的承诺——`install()` 会去拉上游三路 registry
+        # （hkuds.github.io / raw.githubusercontent.com）。本机实测这些域名
+        # TCP SYN 无响应，`urllib` 无 connect 超时 ⇒ 用例挂到系统级超时，
+        # 每次全量闸门被拖到 20-40 分钟（2026-12-12 实测三次）。
+        # 处置：把上游常量钉到本地 fixture（file:// 亦可，此处用 127.0.0.1:9 的
+        # 立即拒绝，最快），使 L0 真正 hermetic；产品代码零改动。
+        try:
+            from nanobot.apps.cli import service as _svc
+            self._saved_registry = (
+                _svc.CLI_ANYTHING_REGISTRY_URL,
+                _svc.CLI_ANYTHING_PUBLIC_REGISTRY_URL,
+                _svc.NANOBOT_EXTENSION_REGISTRY_URL,
+                tuple(_svc._CATALOG_SOURCES),
+            )
+            _dead = "http://127.0.0.1:9/registry.json"
+            _svc.CLI_ANYTHING_REGISTRY_URL = _dead
+            _svc.CLI_ANYTHING_PUBLIC_REGISTRY_URL = _dead
+            _svc.NANOBOT_EXTENSION_REGISTRY_URL = _dead
+            _svc._CATALOG_SOURCES = tuple(
+                (n, _dead, base, tr) for (n, _u, base, tr) in _svc._CATALOG_SOURCES)
+        except Exception:  # noqa: BLE001 — 取不到内部常量就不改，宁可慢也不假装
+            self._saved_registry = None
 
     def tearDown(self):
         for k, v in self._env.items():

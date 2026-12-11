@@ -128,3 +128,85 @@ def authz_health(gaps: Optional[Dict[str, Any]], err_count) -> Dict[str, Any]:
         return out
     out["state"] = "ok"
     return out
+
+
+def _int_count(v) -> Optional[int]:
+    """严格 int 计数折叠：bool 不是计数，非 int / 负数一律不可判定（None）。"""
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return v if v >= 0 else None
+
+
+def judge_health(stats: Optional[Dict[str, Any]], submitted_24h,
+                 mode: Optional[str] = None) -> Dict[str, Any]:
+    """T-02：判官调用面折成 /health 可读的三态（纯函数，无 I/O）。
+
+    返回 ``{"state", "mode", "calls", "ok", "fail", "consecutive_fail",
+    "alert", "submitted_24h", "reason"}``（计数不可判定时的占位为 0，与
+    ``authz_health`` 同口径）：
+      · ``insufficient`` —— ``stats`` 为 None / 非 dict / 缺 ``calls`` 键，或任一
+        已给计数不可判定（bool 不是计数）。**缺数据不许缺省 ok**；
+      · ``degraded``     —— ``calls==0`` 且 ``submitted_24h>0``（有提交却零判定
+        = 静默失效，「判不了 != PASS」），或 ``consecutive_fail>=3``，
+        或 ``alert is True``；
+      · ``ok``           —— ``calls>0`` 且无上述告警。
+    ``calls==0`` 且 ``submitted_24h`` 为 0/None 时归 ``insufficient``：从未调用过
+    判官就没有「判官可用」的样本，不能报 ok。``mode`` 先取显式参数，再取
+    ``stats["mode"]``，都没有则 None（纯函数不在这里读 env）。
+    """
+    st = stats if isinstance(stats, dict) else {}
+    mode_out = mode if (isinstance(mode, str) and mode) else (
+        st.get("mode") if isinstance(st.get("mode"), str) and st.get("mode") else None)
+    alert = st.get("alert") is True
+    submitted = _int_count(submitted_24h)
+    out: Dict[str, Any] = {
+        "state": "insufficient",
+        "mode": mode_out,
+        "calls": 0,
+        "ok": 0,
+        "fail": 0,
+        "consecutive_fail": 0,
+        "alert": alert,
+        "submitted_24h": submitted,
+        "reason": None,
+    }
+    if not isinstance(stats, dict) or "calls" not in stats:
+        out["reason"] = ("判官统计不可用（stats 缺失或缺 calls 键），"
+                         "不缺省 ok；submitted_24h=%s" % submitted_24h)
+        return out
+    calls = _int_count(stats.get("calls"))
+    # 已给的计数若不可判定（bool/负数/非 int）=> 数据不可信，不拿占位 0 冒充实测 0。
+    others = {}
+    bad = calls is None
+    for key in ("ok", "fail", "consecutive_fail"):
+        if key in stats:
+            others[key] = _int_count(stats.get(key))
+            bad = bad or others[key] is None
+        else:
+            others[key] = 0
+    if calls is not None:
+        out["calls"] = calls
+    for key, val in others.items():
+        out[key] = val if val is not None else 0
+    if bad:
+        out["reason"] = ("判官统计不可判定（计数须为非负 int，bool 不是计数），"
+                         "不缺省 ok")
+        return out
+    parts = []
+    if calls == 0 and submitted is not None and submitted > 0:
+        parts.append(
+            f"近 24h 已提交 {submitted} 条却零判定（calls=0，判不了≠PASS）")
+    if out["consecutive_fail"] >= 3:
+        parts.append(f"连续失败 {out['consecutive_fail']} 次")
+    if alert:
+        parts.append("判官告警态 alert=true")
+    if parts:
+        out["state"] = "degraded"
+        out["reason"] = "；".join(parts)
+        return out
+    if calls > 0:
+        out["state"] = "ok"
+        return out
+    out["reason"] = ("判官尚无调用样本（calls=0），"
+                     "不足以判 ok；submitted_24h=%s" % submitted_24h)
+    return out

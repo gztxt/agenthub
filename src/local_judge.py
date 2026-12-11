@@ -298,6 +298,23 @@ def status() -> Dict[str, Any]:
     }
 
 
+def stats() -> Dict[str, Any]:
+    """判官计数出口（T-02）：供 /health 组装 judge 字段，键义与 ``status()`` 相同。
+
+    只加键不改既有键义：含 ``calls``/``ok``/``fail``/``consecutive_fail``/``alert``
+    （healthx.judge_health 的输入面）。纯读内存计数，不发请求、不读盘判据。
+    """
+    with _LOCK:
+        st = dict(_STAT)
+    return {
+        "calls": int(st.get("calls") or 0),
+        "ok": int(st.get("ok") or 0),
+        "fail": int(st.get("fail") or 0),
+        "consecutive_fail": int(st.get("consecutive_fail") or 0),
+        "alert": bool(st.get("alert")),
+    }
+
+
 def reset_stats() -> None:
     """清零计数与告警态（测试用；运维也可在排查后重置）。**不清缓存条目**。"""
     with _LOCK:

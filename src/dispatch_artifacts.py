@@ -25,12 +25,13 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
 import threading
 import time
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 #: 仓库根（本文件在 src/ 下）——`work/` 与它同级，且已被 .gitignore 排除。
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -173,3 +174,201 @@ def scope_from(kwargs: Dict[str, Any]) -> Tuple[str, str]:
             rid = rid or rid2
             tid = tid or tid2
     return rid, tid
+
+
+# ── T-09A 单文件写类任务快照/恢复（窄版）─────────────────────────────
+# 范围红线（判据，必须在此钉死，不许放宽）：
+#   只覆盖「deliverable 恰好解析出一个文件路径、且该路径是仓内/work 下
+#   存在的普通文件」。0 个 / ≥2 个 / glob / 目录 / 相对路径 / 仓外路径 /
+#   软链 一律 skipped_out_of_scope——不做快照、也不做恢复，不许兜成空串
+#   去快照/恢复别的路径。本层只提供纯函数（不写 DB、不打事件），事件由
+#   tasks_runner 依据这里返回的 reason 落 execsem 词表。
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 64), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def snapshots_root() -> str:
+    return os.path.join(WORK, "artifacts", "snapshots")
+
+
+def snapshot_path_for(path: str, run_id: Any = "", task_id: Any = "",
+                      root: Optional[str] = None) -> str:
+    base = os.path.join(root or snapshots_root(), _seg(run_id), _seg(task_id))
+    return os.path.join(base, os.path.basename(os.path.abspath(str(path))))
+
+
+def resolve_single_deliverable(deliverable: Any,
+                               root: Optional[str] = None) -> Tuple[str, str]:
+    """把任务 `deliverable` 解析成「恰好一个仓内普通文件」的绝对路径。
+
+    返回 `(path, reason)`：reason=`ok` 时 path 是可快照的绝对路径；
+    其余 reason（empty/multiple_paths/glob/relative_path/outside_root/
+    symlink/missing/not_regular_file）调用方必须记
+    `snapshot=skipped_out_of_scope` 且**不**快照、**不**恢复。
+    路径含空格会被空白切分误判为多路径——窄版宁可漏接也不猜（红线）。
+    """
+    raw = str(deliverable or "").strip()
+    if not raw:
+        return "", "empty"
+    tokens: Optional[List[str]] = None
+    if raw[:1] in "[{":
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return "", "unparseable"
+        if isinstance(parsed, list):
+            if not all(isinstance(x, str) for x in parsed):
+                return "", "unparseable"
+            tokens = [x.strip() for x in parsed if x.strip()]
+        elif isinstance(parsed, dict):
+            one = str(parsed.get("path") or "").strip()
+            tokens = [one] if one else []
+        else:
+            return "", "unparseable"
+    if tokens is None:
+        tokens = [t for t in re.split(r"[\s;,]+", raw) if t]
+    if not tokens:
+        return "", "empty"
+    if len(tokens) != 1:
+        return "", "multiple_paths"
+    tok = tokens[0]
+    if any(c in tok for c in "*?["):
+        return "", "glob"
+    if not os.path.isabs(tok):
+        return "", "relative_path"
+    root_real = os.path.realpath(str(root) if root is not None else ROOT)
+    target_real = os.path.realpath(tok)
+    try:
+        inside = os.path.commonpath([target_real, root_real]) == root_real
+    except ValueError:
+        inside = False
+    if not inside:
+        return "", "outside_root"
+    if os.path.islink(tok):
+        return "", "symlink"
+    if not os.path.exists(tok):
+        return os.path.abspath(tok), "missing"
+    if not os.path.isfile(tok):
+        return "", "not_regular_file"
+    return os.path.abspath(tok), "ok"
+
+
+def snapshot_one_file(path: str, run_id: Any = "", task_id: Any = "",
+                      snapshots_dir: Optional[str] = None) -> Dict[str, Any]:
+    """快照单个已判据通过的文件到 snapshots/<run>/<task>/<basename>（不落 /tmp）。
+
+    返回 `{ok, snap_path, sha256, size, reason}`，不抛异常——快照是补偿
+    手段，失败由调用方记事件后**放行任务**（见 tasks_runner，与 T-11
+    「回执失败不派发」的准入闸语义相反，两码事）。
+    """
+    out: Dict[str, Any] = {"ok": False, "snap_path": "", "sha256": "",
+                           "size": 0, "reason": ""}
+    target = os.path.abspath(str(path or ""))
+    tmp = ""
+    try:
+        if os.path.islink(target) or not os.path.isfile(target):
+            out["reason"] = "not_regular_file"
+            return out
+        sha = _sha256_file(target)
+        dest = snapshot_path_for(target, run_id, task_id, root=snapshots_dir)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = "%s.tmp-%d" % (dest, os.getpid())
+        with open(target, "rb") as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1024 * 64)
+            dst.flush()
+            os.fsync(dst.fileno())
+        os.replace(tmp, dest)
+        tmp = ""
+        out.update({"ok": True, "snap_path": dest, "sha256": sha,
+                    "size": int(os.path.getsize(dest)), "reason": "ok"})
+        return out
+    except Exception as e:  # noqa: BLE001 —— 纯函数层不抛，调用方按 reason 记账
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        out["reason"] = ("%s: %s" % (type(e).__name__, e))[:200]
+        return out
+
+
+def restore_one_file(snap_path: str, target_path: str) -> Dict[str, Any]:
+    """把快照原子写回原路径（同目录临时文件 + `os.replace`），不搬动快照。
+
+    返回 `{ok, sha256_before, sha256_after, sha256, size, reason}`，不抛异常。
+    目标是软链/目录、快照缺失或写回后哈希与快照不一致 ⇒ ok=False。
+    """
+    out: Dict[str, Any] = {"ok": False, "sha256_before": "", "sha256_after": "",
+                           "sha256": "", "size": 0, "reason": ""}
+    snap = os.path.abspath(str(snap_path or ""))
+    target = os.path.abspath(str(target_path or ""))
+    tmp = ""
+    try:
+        if os.path.islink(target) or os.path.isdir(target):
+            out["reason"] = "target_not_regular_file"
+            return out
+        if os.path.islink(snap) or not os.path.isfile(snap):
+            out["reason"] = "snapshot_missing"
+            return out
+        snap_sha = _sha256_file(snap)
+        before = _sha256_file(target) if os.path.isfile(target) else ""
+        parent = os.path.dirname(target)
+        os.makedirs(parent, exist_ok=True)
+        tmp = os.path.join(parent, ".%s.restore-%d.tmp"
+                           % (os.path.basename(target), os.getpid()))
+        with open(snap, "rb") as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1024 * 64)
+            dst.flush()
+            os.fsync(dst.fileno())
+        os.replace(tmp, target)
+        tmp = ""
+        after = _sha256_file(target)
+        out.update({"sha256_before": before, "sha256_after": after,
+                    "sha256": snap_sha, "size": int(os.path.getsize(target)),
+                    "reason": "ok" if after == snap_sha else "sha_mismatch"})
+        out["ok"] = after == snap_sha
+        return out
+    except Exception as e:  # noqa: BLE001
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        out["reason"] = ("%s: %s" % (type(e).__name__, e))[:200]
+        return out
+
+
+def prune_snapshot_runs(keep: int = 20,
+                        snapshots_dir: Optional[str] = None) -> List[str]:
+    """run 收尾清理：按目录 mtime 保留最近 `keep` 个 run 快照目录。
+
+    返回被清理的目录路径列表，不抛异常（单个目录删不动只跳过）。
+    """
+    root = str(snapshots_dir or snapshots_root())
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    entries: List[Tuple[float, str]] = []
+    for name in names:
+        full = os.path.join(root, name)
+        try:
+            if os.path.islink(full) or not os.path.isdir(full):
+                continue
+            entries.append((os.path.getmtime(full), full))
+        except OSError:
+            continue
+    entries.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    removed: List[str] = []
+    for _mtime, full in entries[max(0, int(keep)):]:
+        try:
+            shutil.rmtree(full)
+            removed.append(full)
+        except OSError:
+            continue
+    return removed

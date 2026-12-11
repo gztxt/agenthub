@@ -14,6 +14,7 @@
 
 豁免名单是这里唯一需要逐条给理由的东西 —— 一条"顺手加的白名单"就是永久的洞。
 """
+import collections
 import hmac
 import os
 import threading
@@ -23,6 +24,22 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from starlette.responses import JSONResponse
 
 import approvals
+from logjson import get_logger
+
+#: 结构化审计走本模块 logger（logjson 统一出口，hublog 页读 journal 可见）。
+#: 不顶层 `import hublog`：hublog.py 顶层 import writeauth，循环导入。
+log = get_logger("writeauth")
+
+#: enforce 判定异常计数（T-04）：按 exc_type 分桶，`enforce_error_count()` 返回总数。
+#: 只计次不存正文——异常消息可能含路径参数/凭据片段，不得落账。
+_ENFORCE_ERRS = collections.Counter()
+_ENFORCE_ERR_LOCK = threading.Lock()
+
+
+def enforce_error_count() -> int:
+    """enforce 判定异常累计次数（fail-open 放行但计次，供 healthx 判 degraded）。"""
+    with _ENFORCE_ERR_LOCK:
+        return int(sum(_ENFORCE_ERRS.values()))
 
 WRITE_METHODS: Tuple[str, ...] = ("POST", "PUT", "PATCH", "DELETE")
 
@@ -352,8 +369,24 @@ async def write_gate(request, call_next):
                         method, path, _scopes_parsed, _enabled)
                 else:
                     _ok, _etag, _eneed, _ewhy = True, "read", None, "读方法不受 scope 约束"
-            except Exception:  # noqa: BLE001
+            except Exception as _exc:  # noqa: BLE001
                 _ok, _etag, _eneed, _ewhy = True, "error", None, "enforce 判定异常（fail-open）"
+                # T-04：放行不变，只增加可观测——计数 + 结构化审计（无异常正文）。
+                with _ENFORCE_ERR_LOCK:
+                    _ENFORCE_ERRS[type(_exc).__name__] += 1
+                try:
+                    log.warning(
+                        "authz_enforce_error",
+                        extra={
+                            "event": "authz_enforce_error",
+                            "method": method,
+                            "path": path,
+                            "actor": actor,
+                            "exc_type": type(_exc).__name__,
+                        },
+                    )
+                except Exception:  # noqa: BLE001 —— 审计面失败绝不打断业务
+                    pass
             if not _ok:
                 print(f"[writegate][enforce] 403 need={_eneed} {method} {path} —— {_ewhy}")
                 return JSONResponse({"detail": "该会话没有此操作的 scope 授权",

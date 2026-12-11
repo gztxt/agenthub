@@ -352,3 +352,56 @@ def enforce_verdict(method: str, path: str, scopes, enabled: bool):
     if needed in scopes:
         return True, "would_allow", needed, "会话已持该 scope"
     return False, "deny", needed, "会话缺该 scope"
+
+
+# ── T-04 漏声明自检（纯函数）─────────────────────────────────────────────────
+_WRITE_METHODS_T04 = ("POST", "PUT", "PATCH", "DELETE")
+
+
+def _exempt_pairs_and_patterns():
+    """`EXEMPT_WRITE_ROUTES` 折成 (method,path) 面：精确集 + 模板正则（纯计算）。"""
+    exact = {(m, p) for (_mod, m, p) in EXEMPT_WRITE_ROUTES}
+    pats = [(m, _compile_path(p)) for (_mod, m, p) in EXEMPT_WRITE_ROUTES if "{" in p]
+    return exact, pats
+
+
+def declaration_gaps(routes) -> dict:
+    """漏声明自检（纯函数：不读文件、不连库、不打日志）。
+
+    `routes` = `[(method, path), ...]`，path 可为声明模板（`/api/memory/l1/{mid}`）
+    或运行时具体值（`/api/memory/l1/42`）——豁免与已声明判定都走模板匹配。
+
+    只判写方法（POST/PUT/PATCH/DELETE），GET 等非写方法不计入任何一项。
+    每条写路由三选一（豁免优先于已声明：豁免条目同时在 WRITE_ROUTE_SCOPES
+    登记，如登录端点，归 exempt 才看得出它靠豁免放行）：
+      · 豁免     —— (method,path) 命中 `EXEMPT_WRITE_ROUTES`；
+      · 已声明   —— `scope_for_path` 能反查到 scope（即在 `WRITE_ROUTE_SCOPES`）；
+      · 未声明   —— 两者皆不命中，进 `unscoped`（真缺口：enforce 下放行待补表）。
+
+    返回 `{"declared": n, "unscoped": [path...], "exempt": [path...]}`；
+    两个列表保序去重。畸形条目（非二元组/方法或路径非字符串）跳过，不抛。
+    """
+    ex_exact, ex_pats = _exempt_pairs_and_patterns()
+    declared = 0
+    unscoped: list = []
+    exempt: list = []
+    for item in routes or []:
+        try:
+            method, path = item
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(method, str) or not isinstance(path, str):
+            continue
+        m = method.upper()
+        if m not in _WRITE_METHODS_T04:
+            continue
+        is_ex = (m, path) in ex_exact or any(
+            pm == m and rx.match(path) for pm, rx in ex_pats)
+        if is_ex:
+            if path not in exempt:
+                exempt.append(path)
+        elif scope_for_path(m, path) is not None:
+            declared += 1
+        elif path not in unscoped:
+            unscoped.append(path)
+    return {"declared": declared, "unscoped": unscoped, "exempt": exempt}

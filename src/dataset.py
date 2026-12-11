@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 import db
+from sessions_export import redact_text
 
 SPLITS = ("train", "holdout")
 
@@ -40,6 +41,8 @@ _ITEM_COLUMNS = (
     ("last_verdict", "TEXT"),
     ("last_score", "REAL"),
     ("last_eval_at", "TEXT"),
+    # T-05：入样脱敏命中数（旧行 DEFAULT 0；新行写本次三字段命中总数）
+    ("redact_hits", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 SCHEMA = """
@@ -96,6 +99,25 @@ CREATE TABLE IF NOT EXISTS dataset_versions (
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _redact_field(v):
+    """单字段过 `sessions_export.redact_text`；None 保持 None 不变成空串。"""
+    if v is None:
+        return None, 0
+    return redact_text(v)
+
+
+def _ensure_redact_hits_column() -> None:
+    """懒补 `redact_hits` 列（与 `db._add_column_if_missing` 同款幂等迁移）。
+
+    `ensure_schema` 已在启动期走 `_ITEM_COLUMNS` 补列；这里兜住「没调
+    ensure_schema 就直接 add_item」的存量库，避免 INSERT 时 no such column。
+    """
+    have = {r["name"] for r in db.query("PRAGMA table_info(dataset_items)")}
+    if "redact_hits" not in have:
+        db.execute("ALTER TABLE dataset_items ADD COLUMN redact_hits "
+                   "INTEGER NOT NULL DEFAULT 0")
 
 
 def ensure_schema() -> None:
@@ -194,6 +216,12 @@ def add_item(dataset_id: str, *, split: str, input: str, output: str = "",
 
     - `split` 必须是 train|holdout；已存在同 grain 样本时**沿用原 split**（改即抛）。
     - `grain_key` 缺省用 `{input, trace_id}`；显式给出可表达「同题不同轨迹算同一样本」。
+    - T-05：`input`/`output`/`trajectory` 入库前统一过 `sessions_export.redact_text`，
+      返回值不变（仍是 insert id `int`）；三字段命中总数落 `redact_hits` 列（重复入库
+      沿用原行、不累加）。缺省 `grain_key` 用**脱敏后**的 input 计算，否则同一样本
+      原文/脱敏后形态两次入库会算出不同 `grain_hash` 而重复落行。脱敏幂等依据：
+      `redact_text` 对其 MASK（`<REDACTED-导出脱敏>`）命中 0（实测），已脱敏内容
+      再过一次不变形、命中不虚高。
     """
     if split not in SPLITS:
         raise ValueError("split 必须是 %s，得到 %r" % (SPLITS, split))
@@ -202,6 +230,11 @@ def add_item(dataset_id: str, *, split: str, input: str, output: str = "",
     ds = get_dataset(dataset_id)
     if ds is None:
         raise KeyError("dataset 不存在: %s" % dataset_id)
+    # T-05：先脱敏再算 grain / 落库（三字段同口径，共用现成 redact_text，不新写正则）
+    input, _hits_in = _redact_field(input)
+    output, _hits_out = _redact_field(output)
+    trajectory, _hits_traj = _redact_field(trajectory)
+    redact_hits = _hits_in + _hits_out + _hits_traj
     key = grain_key if grain_key is not None else {"input": input, "trace_id": trace_id}
     gh = grain_hash(ds["grain"], key)
     existing = db.query("SELECT id,split FROM dataset_items"
@@ -212,12 +245,13 @@ def add_item(dataset_id: str, *, split: str, input: str, output: str = "",
                              % (existing[0]["split"], split))
         return existing[0]["id"]
     now = _now()
+    _ensure_redact_hits_column()
     db.execute(
         "INSERT INTO dataset_items(dataset_id,split,grain_hash,input,output,trajectory,"
-        "trace_id,session_id,source_ref,created_at,updated_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "trace_id,session_id,source_ref,created_at,updated_at,redact_hits)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         (dataset_id, split, gh, input, output, trajectory, trace_id, session_id,
-         source_ref, now, now))
+         source_ref, now, now, redact_hits))
     return db.query("SELECT id FROM dataset_items WHERE dataset_id=? AND grain_hash=?",
                     (dataset_id, gh))[0]["id"]
 

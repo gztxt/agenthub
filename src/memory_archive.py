@@ -23,12 +23,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 import db
+import memory
 import tdai_client
+
+try:
+    from retention import _register_memory_sweep
+except ImportError:
+    _register_memory_sweep = None
 
 #: 归档层标识。与 L1/L2/L3 同表不同层——L1 是「被 TDAI 取代的旧便签」，
 #: ARCH 是「在役的统一归档」，混在一层会让两个口径互相冒充（v0.13.160 的教训）。
@@ -51,6 +58,23 @@ MANUAL_SOURCE = "manual"
 
 _CATEGORIES = ("fact", "decision", "constraint", "preference")
 _KINDS = ("distilled", "manual")
+
+
+def _ensure_citation_ref_column() -> None:
+    """为存量 memories 表幂等补 citation_ref 列；NULL 表示未带引用，不回填。"""
+    if not db.is_open():
+        return
+    with db._lock:
+        columns = {row[1] for row in db._conn.execute("PRAGMA table_info(memories)")}
+        if "citation_ref" not in columns:
+            db._conn.execute("ALTER TABLE memories ADD COLUMN citation_ref TEXT")
+            db._conn.commit()
+
+
+_ensure_citation_ref_column()
+
+if _register_memory_sweep is not None:
+    _register_memory_sweep(lambda: memory.sweep_expired_m1(30))
 
 #: agent → 其既有记忆源（memfed.REGISTRY 的 id）。看板矩阵用。
 #: 这是**登记知识**不是派生计算：源 id 与 agent id 的对应关系写在各自的 desc 里
@@ -186,6 +210,7 @@ def _now() -> str:
 
 def submit(content: str, category: str, agent: str, kind: str = "distilled",
            session_id: Optional[str] = None, note: str = "",
+           citation_ref: Optional[Union[dict, str]] = "",
            actor: str = "") -> Dict:
     """统一写入口。返回 {status, id, ...}；status ∈ created|duplicate|superseded。
 
@@ -200,6 +225,20 @@ def submit(content: str, category: str, agent: str, kind: str = "distilled",
     content = (content or "").strip()
     agent = (agent or "").strip()
     kind = (kind or "distilled").strip()
+    if isinstance(citation_ref, dict):
+        citation = citation_ref
+    else:
+        citation_ref = (citation_ref or "").strip()
+        if not citation_ref:
+            citation = {}
+            citation_ref = json.dumps(citation)
+        else:
+            try:
+                citation = json.loads(citation_ref)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    "citation_ref 必须是 JSON，且含 source_id/session_id/task_id 与 summary_hash"
+                ) from e
     if not content:
         raise ValueError("content 不能为空")
     if len(content) > 8000:
@@ -213,10 +252,24 @@ def submit(content: str, category: str, agent: str, kind: str = "distilled",
         raise ValueError("kind=manual 时 agent 必须为 'manual'")
     if agent not in known_agents():
         raise ValueError(f"未知 agent: {agent}；可用值 {known_agents()}")
+    if not isinstance(citation, dict):
+        raise ValueError("M3 晋升必须带 citation_ref（来源会话/任务 id + 摘要 hash）")
+    source_id = str(citation.get("source_id") or citation.get("session_id") or
+                    citation.get("task_id") or "").strip()
+    summary_hash = str(citation.get("summary_hash") or "").strip()
+    if category == "preference" and agent not in (MANUAL_SOURCE, "codex") and (
+            not source_id or not summary_hash):
+        raise ValueError("M3 晋升必须带 citation_ref（来源会话/任务 id + 摘要 hash）")
 
     scrubbed = _scrub(content)
     chash = content_hash(scrubbed)
     sh = simhash(scrubbed)
+
+    with db._lock:
+        columns = {row[1] for row in db._conn.execute("PRAGMA table_info(memories)")}
+        if "citation_ref" not in columns:
+            db._conn.execute("ALTER TABLE memories ADD COLUMN citation_ref TEXT")
+            db._conn.commit()
 
     # ── 3. 精确去重 ──────────────────────────────────────────────────────
     dup = db.query(
@@ -243,9 +296,12 @@ def submit(content: str, category: str, agent: str, kind: str = "distilled",
     with db._lock:
         cur = db._conn.execute(
             "INSERT INTO memories(layer, category, content, source, session_id, status, "
-            "created_at, updated_at, content_hash, simhash, superseded_by, kind) "
-            "VALUES(?,?,?,?,?,'active',?,?,?,?,NULL,?)",
-            (LAYER, category, scrubbed, src, session_id, now, now, chash, sh, kind))
+            "created_at, updated_at, content_hash, simhash, superseded_by, kind, "
+            "citation_ref) "
+            "VALUES(?,?,?,?,?,'active',?,?,?,?,NULL,?,?)",
+            (LAYER, category, scrubbed, src, session_id, now, now, chash, sh, kind,
+             json.dumps({"source_id": source_id, "summary_hash": summary_hash},
+                        ensure_ascii=False)))
         db._conn.commit()
         new_id = int(cur.lastrowid)
     if not new_id:
@@ -268,7 +324,8 @@ def submit(content: str, category: str, agent: str, kind: str = "distilled",
                             "cap": PER_AGENT_CAP})
 
     out = {"status": "superseded" if superseded else "created", "id": new_id,
-           "chars": len(scrubbed), "agent": agent, "kind": kind}
+           "chars": len(scrubbed), "agent": agent, "kind": kind,
+           "citation_ref": {"source_id": source_id, "summary_hash": summary_hash}}
     if superseded:
         out["superseded_ids"] = superseded
     if evicted:
@@ -324,6 +381,9 @@ def list_rows(agent: str = "", category: str = "", q: str = "",
                         or [{"n": 0}])[0]["n"]
     rows = db.query("SELECT * " + where + " ORDER BY id DESC LIMIT ?",
                     tuple(params + [min(max(limit, 1), 200)]))
+    for row in rows:
+        row["memory_layer"] = memory.MEMORY_LAYERS["M3"]
+        row["memory_layer_code"] = "M3"
     return {"memories": rows, "count": len(rows), "total": int(total or 0),
             "total_unfiltered": int(total_unfiltered or 0),
             "limit": min(max(limit, 1), 200), "truncated": int(total or 0) > len(rows)}

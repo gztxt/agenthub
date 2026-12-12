@@ -34,6 +34,68 @@ SCOPES = frozenset({
     "hub.user.admin",
 })
 
+# ── T-24（2026-12-11）用途模板：新签发凭据的默认 scope 单一真源 ──────────────
+# 为什么集中在这里：收敛前「默认全量 SCOPES」散落在 users.py 三处
+# （issue_session / identity_of 的 Basic 分支 / issue_token），改一处必漏两处
+# ——这正是 ADHD 规则 11「发现→分析→全链路修复」要防的缝补。
+# 模板只描述「用途 → 写 scope 集合」，不参与准入判定；enforce_verdict 仍是唯一闸门。
+# 取值只能是 SCOPES 子集；未知模板名一律回落 read-only（fail-closed，不放宽）。
+SCOPE_TEMPLATES = {
+    "read-only": frozenset(),   # 只读：零写 scope（配合 perms 仍有可见面）
+    "agent-manage": frozenset({"hub.agent.write", "hub.task.write"}),  # 起停 agent / 派任务
+    "admin": frozenset(SCOPES),  # 全量：等价 T-24 前的历史行为，只给显式选档
+}
+
+#: 按签发面分档的默认模板（三处调用点见 users.py）：
+#:   token   = 机器令牌，会散落到各工具链客户端配置 ⇒ 默认最小（read-only）；
+#:   session = 浏览器登录会话，既有登录/鉴权用例（test_scope_enforce.py:84）
+#:             钉死「默认全量」⇒ 保持 admin 不变；要收敛须集成者裁决并同步改该用例。
+#:             可通过 HUB_SESSION_SCOPE_TEMPLATE=read-only 先实验，不预先翻默认值。
+#:   basic   = 机器 Basic 身份，无配置映射 ⇒ read-only + 自有面（user_perms 不变）。
+DEFAULT_TOKEN_TEMPLATE = "read-only"
+DEFAULT_SESSION_TEMPLATE = "admin"
+DEFAULT_BASIC_TEMPLATE = "read-only"
+
+
+def scopes_for_template(name):
+    """按用途模板取 scope frozenset；未知/空模板回落 read-only（绝不回落到全量）。"""
+    return SCOPE_TEMPLATES.get(name, SCOPE_TEMPLATES[DEFAULT_TOKEN_TEMPLATE])
+
+
+def basic_scope_map(env_raw=None):
+    """解析 HUB_BASIC_SCOPE_MAP：JSON object，值可为模板名或显式 scope 数组。
+
+    坏 JSON / 非 object ⇒ 空 dict（= 无映射 ⇒ 只读+自有面）。不抛、不回显值。
+    `env_raw` 仅供 L0 夹具注入；生产路径读 os.environ，模块顶层不缓存
+    （Wave-5 事故：模块顶层 os.environ 副作用让测试互相污染）。
+    """
+    import json as _json
+    import os as _os
+    raw = _os.getenv("HUB_BASIC_SCOPE_MAP", "") if env_raw is None else env_raw
+    if not raw:
+        return {}
+    try:
+        val = _json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    return val if isinstance(val, dict) else {}
+
+
+def basic_scopes_for(username, env_raw=None):
+    """Basic 身份注入的 scope：有映射按映射，无映射 ⇒ read-only（空写 scope）。
+
+    「自有面」= 该用户自身 user_perms（users.identity_of 里的 perms 变量）——
+    它只控菜单可见性，本函数不把它转成写 scope（这正是 T-24 要钉的边界）。
+    映射值：模板名（read-only/agent-manage/admin）或显式 scope 数组（只收 SCOPES 已知项）。
+    """
+    val = basic_scope_map(env_raw).get(username)
+    if isinstance(val, str):
+        return scopes_for_template(val)
+    if isinstance(val, list):
+        return frozenset(s for s in val if isinstance(s, str) and s in SCOPES)
+    return scopes_for_template(DEFAULT_BASIC_TEMPLATE)
+
+
 #: 键 = (模块名不含 .py, HTTP 方法, 路由字面量)。路由里的 `{param}` 原样保留。
 #: 113 条 = 2026-11-20 源码实测（v0.13.209 新增 /api/system/shutdown）；加/删端点必须同步本表。
 WRITE_ROUTE_SCOPES = {

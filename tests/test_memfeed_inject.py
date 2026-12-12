@@ -66,6 +66,17 @@ _app.include_router(memory.router)
 C = TestClient(_app)
 
 
+#: 联邦段标题的**稳定部分**。T-20 起标题中段插入了层标签（`[M2/库]`），
+#: 后续若再调标签文案，只需改这个正则而不必改每个用例。
+_FED_HEAD_RE = re.compile(r"^## 其他 Agent 记忆(?: \[M\d/[^\]]+\])?（联邦）$", re.M)
+
+
+def _fed_heading(text: str):
+    """返回注入包里的联邦段标题行（含 `## `，不含尾部换行）；没有则 None。"""
+    m = _FED_HEAD_RE.search(text or "")
+    return m.group(0) if m else None
+
+
 def _strip_doc_and_comments(src: str) -> str:
     """只判**去注释后**的代码：本仓大量「绝不 DELETE」的自律声明写在 docstring 里，
     不过滤会把自律当违规。"""
@@ -208,7 +219,11 @@ class TestG1FedReachesInjection(_Case):
     def test_fed_hits_land_in_context_text(self):
         d = C.get("/api/memory/context",
                   params={"q": "注入通道", "sources": "local,tdai,claude_mem"}).json()
-        self.assertIn("其他 Agent 记忆（联邦）", d["context"])
+        # 段标题只按**正则**认（容忍中段层标签）：T-20 起为 `## 其他 Agent 记忆 [M2/库]（联邦）`。
+        # 绑整串字面量会在每次加标签时假红——那就变成「测试挡住契约演进」而不是「测试守住病灶」。
+        self.assertTrue(_fed_heading(d["context"]), "联邦段标题缺失：%r" % d["context"][:400])
+        self.assertIn("[M2/库]", _fed_heading(d["context"]) or "",
+                      "T-20 契约：联邦段属 M2，标题须带层标签")
         self.assertIn("claude-mem 观察库", d["context"])   # 必须带源标签，可溯源
         self.assertGreater(d["fed"]["chars"], 0)
 
@@ -218,7 +233,9 @@ class TestG1FedReachesInjection(_Case):
                           "fed_top": 1, "fed_chars": 4000})
         self.assertEqual(r.status_code, 200)
         body = r.json()["context"]
-        seg = body.split("## 其他 Agent 记忆（联邦）\n")[-1]
+        head = _fed_heading(body)
+        self.assertTrue(head, "联邦段标题缺失：%r" % body[:400])
+        seg = body.split(head + "\n")[-1]
         n_items = sum(1 for l in seg.splitlines() if l.startswith("- ["))
         # fed_top=1 ⇒ 每路最多 1 条；两路 ⇒ 最多 2 条
         self.assertLessEqual(n_items, 2, "fed_top=1 时每路只应给 1 条：%r" % seg)

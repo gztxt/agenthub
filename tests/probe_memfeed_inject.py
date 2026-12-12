@@ -27,6 +27,7 @@ vitals_loop（那会烧 CLI 探活资源）、不占任何生产端口（只绑 
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import threading
@@ -50,6 +51,12 @@ PORT = int(os.getenv("PROBE_PORT", "3199"))
 # 「CCR」实测五路全中（claude_mem 5 / claude_projects 5 / hermes 5 / grok 3 / workbuddy 1）。
 Q = os.getenv("PROBE_Q", "CCR")
 FED = "local,tdai,claude_mem,claude_projects,workbuddy_memory,grok_memory,hermes_memory"
+
+def _fed_head(ctx: str):
+    """联邦段标题行（容忍 T-20 起的层标签）：`## 其他 Agent 记忆 [M2/库]（联邦）`。"""
+    m = re.search(r"^## 其他 Agent 记忆(?: \[M\d/[^\]]+\])?（联邦）$", ctx or "", re.M)
+    return m.group(0) if m else None
+
 
 _app = FastAPI()
 _app.include_router(memory.router)
@@ -104,9 +111,9 @@ def main():
            and fed.get("chars", 0) > 0,
            f"done={fed.get('done')} 各路命中={hits} fed.chars={fed.get('chars')}")
     _check("①c 注入包含联邦段且带源标签",
-           "其他 Agent 记忆（联邦）" in (d.get("context") or ""),
-           "context 里出现「## 其他 Agent 记忆（联邦）」=%s，带源标签条目数=%d"
-           % ("其他 Agent 记忆（联邦）" in (d.get("context") or ""),
+           _fed_head(d.get("context") or "") is not None,
+           "context 里出现联邦段标题=%s，带源标签条目数=%d"
+           % (_fed_head(d.get("context") or ""),
               sum(1 for l in (d.get("context") or "").splitlines() if l.startswith("- ["))))
     _check("①d 预算/故障必须显式表态（skipped_budget 或 failed 非空或全 ok）",
            bool(fed.get("skipped_budget")) or bool(fed.get("failed"))
@@ -147,9 +154,9 @@ def main():
         tj = json.loads(tool_txt)
         tctx = tj.get("context") or ""
         _check("③d **工具面真拿到联邦**（口子有效；改前必红）",
-               bool((tj.get("fed") or {}).get("sources")) and "其他 Agent 记忆（联邦）" in tctx,
+               bool((tj.get("fed") or {}).get("sources")) and _fed_head(tctx) is not None,
                f"fed.sources={(tj.get('fed') or {}).get('sources')} 含联邦段="
-               f"{'其他 Agent 记忆（联邦）' in tctx} 工具返回 {len(tool_txt)} 字符")
+               f"{_fed_head(tctx) is not None} 工具返回 {len(tool_txt)} 字符")
     except json.JSONDecodeError as e:
         _check("③d **工具面真拿到联邦**（口子有效；改前必红）", False, f"工具返回非 JSON：{e}")
 

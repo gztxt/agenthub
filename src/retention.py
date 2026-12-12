@@ -42,6 +42,14 @@ _LAST_SWEEP: Dict[str, object] = {
     "last_error": None,
 }
 
+_MEMORY_SWEEPS = []
+
+
+def _register_memory_sweep(fn) -> None:
+    """注册记忆层清理钩子；重复注册不叠加，保持 sweep_once 幂等。"""
+    if fn not in _MEMORY_SWEEPS:
+        _MEMORY_SWEEPS.append(fn)
+
 
 def last_sweep_status() -> Dict[str, object]:
     """最近一轮清理的状态（供 /health 读取）。
@@ -119,6 +127,7 @@ def sweep_once() -> Dict[str, int]:
         "profile_events": sweep_profile_events(),
         "term_recordings": sweep_term_recordings(),
     }
+    out["memories_m1"] = sum(int(fn()) for fn in _MEMORY_SWEEPS)
     _LAST_SWEEP["last_ok_at"] = int(time.time())
     _LAST_SWEEP["last_deleted"] = dict(out)
     _LAST_SWEEP["last_error"] = None

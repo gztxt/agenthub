@@ -75,6 +75,14 @@ class FedSource:
     enabled: bool = True
 
 
+def add_memory_layers(items: list) -> None:
+    """给联邦召回补 M2 层标签；上游显式标签优先，缺失时不编造历史。"""
+    for item in items or []:
+        layer = str(item.get("memory_layer") or item.get("layer_label") or "").strip()
+        if not layer:
+            item["memory_layer"] = "M2"
+
+
 #: opencode 源：表结构具备（message/part/session）但 09-26 已判「会话写共享库、不合格
 #: 作派发对象」；记忆检索上同样降级处理——登记不启用，等用户点名再开（禁顺手启用）。
 #: v0.13.28 四新源（用户：「是否是本机所有 agent 的记忆」——不是，所以补齐）：
@@ -802,6 +810,7 @@ def _pack(r) -> Dict:
     if isinstance(r, BaseException):
         return {"ok": False, "count": 0, "items": [],
                 "error": tdai_client.scrub(f"{type(r).__name__}: {r}")[:160]}
+    add_memory_layers(r.get("items") or [])
     return r
 
 

@@ -244,6 +244,19 @@ def _clean_display_name(v) -> str:
     return re.sub(r"\s{2,}", " ", s)
 
 
+def _drop_known_dead(ids) -> set:
+    """T-23：sqlite 兜底只补「在册但网关响应截断」的 ID，登记表死 ID 不补回。
+
+    死名单单一真源在 ``modelgate.KNOWN_DEAD_*``；过滤只作用于 sqlite 来源，
+    网关直返的 api_ids 不动（网关在册即活，登记表过期不许误杀）。
+    """
+    try:
+        import modelgate
+        return {i for i in ids if not modelgate.is_known_dead(i)}
+    except Exception:  # noqa: BLE001 —— 登记表读不到不许让清单整体失效
+        return set(ids)
+
+
 def _fetch_catalog_ids() -> Tuple[set, dict, dict, str]:
     """真去网关拉一次清单。返回 (ids, names, contexts, error)。
 
@@ -275,6 +288,7 @@ def _fetch_catalog_ids() -> Tuple[set, dict, dict, str]:
                 names[mid] = nm
         # 兜底：/v1/models 返回 0 条或明显少于配置时，用 SQLite 补全（SQLite 无名字）
         sqlite_ids, sqlite_err = _fetch_catalog_from_sqlite()
+        sqlite_ids = _drop_known_dead(sqlite_ids)
         contexts = _catalog_contexts()
         if not api_ids:
             # 网关 0 条：SQLite 有就整份用它，没有才如实报"取不到"
@@ -298,6 +312,7 @@ def _fetch_catalog_ids() -> Tuple[set, dict, dict, str]:
     except Exception as e:  # noqa: BLE001 —— 取不到只影响判断，不许打断设置页
         # 异常时退到 SQLite（兜底没有 display_name，dsh 侧回退写 id）
         ids, err = _fetch_catalog_from_sqlite()
+        ids = _drop_known_dead(ids)
         return ids, {}, _catalog_contexts(), (err or f"{type(e).__name__}: {e}")
 
 
@@ -656,6 +671,17 @@ def _apply_via_magpie(agent_id: str, model: str) -> dict:
     """让 magpie 落笔，再用 hub 自己的读取器回读验证（**不信任何一方的自述**）。"""
     import subprocess
     spec = _spec_or_raise(agent_id)
+    # T-23：magpie 私有路径先问死 ID 登记表（不打网络；清单闸在 apply_model 共用）。
+    _bare_m = bare_model_id(agent_id, model)
+    try:
+        import modelgate as _modelgate
+        _is_dead = _modelgate.is_known_dead(_bare_m)
+    except Exception:  # noqa: BLE001
+        _is_dead = False
+    if _is_dead:
+        raise ModelCfgError(
+            f"模型 {_bare_m} 已登记下线（modelgate 死 ID 登记表），拒绝经 magpie 写入；"
+            f"请从下拉里重新选一个在册模型", 409)
     before = ""
     try:
         before = str((spec["read"]() or {}).get("current") or "")
@@ -781,6 +807,27 @@ def _verify_hub_readback(agent_id: str, model: str, spec: dict, writes) -> None:
             "hub 写入后回读不一致（未记成功账）：%s" % "; ".join(fails), 502)
 
 
+def _assert_model_in_catalog(agent_id: str, model: str) -> None:
+    """T-23 共用清单闸：ccr 模式且清单取到时不在册 ⇒ ModelCfgError 409。
+
+    hub 与 magpie 两条写手共用同一判据与现行错误口径（不自造错误类）。
+    清单取不到（checked=False）⇒ 放行并记 warning（维持现口径：取不到 ≠ 没有）。
+    """
+    if WRITE_MODE.get(agent_id) != "ccr":
+        return
+    bare = bare_model_id(agent_id, model)
+    cat = catalog_ids(force=True)
+    if not cat.get("checked"):
+        log.warning("[modelgate] 网关清单取不到（%s），模型 %s 未经清单闸校验即放行（fail-open）",
+                    cat.get("error") or "unknown", bare)
+        return
+    if bare not in (cat.get("ids") or set()):
+        raise ModelCfgError(
+            f"模型 {bare} 不在 CCR 当前清单（{cat.get('size', 0)} 条）中，写下去只会让 agent "
+            f"报 unknown model。请从下拉里重新选一个在册模型；"
+            f"若刚在网关侧新增，等 {int(CATALOG_TTL_S)}s 后再试", 409)
+
+
 def apply_model(agent_id: str, model: str) -> dict:
     """落笔：先备份 → 再写 → 再存 Hub 侧。任一步失败即抛错（不半写）。"""
     if not (model or "").strip():
@@ -789,6 +836,7 @@ def apply_model(agent_id: str, model: str) -> dict:
     # 2026-11-27（S2）：写者收敛。只有显式 MODELCFG_WRITER=magpie 且该 agent 在
     # magpie 的写名单里才走代理；否则逐字走原路径（默认值，生产不变）。
     if writer_mode() == "magpie" and agent_id in MAGPIE_WRITABLE:
+        _assert_model_in_catalog(agent_id, model)
         return _apply_via_magpie(agent_id, model)
     spec = _spec_or_raise(agent_id)
     # ⚠ 顺序要紧：**先让写手做它自己的形状校验，再问清单**。
@@ -799,14 +847,7 @@ def apply_model(agent_id: str, model: str) -> dict:
     # 只拦**明确不在册**的情况；网关取不到清单时放行（不能把"取不到"当成"没有"）。
     # 这条挡的是最常见的"设置好了没用"：存进去的是早已下线的模型 ID，终端照旧注入，
     # agent 报 unknown model —— 而设置页显示"已生效"。
-    cat = catalog_ids(force=True)
-    if cat["checked"] and WRITE_MODE.get(agent_id) == "ccr":
-        bare = bare_model_id(agent_id, model)
-        if bare not in cat["ids"]:
-            raise ModelCfgError(
-                f"模型 {bare} 不在 CCR 当前清单（{cat['size']} 条）中，写下去只会让 agent "
-                f"报 unknown model。请从下拉里重新选一个在册模型；"
-                f"若刚在网关侧新增，等 {int(CATALOG_TTL_S)}s 后再试", 409)
+    _assert_model_in_catalog(agent_id, model)
     for p, _new, _c in writes:
         if not p.exists():
             raise ModelCfgError(f"配置文件不存在，拒绝新建：{p}", 404)

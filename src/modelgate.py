@@ -34,8 +34,10 @@
 - `checked=False`（网关挂了 / 没凭据 / 被 `HUB_MODEL_CATALOG=off` 关掉）
   ⇒ 报 `unknown`，**不判死**。与 `intake` 的 `count=0` vs「那一路挂了」同源。
 - `checked=True` 且某个 ID 不在清单里 ⇒ 真问题，进 `missing`。
-- **不改 `/health` 的 `status`**：网关不可达 ≠ hub 坏了（与 `ccr_gateway` /
-  `code_stale` / `memory_backend` 同一设计意图）。它兑情报，不拦启动。
+- **`/health` 降级（T-23）**：`missing` 非空 ⇒ `health_degraded()` 纯函数判
+  True（check/status 结果带 `degraded` 字段）；清单取不到（unknown/disabled）
+  不降级。接线点在 health 组装处（main.py，不在本单文件面）：集成者合并时
+  加 `if modelgate.health_degraded(out["model_gate"]): out["status"]="degraded"`。
 - 前缀归一：CCR `/v1/models` 给**裸 ID**（`alibaba/x`），而 opencode/omp 侧存
   `ccr/alibaba/x`。比对前剥掉 `ccr/`，否则每条 opencode 记录都是假阳性。
 
@@ -49,6 +51,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Dict, Iterable, Optional
 
 #: 允许的 provider 前缀（剥 `ccr/` 之后的形态）。CCR 清单当前只有 `alibaba/*`；
@@ -65,6 +68,62 @@ def normalize(model: str) -> str:
     if m.startswith("ccr/"):
         m = m[4:]
     return m
+
+# ── 写死 ID 集中登记表（T-23，单一真源）────────────────────────────────
+#: 已知死 ID（归一化后形态；历史见模块头表格）。下线/换代只改这一处：
+#: modelcfg 的 sqlite 清单兜底与 api_models 的兜底合并都只读这里过滤，
+#: 不再各处自带一份死名单。注：`deepseek/deepseek-flash` **不**进此表 ——
+#: 仓内 fixtures 仍把它当在册 ID 用（test_modelcfg MCatalogGuard），且它由
+#: catalog 闸在清单在册时放行/不在册时 409，两头都有判据，进表只会制造假红。
+KNOWN_DEAD_MODELS = frozenset({"minimax-m3:free", "ultra", "qwen3.8-flash"})
+#: 整族已摘除的前缀（2026-11-02 `agnes/*` 整族被上游摘掉）。
+KNOWN_DEAD_PREFIXES = ("agnes/",)
+
+
+def is_known_dead(model: str) -> bool:
+    """这个 ID 是不是登记表里的已知死 ID（纯函数；`ccr/` 前缀先归一）。"""
+    n = normalize(model)
+    if not n:
+        return False
+    if n.startswith(KNOWN_DEAD_PREFIXES):
+        return True
+    return n in KNOWN_DEAD_MODELS
+
+
+#: 写死模型登记表：`configured_models()` 允许出现的**固定标签**（单一真源）。
+#: 新增任何一处写死模型必须同时在这里登记 —— 否则
+#: `tests/test_model_gate_hard_l0.py` 的比对会红（登记表外新增写死 ID）。
+#: 档位成员（`tier/<t>/<i>`）与各 agent 探针（`agent_probe/<name>`）是模式化
+#: 标签，走下面的模式登记，不逐条枚举。
+HARDCODED_MODEL_LABELS = frozenset({
+    "manager", "memory", "memory_fallback", "vitals_rt", "judge",
+    "refscout", "cli_default",
+    "tier/t1/0", "tier/t1/1", "tier/t2/0", "tier/t2/1", "tier/t3/0", "tier/t3/1",
+})
+_TIER_LABEL_RE = re.compile(r"^tier/t\d+/\d+$")
+_AGENT_PROBE_LABEL_RE = re.compile(r"^agent_probe/.+$")
+
+
+def is_registered_hardcoded_label(label: str) -> bool:
+    """标签是否在写死模型登记表内（固定表 ∪ tier/agent_probe 模式）。"""
+    if label in HARDCODED_MODEL_LABELS:
+        return True
+    return bool(_TIER_LABEL_RE.match(label) or _AGENT_PROBE_LABEL_RE.match(label))
+
+
+def health_degraded(res: Optional[dict]) -> bool:
+    """health 降级纯函数：`model_gate.missing` 非空 ⇒ True。
+
+    unknown/disabled（清单取不到）时 missing 为空 ⇒ 不降级（维持 fail-open
+    口径）；只有「清单在册且配置 ID 确定不在册」才降级，与 check() 的
+    missing 口径同源（unknown_prefix 不算）。
+    """
+    return bool(res and res.get("missing"))
+
+
+def health_status(res: Optional[dict]) -> str:
+    """由 gate 结果派生的 health status：missing 非空 ⇒ "degraded"，否则 "ok"。"""
+    return "degraded" if health_degraded(res) else "ok"
 
 
 def configured_models() -> Dict[str, str]:
@@ -190,6 +249,7 @@ def check(catalog: Optional[Iterable[str]] = None,
     norm = {label: normalize(m) for label, m in configured.items()}
     if not checked:
         return {"state": "unknown", "checked": False, "ok": False,
+                "degraded": False,
                 "total": len(norm), "catalog_size": 0, "missing": {},
                 "unknown_prefix": {}, "error": err or "catalog unavailable",
                 "errors": errors}
@@ -200,7 +260,8 @@ def check(catalog: Optional[Iterable[str]] = None,
                       if not v.startswith(_KNOWN_PREFIXES)}
     missing = {k: v for k, v in missing.items() if k not in unknown_prefix}
     return {"state": "missing" if missing else "ok", "checked": True,
-            "ok": not missing, "total": len(norm), "catalog_size": len(ids),
+            "ok": not missing, "degraded": bool(missing),
+            "total": len(norm), "catalog_size": len(ids),
             "missing": missing, "unknown_prefix": unknown_prefix,
             "error": "", "errors": errors}
 
@@ -214,6 +275,7 @@ def status(catalog: Optional[Iterable[str]] = None) -> dict:
     """/health 用入口：关掉时明确报 disabled，而不是伪装成 unknown。"""
     if gate_disabled():
         return {"state": "disabled", "checked": False, "ok": False,
+                "degraded": False,
                 "total": 0, "catalog_size": 0, "missing": {},
                 "unknown_prefix": {}, "error": "disabled by HUB_MODEL_GATE",
                 "errors": {}}
@@ -221,6 +283,7 @@ def status(catalog: Optional[Iterable[str]] = None) -> dict:
         return check(catalog=catalog)
     except Exception as e:  # noqa: BLE001 —— 情报字段不得把 /health 打挂
         return {"state": "unknown", "checked": False, "ok": False,
+                "degraded": False,
                 "total": 0, "catalog_size": 0, "missing": {},
                 "unknown_prefix": {}, "error": "%s: %s" % (type(e).__name__, str(e)[:120]),
                 "errors": {}}
@@ -234,7 +297,7 @@ def log_summary(res: dict, log) -> None:
                  % (res.get("total", 0), res.get("catalog_size", 0)))
         return
     if st in ("unknown", "disabled"):
-        log.warning("[modelgate] 不可判定（%s）⇒ 不判死，按设计只兑情报"
+        log.warning("[modelgate] 不可判定（%s）⇒ 不判死、不降级"
                     % (res.get("error") or st))
         return
     log.error("[modelgate] %d 个配置模型不在网关清单里（清单 %d 个）："

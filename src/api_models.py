@@ -17,6 +17,7 @@ from typing import Optional
 from fastapi import APIRouter, Query
 
 import models_cache
+import modelgate
 from registry import get_adapter
 
 router = APIRouter()
@@ -99,6 +100,9 @@ def _fallback_catalog() -> tuple:
             if not m:
                 continue
             mid = f"{vendor}/{m}"
+            # T-23：兜底只补在册但响应截断的 ID；登记表死 ID 不从 sqlite 复活。
+            if modelgate.is_known_dead(mid):
+                continue
             # 计费档只认 model_billing（全仓唯一判定点）。这里原先自己拼
             # `m == "free" or endswith(":free")`，对 `openrouter/openrouter/free`
             # 判成 paid（实测 2026-11-04），会在设置页弹一次假的「付费」确认。
@@ -124,6 +128,9 @@ def _merge_catalog(primary: dict, fallback: dict) -> dict:
     for m in fallback.get("models") or []:
         mid = m.get("id")
         if not mid or mid in seen:
+            continue
+        # T-23：差集补入时过滤登记表死 ID（primary 里网关直返的不动，网关在册即活）。
+        if modelgate.is_known_dead(mid):
             continue
         seen.add(mid)
         models.append(m)

@@ -339,18 +339,16 @@ async def tasks_overview(days: int = Query(default=1, ge=1, le=90)):
             "SELECT COALESCE(SUM(credits),0) credits,"
             " COALESCE(SUM(cost_usd),0) cost_usd,"
             " SUM(CASE WHEN cost_confidence='exact' THEN 1 ELSE 0 END) exact_n,"
+            " SUM(CASE WHEN cost_confidence='approx' THEN 1 ELSE 0 END) approx_n,"
             " SUM(CASE WHEN cost_confidence IN ('exact','approx') THEN 1 ELSE 0 END) costed,"
             " COUNT(*) total"
             " FROM tasks WHERE created_at > datetime('now', ?)", ("-%d day" % win,))[0]
     except Exception:  # noqa: BLE001 —— 存量库还没补列时不让整页挂
         cost_row = {}
 
-    def _flash(v):
-        v = str(v or "")
-        return 1 if "flash" in v.lower() else 0
     plan_tiers = _tierlib.parse_tiers()
-    planned = [m for ids in plan_tiers.values() for m in ids]
-    planned_flash = sum(_flash(m) for m in planned)
+    planned_members = {m for ids in plan_tiers.values() for m in ids}
+    planned_flash = len(planned_members)
     obs = []
     try:
         obs = db.query(
@@ -360,7 +358,7 @@ async def tasks_overview(days: int = Query(default=1, ge=1, le=90)):
     except Exception:  # noqa: BLE001
         obs = []
     obs_total = sum(int(r["n"] or 0) for r in obs)
-    obs_flash = sum(int(r["n"] or 0) for r in obs if _flash(r["m"]))
+    obs_flash = sum(int(r["n"] or 0) for r in obs if r["m"] in planned_members)
 
     fails = []
     try:
@@ -382,9 +380,15 @@ async def tasks_overview(days: int = Query(default=1, ge=1, le=90)):
                      "usd": round(float(cost_row.get("cost_usd") or 0), 4),
                      "costed": int(cost_row.get("costed") or 0),
                      "exact": int(cost_row.get("exact_n") or 0),
-                     "unmatched": int(cost_row.get("total") or 0) - int(cost_row.get("costed") or 0)},
-            "flash": {"planned": {"n": planned_flash, "total": len(planned),
-                                  "ratio": round(planned_flash / len(planned), 3) if planned else None},
+                     "approx": int(cost_row.get("approx_n") or 0),
+                     "unmatched": int(cost_row.get("total") or 0) - int(cost_row.get("costed") or 0),
+                     "ratios": _cost_confidence_ratios(
+                         int(cost_row.get("exact_n") or 0),
+                         int(cost_row.get("approx_n") or 0),
+                         int(cost_row.get("total") or 0) - int(cost_row.get("costed") or 0))},
+            "flash": {"planned": {"n": planned_flash, "total": len(planned_members),
+                                  "ratio": round(planned_flash / len(planned_members), 3)
+                                           if planned_members else None},
                       "observed": {"n": obs_flash, "total": obs_total,
                                    "ratio": round(obs_flash / obs_total, 3) if obs_total else None}},
             "failures": fails}
@@ -397,6 +401,15 @@ def _artifacts_enabled() -> bool:
         return artifact_verify.enabled()
     except Exception:  # noqa: BLE001
         return False
+
+
+def _cost_confidence_ratios(exact: int, approx: int, unmatched: int) -> dict:
+    total = int(exact or 0) + int(approx or 0) + int(unmatched or 0)
+    if not total:
+        return {"exact": None, "approx": None, "unmatched": None}
+    return {"exact": round(int(exact or 0) / total, 3),
+            "approx": round(int(approx or 0) / total, 3),
+            "unmatched": round(int(unmatched or 0) / total, 3)}
 
 
 @router.get("/api/tasks/tiers")
@@ -1034,8 +1047,14 @@ async def task_costs(run_id: str = Query(default=""),
     unmatched = db.query(
         "SELECT COUNT(*) n FROM tasks t WHERE COALESCE(t.cost_confidence,'')=''"
         + (" AND t.run_id=?" if run_id else ""), tuple(args))[0]["n"]
+    exact_total = sum(int(r["exact_n"] or 0) for r in rows)
+    approx_total = sum(int(r["approx_n"] or 0) for r in rows)
     return {"ok": True, "group_by": key, "run_id": run_id or None,
             "rows": rows, "unmatched": int(unmatched or 0),
+            "cost": {"exact": exact_total, "approx": approx_total,
+                     "unmatched": int(unmatched or 0),
+                     "ratios": _cost_confidence_ratios(exact_total, approx_total,
+                                                       int(unmatched or 0))},
             "note": "credits 来自 magpie 账本；exact=时间窗内唯一同模型调用，approx=多条或后缀匹配"}
 
 
@@ -1141,7 +1160,8 @@ async def run_summary(run_id: str):
             "success": {"n": ok, "auto": auto, "manual": manual, "unattributed": unattr,
                         "manual_no_proof": no_proof},
             "cost": {"credits": round(credits, 4), "usd": round(cost_usd, 4),
-                     "exact": exact, "approx": approx, "unmatched": unmatched},
+                     "exact": exact, "approx": approx, "unmatched": unmatched,
+                     "ratios": _cost_confidence_ratios(exact, approx, unmatched)},
             "flash": {"observed": flash_n, "total": total,
                       "ratio": round(flash_n / total, 3) if total else None},
             "failures": failures, "evidence": evidence,

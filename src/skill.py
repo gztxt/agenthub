@@ -402,6 +402,34 @@ def parse_frontmatter(text: str) -> Tuple[Optional[Dict[str, str]], str]:
     return (fm or None), body
 
 
+# ── T-22：正文内联资格（frontmatter 派生，additive）──────────────────────
+# 注入钩子默认只拿「名字 + 用途 + 路径」，正文内联必须有作者声明或高分任务型资格。
+# 这里只把资格从 frontmatter 读成布尔字段，跟随扫描条目走；不在 hub 里另建技能表。
+_INLINE_OK_KEY = "inline_ok"
+_TASK_KIND_KEYS = ("type", "kind")
+_TASK_KIND_VALUES = frozenset({"task", "task-type", "tasktype", "任务型"})
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+
+
+def _fm_truthy(value: Any) -> bool:
+    """frontmatter 值是字符串（见 `parse_frontmatter`），统一判真，不把 "false" 当真。"""
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in _TRUE_WORDS
+
+
+def inline_meta(fm: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    """派生两个**新增**字段：作者显式 `inline_ok`，以及 `type`/`kind: task` 任务型。
+
+    纯函数、无副作用；返回键不覆盖任何既有扫描字段（调用方显式写入两个新键）。
+    """
+    d = fm or {}
+    kind = next((str(d.get(k) or "").strip().lower() for k in _TASK_KIND_KEYS
+                 if str(d.get(k) or "").strip()), "")
+    return {"inline_ok": _fm_truthy(d.get(_INLINE_OK_KEY)),
+            "task_type": kind in _TASK_KIND_VALUES}
+
+
 def _read_text(path: str) -> Tuple[str, str]:
     """读文件；返回 (文本, 编码说明)。非 UTF-8 不抛、不丢，用 replace 兜住并**如实标注**——
     口径同 `sessions_store.py`：只读、errors 兜底、绝不写/删/chmod。"""
@@ -675,10 +703,14 @@ def _scan_one(route: str, root) -> Dict[str, Any]:
             # 「同一技能两个字段集」正是本仓反复禁的第二真相。
             _trig = tdai_client.scrub(skill_triggers.merge(
                 _name, str((fm or {}).get("triggers") or "")))
+            # T-22：/relevant 与 /read 共用这一条扫描条目取内联资格，不建第二份真相。
+            _imeta = inline_meta(fm)
             items.append({
                 "name": _name,
                 "description": _desc,
                 "triggers": _trig,
+                "inline_ok": _imeta["inline_ok"],
+                "task_type": _imeta["task_type"],
                 # C17：描述质量三态（判据量的是描述文本本身，不是本条有多少键）。
                 "description_quality": tooldesc.quality(_desc),
                 "route": route,
@@ -1201,6 +1233,10 @@ async def _resolve_skill(name: str, route: Optional[str], with_body: bool) -> Di
     rp = _guard_inside_whitelist(it["path"])
     out: Dict[str, Any] = {k: v for k, v in it.items()}
     out["realpath"] = rp
+    # T-22（additive）：read 侧显式回内联资格，注入钩子取回正文后据此标注来源；
+    # 既有返回键一个不改（默认 with_body=False 也照样能读资格）。
+    out["inline_ok"] = bool(it.get("inline_ok"))
+    out["task_type"] = bool(it.get("task_type"))
     if with_body:
         try:
             text, enc = await asyncio.to_thread(_read_text, rp)
@@ -1803,8 +1839,13 @@ def _rel_row(x: Dict[str, Any]) -> Dict[str, Any]:
     """把 `skill_relevance` 的打分结果整成对外行。`matched`/`matched_in` 是给
     「相关性实验室」看命中依据用的——只给分数就答不出「为什么这条排第一」。"""
     it = x["item"]
+    # T-22（additive）：path + 内联资格随相关行走，默认注入块就能给「路径」，
+    # 内联时也有归因字段；老调用方读不到新键不受影响。
     return {"name": it.get("name"), "description": it.get("description"),
             "route": it.get("route"), "routes": it.get("routes"),
+            "path": it.get("path"),
+            "inline_ok": bool(it.get("inline_ok")),
+            "task_type": bool(it.get("task_type")),
             "bm25": x["score"], "matched": x["matched"], "matched_in": x["matched_in"],
             "judge": None, "tokens_est": 0}
 

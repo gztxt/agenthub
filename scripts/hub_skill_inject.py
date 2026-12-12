@@ -12,10 +12,12 @@
   理由是实测：该端点 rerank=true 时 `took_ms=1064.5`（2026-10-22 外部 jev 实测；
   切本地模型后更慢），两条注入通道的预算都小于它，开着判定附注等于「每次都超时静默丢弃」。
 
-**注入什么、不注入什么**：只推「名字 + 一句用途 + 命中词」，不推正文。正文由 Claude
-自己决定要不要读（Read 磁盘路径）。推正文等于替 Claude 做「值不值得读」的判断，
-而 hub 只知道词面相关——D3 实测里外部 jev 对噪声的置信(0.85)高于对正确答案的(0.53)，
-足以说明「让打分器决定读什么」这件事本身不可靠（该端点 2026-10-23 已下线）。
+**注入什么、不注入什么**（2026-12-11 T-22 收紧）：默认只推「名字 + 一句用途 + 路径
++ 命中词」，**不推正文**；正文由 agent 自己 Read 磁盘路径决定要不要读。
+旧实现「BM25≥20 就内联正文、要求照单执行」与本节原则冲突，且把词面相关的噪声正文
+硬塞进上下文（D3 实测：外部 jev 对噪声置信 0.85 高于正确答案 0.53，该端点已下线）。
+现在正文内联是**例外**：仅在技能 frontmatter 显式 `inline_ok`，或「任务型技能且
+BM25≥INLINE_HIGH_MIN」时发生，且块内标来源供事后归因误召回。
 
 用法：
     echo '{"prompt":"..."}' | python3 scripts/hub_skill_inject.py
@@ -46,17 +48,19 @@ TOP_N = 3
 #: 后端侧 token 上限；防止极端查询把注入块撑大。
 MAX_TOKENS = 600
 MIN_PROMPT_LEN = 4
-#: 2026-10-31 用户裁定「尽量自动调用技能，提高效率、减少消耗」：
-#: 光给名字，agent 还得再发一轮工具调用去 Read 正文 —— 那一轮本身就是消耗。
-#: 命中够强时**把正文一起内联**，直接省掉一轮 LLM 回合。
-#: 判据（三条同时成立才内联，避免把噪声正文硬塞进上下文）：
-#:   ① `HUB_SKILL_INLINE_BODY` 未关（默认开）；
-#:   ② top-1 的 bm25 分数 ≥ `HUB_SKILL_INLINE_MIN`（默认 20；实测「派发并行子代理」= 55.0，
-#:      而纯噪声查询通常 <10，两者量级差得开）；
-#:   ③ 正文长度 ≤ `HUB_SKILL_INLINE_MAX`（默认 6000 字符）——超长就只给名字 + 指引。
-INLINE_BODY = os.environ.get("HUB_SKILL_INLINE_BODY", "1") not in ("0", "false", "no", "off")
+#: T-22（2026-12-11）：默认**关闭**正文内联，恢复「名字 + 用途 + 路径」旧口径。
+#: 内联是例外而非默认：只有 ① 显式开关打开 且 ② `inline_reason()` 给出资格（元数据
+#: `inline_ok`，或任务型技能 + 高分）才取正文；正文仍受长度上限约束。
+INLINE_BODY = os.environ.get("HUB_SKILL_INLINE_BODY", "0") not in ("0", "false", "no", "off")
+#: 旧阈值 20 只保留给外部脚本/旧测试读取，**不再参与内联判据**——它正是「BM25≥20
+#: 就塞全文」这条提示污染的来源。真正判据是下面的 `INLINE_HIGH_MIN`。
 INLINE_MIN = float(os.environ.get("HUB_SKILL_INLINE_MIN", "20"))
+#: 高分任务型门槛。取 45 的依据：实测强命中「派发并行子代理」bm25=55.0，
+#: 纯噪声查询通常 <10；20 落在中间灰区会把似是而非的正文也塞进来，45 只放行
+#: 明显强命中且作者标了 `type/kind: task` 的技能。改值须重跑技能检索 eval 前后对比。
+INLINE_HIGH_MIN = float(os.environ.get("HUB_SKILL_INLINE_HIGH_MIN", "45"))
 INLINE_MAX = int(os.environ.get("HUB_SKILL_INLINE_MAX", "6000"))
+_TRUE_WORDS = ("1", "true", "yes", "on")
 #: 埋点里的调用方标识。
 #: 2026-12-07 改：不再写死 claude。原因实测——grok 复用 `~/.claude/settings.json` 的
 #: UserPromptSubmit（`~/.grok/logs/hooks.log` 明写 `source=SettingsFile("/home/gztxt/.claude/settings.json")`，
@@ -263,29 +267,61 @@ def format_skills(payload: Dict[str, Any]) -> str:
         matched = it.get("matched")
         hit = " ".join(str(m) for m in matched[:4]) if isinstance(matched, list) else ""
         tail = "（命中：%s）" % hit if hit else ""
-        lines.append("· %s — %s%s" % (name, desc, tail))
+        # T-22：默认块必须给「路径」，agent 才能自己 Read；没有 path（如 TDAI 路）时退到 route。
+        path = str(it.get("path") or "").strip()
+        route = str(it.get("route") or "").strip()
+        where = (" · 路径：%s" % path) if path else ((" · route：%s" % route) if route else "")
+        lines.append("· %s — %s%s%s" % (name, desc, tail, where))
     if not lines:
         return ""
-    return ("## 可能用得上的技能（agent-hub BM25 top-%d · 只给线索；"
+    return ("## 可能用得上的技能（来源：hub /api/skill/relevant BM25 top-%d · 只给线索；"
             "要读全文自己 Read 该技能的 SKILL.md）\n%s" % (len(lines), "\n".join(lines)))
+
+
+def _truthy(v: Any) -> bool:
+    """`/relevant` 回的是布尔，`/read` 元数据可能是字符串；统一判真。"""
+    if isinstance(v, bool):
+        return v
+    return str(v or "").strip().lower() in _TRUE_WORDS
+
+
+def inline_reason(item: Dict[str, Any]) -> str:
+    """返回内联来源标记；**空串 = 不准内联**（默认路径恒为空）。
+
+    两条互斥资格（满足其一即可）：
+      ① 技能 frontmatter 显式 `inline_ok`（作者担保可直接照正文做）；
+      ② `type`/`kind: task` 任务型技能 且 bm25 ≥ `INLINE_HIGH_MIN`。
+    分数解析失败按不合格处理，不猜、不静默放行。
+    """
+    if not INLINE_BODY or not isinstance(item, dict):
+        return ""
+    if _truthy(item.get("inline_ok")):
+        return "frontmatter inline_ok"
+    if _truthy(item.get("task_type")):
+        try:
+            score = float(item.get("bm25") or 0)
+        except (TypeError, ValueError):
+            return ""
+        if score >= INLINE_HIGH_MIN:
+            return "高分任务型 BM25=%.1f" % score
+    return ""
 
 
 def inline_body(item: Dict[str, Any], deadline_ms: int) -> str:
     """把 top-1 技能的正文取回来（`/api/skill/read` 是 GET，不过写闸门）。
 
-    **三条失败路径一律静默降级**：拿不到就只输出名字 —— 内联是优化，不是前提。
-    超时按剩余预算算（`deadline_ms`），不给 hook 叠加第二个 500ms。
+    **资格由 `inline_reason` 决定，默认不取正文**。取回失败一律静默降级：只输出名字 ——
+    内联是优化，不是前提。超时按剩余预算算（`deadline_ms`），不给 hook 叠加第二个 500ms。
     """
-    if not INLINE_BODY or not isinstance(item, dict):
-        return ""
-    try:
-        if float(item.get("bm25") or 0) < INLINE_MIN:
-            return ""
-    except Exception:
+    reason = inline_reason(item)
+    if not reason:
         return ""
     name = str(item.get("name") or "").strip()
     if not name:
         return ""
+    route = str(item.get("route") or "").strip()
+    src = "来源：hub BM25 · %s%s · %s" % (
+        name, (" route=%s" % route) if route else "", reason)
     qs = urllib.parse.urlencode({"name": name, "route": item.get("route") or "",
                                  "with_body": "true"})
     req = urllib.request.Request(HUB + "/api/skill/read?" + qs,
@@ -299,9 +335,12 @@ def inline_body(item: Dict[str, Any], deadline_ms: int) -> str:
     if not body:
         return ""
     if len(body) > INLINE_MAX:
-        return ("\n\n### %s 正文（前 %d / 共 %d 字；其余自己 Read %s）\n%s\n"
-                % (name, INLINE_MAX, len(body), d.get("path") or name, body[:INLINE_MAX]))
-    return "\n\n### %s 正文（已自动内联，直接照做，不必再查）\n%s\n" % (name, body)
+        return ("\n\n### %s 正文（%s；前 %d / 共 %d 字，其余自己 Read %s；"
+                "参考，须与任务契约核对）\n%s\n"
+                % (name, src, INLINE_MAX, len(body), d.get("path") or name,
+                   body[:INLINE_MAX]))
+    return ("\n\n### %s 正文（%s；参考，须与任务契约核对）\n%s\n"
+            % (name, src, body))
 
 
 def fetch(prompt: str, timeout_ms: int = TIMEOUT_MS, sess: str = '',
@@ -360,6 +399,9 @@ def fetch(prompt: str, timeout_ms: int = TIMEOUT_MS, sess: str = '',
 
 
 def _self_test() -> int:
+    # T-22：下面要临时改开关做资格断言；不声明 global 会变成局部变量，
+    # 在 `_ob = INLINE_BODY` 处抛 UnboundLocalError 并被 main 的外层 except 吞成「静默 0」。
+    global INLINE_BODY
     ok = fail = 0
 
     def check(label: str, got: Any, want: Any) -> None:
@@ -436,6 +478,24 @@ def _self_test() -> int:
     check("hermes 壳可选", pick_format([], "hermes"), "hermes")
     # ── 2026-12-08：冷启动预算（500ms 撞 30s 扫描 TTL 是「hook 跑了却零注入」的真因）──
     check("默认预算已放宽到 1200ms", TIMEOUT_MS >= 1200, True)
+    # ── 2026-12-11 T-22：默认不内联；资格只有 inline_ok 或高分任务型 ──
+    _ob = INLINE_BODY
+    INLINE_BODY = False
+    try:
+        check("开关关闭时无资格", inline_reason({"name": "x", "bm25": 99}), "")
+    finally:
+        INLINE_BODY = _ob
+    INLINE_BODY = True
+    try:
+        check("高分非任务型无资格", inline_reason({"name": "x", "bm25": 99}), "")
+        check("任务型低分无资格", inline_reason({"name": "x", "bm25": 5,
+                                              "task_type": True}), "")
+        check("高分任务型有资格", bool(inline_reason({"name": "x", "bm25": 55,
+                                                 "task_type": True})), True)
+        check("inline_ok 有资格", bool(inline_reason({"name": "x", "bm25": 0,
+                                                 "inline_ok": True})), True)
+    finally:
+        INLINE_BODY = _ob
     return 0 if fail == 0 else 1
 
 

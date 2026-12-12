@@ -339,6 +339,51 @@ def _proc_cpu_ticks(pid: int):
     except Exception:  # noqa: BLE001 — 进程消失是常态，不是错误
         return None
 
+
+def _proc_io_bytes(pid: int):
+    """读子进程累计 IO 字节（read_bytes+write_bytes）。读不到 ⇒ None。
+
+    T-10 第二信号：长 IO 任务（写大文件 / 大量网络/磁盘交互）CPU ticks 可能
+    长时间不动，但字节数在涨——只看 ticks 就会误杀。判据同样是**增量**。
+
+    为什么用 `read_bytes+write_bytes` 而不是 `rchar/wchar`：后者含 page cache
+    命中与管道，几乎总是增长，会变成「永不判死」的假信号；前者只算真正落到
+    块层的 IO，与「在干活」相关度高得多。
+    """
+    try:
+        out = {}
+        with open("/proc/%d/io" % int(pid), "r") as fh:
+            for line in fh:
+                k, _, v = line.partition(":")
+                if k in ("read_bytes", "write_bytes"):
+                    out[k] = int(v.strip())
+        if not out:
+            return None
+        return int(out.get("read_bytes", 0)) + int(out.get("write_bytes", 0))
+    except Exception:  # noqa: BLE001 — 内核未开 taskstats/进程消失都算「读不到」
+        return None
+
+
+#: 心跳双信号判定（纯函数，便于 L0 用假时钟钉方向）。
+#:
+#: 返回 True 表示「判定挂住」。两个条件必须**同时**成立：
+#:   ① 距 last_progress_at 已超 stall_s（时间维度）；
+#:   ② 本轮 ticks 与 IO 字节都没增长（信号维度，任一增长就算有动静）。
+#: 单调条件 ⇒ 长 IO（ticks 静默但 IO 涨）不误杀；忙循环（ticks 涨）不误杀；
+#: 真挂住（两者都静默）才杀。
+#: 信号为 None（采不到）时**不据此判死** —— 不知道不等于有问题。
+def heartbeat_is_stalled(silent_s: float, stall_s: float,
+                         ticks_grew, io_grew) -> bool:
+    if silent_s < stall_s:
+        return False
+    if ticks_grew is True or io_grew is True:
+        return False
+    if ticks_grew is None or io_grew is None:
+        # 任一信号采不到 ⇒ 不据此判死。与旧实现同口径（旧代码 `ticks is None: continue`）：
+        # 「不知道」不等于「有问题」，宁可漏杀不可误杀（误杀会打断还在干活的长任务）。
+        return False
+    return True
+
 #: 已确认补过列的目标库（`db.current_path()`），避免每个任务都跑一遍 PRAGMA。
 _columns_ready = set()
 
@@ -1494,7 +1539,7 @@ async def _execute_run(run_id: str):
         pass
     sem = asyncio.Semaphore(_tiers.MAX_CONCURRENCY)
     live: Dict[str, asyncio.Task] = {}
-    _hb_prev: Dict[str, tuple] = {}   # task_id -> (上轮 cpu_ticks, 采样时刻)，心跳判据用
+    # task_id -> (上轮 cpu_ticks, 采样时刻, 上轮 io_bytes)，心跳判据用（T-10 起三元组）
     try:
         while True:
             rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at", (run_id,))
@@ -1644,7 +1689,8 @@ async def _execute_run(run_id: str):
                             continue
                         pid = pid_by_task.get("task-%s-%s" % (run_id, tid))
                         ticks = _proc_cpu_ticks(pid) if pid else None
-                        if ticks is None:
+                        io_bytes = _proc_io_bytes(pid) if pid else None
+                        if ticks is None and io_bytes is None:
                             # 采不到子进程（未 spawn / 在等 sem / 已退出）⇒ 不判 stall。
                             # 要不然 semaphore 排队 >120s 的任务会被误杀（它根本没跑）。
                             continue
@@ -1652,11 +1698,17 @@ async def _execute_run(run_id: str):
                                    "last_cpu_ticks=?,updated_at=? WHERE run_id=? AND task_id=?",
                                    (_tiers._now(), ticks, _tiers._now(), run_id, tid))
                         prev = _hb_prev.get(tid)
-                        if prev is not None and ticks > prev[0]:
+                        # T-10 双信号：CPU ticks **或** IO 字节任一增长都算有进度。
+                        # 长 IO（写大文件/大量磁盘交互）CPU 可能长期不动，只看 ticks 会误杀。
+                        ticks_grew = (prev is not None and prev[0] is not None
+                                      and ticks is not None and ticks > prev[0])
+                        io_grew = (prev is not None and prev[2] is not None
+                                   and io_bytes is not None and io_bytes > prev[2])
+                        if ticks_grew or io_grew:
                             db.execute("UPDATE tasks SET last_progress_at=?,last_cpu_ticks=?,"
                                        "updated_at=? WHERE run_id=? AND task_id=?",
                                        (_tiers._now(), ticks, _tiers._now(), run_id, tid))
-                        _hb_prev[tid] = (ticks, now_ts)
+                        _hb_prev[tid] = (ticks, now_ts, io_bytes)
                         row_hb = next((x for x in rows if x["task_id"] == tid), None)
                         if not row_hb:
                             continue
@@ -1666,7 +1718,8 @@ async def _execute_run(run_id: str):
                         except (TypeError, ValueError):
                             continue
                         silent_s = now_ts - lpa
-                        if silent_s < HEARTBEAT_STALL_S:
+                        if not heartbeat_is_stalled(silent_s, HEARTBEAT_STALL_S,
+                                                    ticks_grew, io_grew):
                             continue
                         # 挂住：取消并升级换人。_schedule_exec_retry 会 attempts+1、
                         # 记 retry 事件（attempt/escalate_to 入账），下轮重新派发。
@@ -1680,12 +1733,13 @@ async def _execute_run(run_id: str):
                             continue
                         _tiers._schedule_exec_retry(
                             run_id, row_hb,
-                            "心跳停滞 %.0fs（CPU ticks 无增长），提前升级" % silent_s,
+                            "心跳停滞 %.0fs（CPU ticks 与 IO 字节均无增长），提前升级" % silent_s,
                             "heartbeat_stall", int(row_hb.get("attempts") or 0),
                             row_hb.get("agent_id") or "", row_hb.get("model_sent"),
                             dur=int(silent_s * 1000), used_model=row_hb.get("model_sent"),
                             kind="heartbeat_stall",
-                            detail={"silent_s": int(silent_s), "cpu_ticks": ticks})
+                            detail={"silent_s": int(silent_s), "cpu_ticks": ticks,
+                                    "io_bytes": io_bytes})
                 except Exception:  # noqa: BLE001 — 心跳采样失败不得带倒调度主循环
                     pass
             if not live:

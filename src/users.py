@@ -165,19 +165,22 @@ def issue_session(user_row: dict, scopes=None) -> str:
     """签发一个浏览器会话：随机串只进 Cookie，DB 只存 sha256（同 token 存储纪律）。
     cred_type 复用 user_credentials 表，name 前缀 session- 便于改密时整批吊销。
 
-    **P6（2026-12-08 用户裁定）：登录即视为签发，默认写入全量 scope。**
+    **T-24（2026-12-11）：默认模板取自 authz.DEFAULT_SESSION_TEMPLATE（admin=全量）。**
 
-    为什么改默认值（这是本批最关键的一行）：用户要求「开启 scope 强制执行」
-    且「NULL 一律拒绝」。若继续写 NULL，登录 → session=NULL → 立即被拒 →
-    **重新登录也进不来 ⇒ 永久死锁**。所以这里必须同步改：登录时写入
-    `authz.SCOPES` 全集（显式声明，不是靠 NULL 隐含）。
+    为什么仍是全量：兼容铁律——既有登录/鉴权用例（test_scope_enforce.py:84）
+    钉死「登录签发全量 scope」，贸然翻默认值会让该用例红，且改变现行 admin
+    会话行为（T-24 明令 admin 行为不变）。要收敛会话面须集成者裁决并同步改
+    该用例；在此之前可用 `HUB_SESSION_SCOPE_TEMPLATE=read-only` 做实验，
+    不预先翻默认值。模板单一真源在 authz.SCOPE_TEMPLATES。
 
-    `scopes` 仍可显式传入以签发受限会话（例如只读设备）；传 `[]` 得只读会话。
+    NULL 一律拒的约束不变：模板解析必得显式集合（即使 read-only 也是 `[]`），
+    绝不写 NULL ⇒ 不会「登录即死锁」。`scopes` 显式传入仍优先（含 `[]` 只读会话）。
     """
     import json as _json
     if scopes is None:
         import authz
-        scopes = sorted(authz.SCOPES)
+        scopes = authz.scopes_for_template(
+            _os.getenv("HUB_SESSION_SCOPE_TEMPLATE", authz.DEFAULT_SESSION_TEMPLATE))
     raw = _json.dumps(sorted(set(scopes)))
     tok = _secrets.token_urlsafe(32)
     db.execute(
@@ -226,16 +229,17 @@ def identity_of(request: Request) -> Tuple[Optional[dict], Optional[set], str]:
             if rows and rows[0].get("pw_hash") and verify_password(pw, rows[0]["pw_hash"]):
                 r = dict(rows[0])
                 perms = None if r["is_admin"] else _perm_set(r["id"])
-                # P6（2026-12-08）：Basic 身份必须携带显式 scope，否则在 enforce 下
-                # 会被当成「无令牌」一律拒绝 —— 而机器侧 6 个消费端
-                # （hub-dispatch / intake.sh / selfcheck_intake.sh / hubmcp /
-                #  hublog-cli / agent_sync.py）全部走 Basic，一拒就整个 hub 内部全死。
-                # 语义依据：**密码本身就是显式强凭据**（用户主动设置、改密即失效），
-                # 与「旧令牌=NULL」不是同一回事：后者是历史上未声明的遗留，前者是
-                # 当下的主动认证。故 Basic 授予全量 scope。
+                # T-24（2026-12-11）：Basic 不再无条件授予全量 scope。
+                # 配置映射 HUB_BASIC_SCOPE_MAP（解析在 authz，单一真源）：
+                #   有映射 → 按映射（模板名或显式 scope 数组）；
+                #   无映射 → read-only（空写 scope）+ 自有面（下方 perms =
+                #            该用户 user_perms，只控菜单可见性，不转成写 scope）。
+                # 仍写显式非 NULL scope：enforce 下不会退化成「无令牌」而把
+                # 机器侧 6 个消费端一次打死（P6 事故边界照旧守住；映射可给 agent-manage）。
                 import json as _json_b
                 import authz as _authz_b
-                r["scopes"] = _json_b.dumps(sorted(_authz_b.SCOPES))
+                r["scopes"] = _json_b.dumps(
+                    sorted(_authz_b.basic_scopes_for(name)))
                 return r, perms, "basic"
         except Exception:  # noqa: BLE001 —— 坏 Basic 头按匿名处理，不回显任何内容
             pass
@@ -649,10 +653,15 @@ async def issue_token(name: str, request: Request, body: Optional[IssueTokenIn] 
                                 % (", ".join(unknown), ", ".join(sorted(authz.SCOPES))))
         scopes_list = sorted(set(body.scopes))
     else:
-        # P6：不传 = 全量（以前的「全权」），**绝不写 NULL** ——
-        # NULL 在 enforce 下会被拒，签出即死。
+        # T-24（2026-12-11）：不传 scopes ⇒ 默认最小用途模板（read-only），
+        # 不再是全量。仍**绝不写 NULL** —— NULL 在 enforce 下会被拒，签出即死。
+        # 显式选 admin 档才落全量（保留历史「全权」语义，供确实需要者主动选）。
         import authz
-        scopes_list = sorted(authz.SCOPES)
+        _tpl = _os.getenv("HUB_TOKEN_SCOPE_TEMPLATE", authz.DEFAULT_TOKEN_TEMPLATE)
+        if _tpl == "admin":
+            scopes_list = sorted(authz.SCOPES)
+        else:
+            scopes_list = sorted(authz.scopes_for_template(_tpl))
     import json as _json_sc
     scopes_json = _json_sc.dumps(scopes_list)
 
@@ -677,6 +686,40 @@ async def issue_token(name: str, request: Request, body: Optional[IssueTokenIn] 
             "scopes": scopes_list,
             "expires_at": expires_at,
             "note": "仅此一次可见；请让用户妥善保管（写入各工具链客户端配置），重发只能先吊销再新建"}
+
+
+def audit_full_scope_accounts() -> List[dict]:
+    """T-24 存量「全量/未声明 scope」账号盘点——只报告，绝不降级。
+
+    背景：P6 把 scope 默认值写成全量，生产库已有一批 api-*/session-* 凭据带
+    全量 SCOPES（或历史 NULL）。本函数把这些行筛出来给集成者逐项裁决，
+    **不写任何 UPDATE/DELETE**：降级须人确认（T-24 验收「不可整批静默」）。
+
+    判定「需盘点」：未吊销凭据里 scopes=NULL（旧令牌，enforce 下会被拒）
+    或解析后等于全量 SCOPES。字段含义：
+      username / credential / current_scopes（None=NULL）/ suggested_template / reason
+    建议模板只按账号角色给：admin → admin，其余 → read-only（供人改，非执行）。
+    """
+    import authz as _authz_au
+    rows = db.query(
+        "SELECT u.id, u.username, u.is_admin, c.name AS credential, c.scopes"
+        " FROM user_credentials c JOIN users u ON u.id=c.user_id"
+        " WHERE c.revoked_at IS NULL ORDER BY u.username, c.name")
+    full = frozenset(_authz_au.SCOPES)
+    out = []
+    for r in rows:
+        raw = r["scopes"]
+        parsed = parse_scopes(raw)   # None=NULL/非法；frozenset=显式集合
+        if parsed is not None and parsed != full:
+            continue
+        out.append({
+            "username": r["username"],
+            "credential": r["credential"],
+            "current_scopes": sorted(parsed) if parsed is not None else None,
+            "suggested_template": "admin" if r["is_admin"] else "read-only",
+            "reason": "NULL/未声明（enforce 下会被拒）" if parsed is None else "全量 SCOPES",
+        })
+    return out
 
 
 @router.post("/api/users/{name}/revoke")

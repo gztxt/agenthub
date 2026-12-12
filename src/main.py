@@ -1520,6 +1520,16 @@ async def health(request: Request):
         log.warning(f"[health] authz 字段组装失败：{type(e).__name__}: {str(e)[:120]}")
     if not db_ok:
         out["status"] = "degraded"
+    # T-23（Wave-5 集成接线）：`model_gate.missing` 非空 ⇒ 配置里有网关不认识的
+    # 模型 ID（写下去 agent 只会报 unknown model）。原先只有情报字段、status 仍 ok；
+    # 这里升格为降级——「情报说有问题、总闸说没事」就是假绿。
+    # 判据是纯函数（modelgate.health_degraded，missing 口径与 check() 同源）：
+    # unknown/disabled（清单取不到）时 missing 为空 ⇒ 不降级，维持 fail-open。
+    try:
+        if modelgate.health_degraded(out.get("model_gate")):
+            out["status"] = "degraded"
+    except Exception as e:  # noqa: BLE001  情报字段不得把 /health 打挂
+        log.warning(f"[health] model_gate 降级判定失败：{type(e).__name__}: {str(e)[:120]}")
     return out
 
 

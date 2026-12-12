@@ -382,6 +382,106 @@ def _tiercfg_mod():
     return tiercfg
 
 
+# ── T-13 进程级并发配额（per-agent + provider 联动）────────────────────────
+#: agent_id -> (事件循环, Semaphore, cap)。`asyncio.Semaphore` 绑定创建它的事件循环，
+#: 跨 loop 复用会抛 "bound to a different event loop"，所以换 loop / 换帽值都重建。
+_agent_gates: Dict[str, tuple] = {}
+
+
+def _agent_gate(agent_id: str):
+    """取该 agent 的进程级信号量：返回 `(gate|None, cap, err)`。
+
+    进程级 = 跨 run 共享，补 `MAX_CONCURRENCY` 只管单条 run 的缺口（N 条 run 同扇出
+    到同一 agent 会叠加成 N×MAX_CONCURRENCY）。cap<=0（显式关闭 / 帽值非法读不到）
+    ⇒ `(None, cap, err)`，调用方照旧直跑 —— 「不挡但记错」与 `blocked_providers()`
+    的「读不到额度不挡」同口径。
+    """
+    mod = _tiercfg_mod()
+    fn = getattr(mod, "agent_concurrency_cap", None) if mod is not None else None
+    if not callable(fn):
+        return None, 0, ""          # 旧版 tiercfg（并行开发未落地）⇒ 行为不变
+    try:
+        cap, err = fn()
+    except Exception as e:  # noqa: BLE001 —— 帽值是增强，读失败不挡
+        return None, 0, "cap:%s" % type(e).__name__
+    try:
+        cap = int(cap)
+    except (TypeError, ValueError):
+        return None, 0, "cap:%r" % (cap,)
+    if cap <= 0:
+        return None, cap, err
+    loop = asyncio.get_running_loop()
+    got = _agent_gates.get(agent_id)
+    if got is not None and got[0] is loop and got[2] == cap:
+        return got[1], cap, ""
+    gate = asyncio.Semaphore(cap)
+    _agent_gates[agent_id] = (loop, gate, cap)
+    return gate, cap, ""
+
+
+def _model_provider(row) -> str:
+    """任务实际模型的 provider（`vendor/model` 的前缀）；无模型 ⇒ 空串。
+
+    与 `tasks_tiers._provider_ok()` 同一口径（`split("/", 1)[0]`），不另造 provider 表。
+    """
+    mid = str(row.get("model_planned") or row.get("model_choice") or "")
+    return mid.split("/", 1)[0].strip() if "/" in mid else ""
+
+
+def _provider_wait_budget_s() -> float:
+    """blocked provider 的排队预算（秒）；每次派发现读，便于运维/测试调。"""
+    try:
+        return max(0.0, float(os.getenv("TASK_PROVIDER_WAIT_S") or 60.0))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+async def _wait_provider_clear(run_id: str, row, agent_id: str) -> None:
+    """已知 429/额度挡住的 provider 窗口内，先排队等它解除再派发。
+
+    来源是 `tiercfg.blocked_providers()` 的现口径（闸门关 / 读不到 ⇒ `{}` ⇒ 直接过）。
+    预算（`TASK_PROVIDER_WAIT_S`，默认 60s）耗尽 ⇒ 落 `provider_blocked_timeout` 事件后
+    **照常派发**：排队是优化，不允许把 run 永久卡死（真正的止损在额度侧）。预算 <=0
+    ⇒ 不等待、直接过。事件复用 `task_exec/parked`（execsem 已登记），靠 `detail.reason`
+    区分 `provider_blocked_wait` / `provider_blocked_timeout`。
+    """
+    provider = _model_provider(row)
+    if not provider:
+        return
+    mod = _tiercfg_mod()
+    fn = getattr(mod, "blocked_providers", None) if mod is not None else None
+    if not callable(fn):
+        return
+    budget = _provider_wait_budget_s()
+    if budget <= 0:
+        return
+    deadline = time.monotonic() + budget
+    poll = min(5.0, budget)
+    waited = False
+    while True:
+        try:
+            blocked = fn() or {}
+        except Exception:  # noqa: BLE001 —— 闸门故障不挡
+            return
+        if provider not in blocked:
+            return
+        if time.monotonic() >= deadline:
+            db.log_profile_event("task_exec", agent_id or "-", "parked", 0,
+                                 trace_id=row.get("trace_id"),
+                                 detail={"task": row["task_id"],
+                                         "reason": "provider_blocked_timeout",
+                                         "provider": provider})
+            return
+        if not waited:
+            waited = True
+            db.log_profile_event("task_exec", agent_id or "-", "parked", 0,
+                                 trace_id=row.get("trace_id"),
+                                 detail={"task": row["task_id"],
+                                         "reason": "provider_blocked_wait",
+                                         "provider": provider})
+        await asyncio.sleep(min(poll, max(0.0, deadline - time.monotonic())))
+
+
 def _timeout_s_for(tier) -> int:
     """该档位的超时秒数。优先 `tiercfg.timeout_for_tier`，取不到 ⇒ 全局 `TASK_TIMEOUT_S`。
 
@@ -1498,8 +1598,33 @@ async def _execute_run(run_id: str):
                                           ("updated_at=?", (_tiers._now(),))])
 
                     async def guarded(row=r):
+                        # provider 窗口等待放在 run 级 sem **之外**：等的是外部额度，
+                        # 不该占着本 run 的执行槽把其他任务堵在后面。
+                        await _wait_provider_clear(run_id, row,
+                                                   row.get("agent_id") or "")
                         async with sem:
-                            await _run_task(run_id, row)
+                            # T-13：进程级 per-agent 帽在**派发前** acquire，`async with`
+                            # 保证任务结束（含异常）即 release。
+                            gate, cap, cap_err = _agent_gate(row.get("agent_id") or "")
+                            if gate is None:
+                                if cap_err:
+                                    log.warning(
+                                        "[task_quota] agent=%s 并发帽不可用(%s)"
+                                        " ⇒ 不挡但记错",
+                                        row.get("agent_id") or "-", cap_err)
+                                await _run_task(run_id, row)
+                                return
+                            if gate.locked():
+                                # 排队必须可见：复用 task_exec/parked（execsem 已登记），
+                                # detail.reason 区分是 agent 帽排队而不是 provider 等待。
+                                db.log_profile_event(
+                                    "task_exec", row.get("agent_id") or "-", "parked", 0,
+                                    trace_id=row.get("trace_id"),
+                                    detail={"task": row["task_id"],
+                                            "reason": "agent_quota_wait",
+                                            "cap": cap})
+                            async with gate:
+                                await _run_task(run_id, row)
                     live[r["task_id"]] = asyncio.create_task(guarded())
 
             # —— 心跳判据（缺陷1：600s 满超时才升级，且这次隐藏重试不进统计）——

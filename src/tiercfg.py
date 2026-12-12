@@ -130,13 +130,56 @@ def blocked_providers() -> Dict[str, str]:
     return blocked
 
 
+#: 进程级 per-agent 并发帽默认值（T-13）。`tasks_tiers.MAX_CONCURRENCY` 是**每条 run**
+#: 各一份的信号量，多条 run 同时扇出到同一 agent 时会叠加成 N×MAX_CONCURRENCY，把同一个
+#: 执行者压出 429/超时；这里再加一层**进程级**的 agent 维度帽。0/off = 关闭（只留 run 级）。
+#: 键名 `TASK_AGENT_CONCURRENCY` 与既有 `TASK_*` 同族；`.env` 由 `load_dotenv(override=True)`
+#: 全量载入，因此不需要改 `config.py` 的 `ENV_OVERRIDABLE`（那份白名单只管进程环境变量的
+#: 覆盖优先级，不管 `.env` 里的键能不能读）。
+DEFAULT_AGENT_CONCURRENCY = 2
+
+_agent_cap_last_error = ""
+
+
+def agent_concurrency_cap() -> Tuple[int, str]:
+    """进程级 per-agent 并发帽：返回 `(cap, error)`。
+
+    · 未设/空 ⇒ `(DEFAULT_AGENT_CONCURRENCY, "")`（默认 2）；
+    · `0/false/no/off` ⇒ `(0, "")` —— 显式关闭，调用方不挡；
+    · 非法（非整数 / 负数）⇒ `(0, "invalid:...")`；读取异常由调用方兜 ——
+      **不挡但记错**，与 `blocked_providers()` 的「读不到额度不挡」同口径：
+      「不知道」不等于「有问题」，但不能把不知道伪装成正常。
+    """
+    global _agent_cap_last_error
+    raw = _env("TASK_AGENT_CONCURRENCY", "").lower()
+    if not raw:
+        _agent_cap_last_error = ""
+        return DEFAULT_AGENT_CONCURRENCY, ""
+    if raw in _OFF:
+        _agent_cap_last_error = ""
+        return 0, ""
+    try:
+        cap = int(raw)
+    except (TypeError, ValueError):
+        _agent_cap_last_error = "invalid:%s" % raw
+        return 0, _agent_cap_last_error
+    if cap < 0:
+        _agent_cap_last_error = "invalid:negative:%s" % raw
+        return 0, _agent_cap_last_error
+    _agent_cap_last_error = ""
+    return cap, ""
+
+
 def tiers_source() -> dict:
     """给 `/api/tasks/tiers` 的一段：当前档位来自哪里、派生失败原因。"""
     src = (_env("TASK_TIERS_SOURCE", "") or "off").lower()
+    agent_cap, _ = agent_concurrency_cap()
     out = {"source": src, "derived_reason": "",
            "quota_gate": "on" if quota_gate_enabled() else "off",
            "blocked_providers": blocked_providers(),
-           "quota_error": _quota_last_error}
+           "quota_error": _quota_last_error,
+           "agent_concurrency": agent_cap,
+           "agent_concurrency_error": _agent_cap_last_error}
     if src == "magpie":
         d = _derived_tiers()
         out["derived"] = d

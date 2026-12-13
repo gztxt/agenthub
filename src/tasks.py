@@ -12,10 +12,14 @@
 ← `tasks_replan`（重拆）← **本文件（run CRUD + 路由）**。本文件只剩 run 生命周期与
 HTTP 出口；`tasks.X` 一律是门面重导出，改实现请去对应层。
 """
+import asyncio
 import json
+import os
+import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 # `json` / `db` / `verifier` 必须留：测试直接打到 `tasks.json`、`tasks.db`、
@@ -940,6 +944,88 @@ async def run_events(run_id: str, limit: int = Query(default=200, ge=1, le=1000)
                     " FROM profile_events WHERE trace_id=? ORDER BY id DESC LIMIT ?",
                     (run_id, limit))
     return {"run_id": run_id, "events": rows}
+
+
+# ── T-36：任务状态 SSE（2026-12-13）─────────────────────────────────────
+#: 背景：tasks 页原先靠 `setInterval(pollPageBits, 6000)` 每 6s 打 3 个端点，
+#: 只为确认「跑着的 run 有没有前进」；空闲时也照打（后台标签已用 document.hidden 早退，
+#: 但前台闲置时纯属白烧）。改成服务端每 `HUB_TASK_STREAM_TICK_S` 读一次库、
+#: **判据变化才推**，其余时间只发心跳。
+#:
+#: 判据为什么不含 `duration_ms`：跑着的 run 时长每秒都在变，把它算进指纹等于每 tick
+#: 都推一次，SSE 就退化成「服务端代轮询」——省的是前端请求，不是真事件驱动。
+TASK_STREAM_TICK_S = float(os.getenv("HUB_TASK_STREAM_TICK_S", "2") or 2)
+TASK_STREAM_HB_S = float(os.getenv("HUB_TASK_STREAM_HB_S", "15") or 15)
+TASK_STREAM_LIMIT = int(os.getenv("HUB_TASK_STREAM_LIMIT", "20") or 20)
+
+_STREAM_SQL = """
+SELECT r.run_id, r.desired_state, r.round, r.stop_reason, r.child_run_id,
+       COUNT(t.task_id) AS total,
+       COALESCE(SUM(CASE WHEN t.status='success' THEN 1 ELSE 0 END), 0) AS success,
+       COALESCE(SUM(CASE WHEN t.status='failed'  THEN 1 ELSE 0 END), 0) AS failed,
+       COALESCE(SUM(CASE WHEN t.status='blocked' THEN 1 ELSE 0 END), 0) AS blocked
+  FROM task_runs r LEFT JOIN tasks t ON t.run_id = r.run_id
+ GROUP BY r.run_id
+ ORDER BY r.created_at DESC
+ LIMIT ?
+"""
+
+
+def stream_rows(limit: int = None) -> list:
+    """取「会给指纹贡献变化」的那几列。读不了库就返回 []（流不因此中断）。"""
+    try:
+        return db.query(_STREAM_SQL, (int(limit or TASK_STREAM_LIMIT),))
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def runs_digest(rows) -> str:
+    """把 run 摘要压成稳定指纹：只有**用户看得见**的变化才改变它。
+
+    刻意排除时长类字段（见上方注释）；`child_run_id` 要算：重拆后链尾换了，
+    列表里那一行的「查看/续跑」指向就该变。
+    """
+    keys = ("run_id", "desired_state", "round", "stop_reason", "child_run_id",
+            "total", "success", "failed", "blocked")
+    return "|".join("~".join(str((r or {}).get(k) if (r or {}).get(k) is not None else "")
+                            for k in keys) for r in (rows or []))
+
+
+@router.get("/api/tasks/stream")
+async def tasks_stream(request: Request):
+    """任务状态变更流（SSE，只读）。
+
+    事件：`event: tasks` + `data: {digest, active, rows, ts}`；客户端据此决定是否重拉。
+    心跳：`: ping`（15s，防反代/浏览器把空闲连接掐掉）。
+    **不用** write_gate：GET 只读；也不占限流预算（限流只拦写方法）。
+    """
+    async def gen():
+        last = None
+        last_hb = 0.0
+        yield ": connected\n\n"
+        while True:
+            if await request.is_disconnected():
+                return
+            rows = await asyncio.to_thread(stream_rows)
+            digest = runs_digest(rows)
+            now = time.monotonic()
+            if digest != last:
+                last = digest
+                last_hb = now
+                payload = {"digest": digest, "rows": len(rows),
+                           "active": sum(1 for r in rows
+                                         if (r.get("desired_state") or "") in
+                                         ("running", "pending", "waiting")),
+                           "ts": int(time.time())}
+                yield "event: tasks\ndata: %s\n\n" % json.dumps(payload, ensure_ascii=False)
+            elif now - last_hb >= TASK_STREAM_HB_S:
+                last_hb = now
+                yield ": ping\n\n"
+            await asyncio.sleep(TASK_STREAM_TICK_S)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
 
 
 @router.get("/api/tasks/{run_id}/chain")

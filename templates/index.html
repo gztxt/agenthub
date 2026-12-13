@@ -1783,9 +1783,15 @@
         #page-borrow { overflow: hidden; }
         #page-borrow .sp { height: 100%; min-height: 0; }
         /* 左右两栏间距按用户要求 5px（`column-gap` 只改横向；纵向卡片间距仍走 .sp 的 12px）。
-           全局 .sp-grid 的 gap:16px 不动 —— 别的页用同一个类。 */
+           全局 .sp-grid 的 gap:16px 不动 —— 别的页用同一个类。
+           比例改为左宽右窄（1.2 : 1）：左栏是入口+任务列表，标签多、最怕挤；
+           右栏是结果工作区，内部本来就有 .tscroll 横向滚动。 */
         #page-borrow .sp-grid { flex: 1 1 auto; min-height: 0; align-content: stretch;
-            column-gap: 5px; }
+            column-gap: 5px; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+        /* 任务行里的标签/时间**不许被压缩换行**：实测 511px 时「本机/目录」「通/过」
+           「12-13/20:14」都被 flex 挤成两行 —— 空间不足时应由标题省略，不是把徽标压扁。 */
+        #page-borrow #bwList .tag, #page-borrow #bwList .bw-ts {
+            flex: 0 0 auto; white-space: nowrap; }
         #page-borrow .sp-col { min-height: 0; }
         /* 左栏自滚：页级已不滚，任务多到超过视口时必须自己能滚，否则被裁掉。 */
         #page-borrow .sp-col:first-child { overflow-y: auto; overscroll-behavior: contain; }
@@ -1811,6 +1817,8 @@
         @media (max-width: 767px) {
             #page-borrow { overflow-y: auto; }
             #page-borrow .sp { height: auto; }
+            /* 单列：比例失效，回到整宽 */
+            #page-borrow .sp-grid { grid-template-columns: minmax(0, 1fr); }
             /* 单列堆叠：卡片一律按内容收住，禁掉任何压缩/拉伸（否则定高列会把卡片压成 0）。
                ⚠ 选择器必须与桌面规则**同特异性**（1 id + 3 class）：
                写 `#page-borrow .sp-col > .sp-card`（1 id + 2 class）会被
@@ -3846,7 +3854,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=0e88812b';
+      var HUB_SRC = '/static/hub.js?v=a854b186';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

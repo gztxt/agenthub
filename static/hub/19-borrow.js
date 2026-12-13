@@ -196,7 +196,7 @@ function bwRenderList() {
         '<b style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
         bwEsc(j.title || first.ref || j.id) + '">' + bwEsc(j.title || first.ref || j.id) + '</b>' +
         bwTag(BW_ENGINE_CN[j.engine] || j.engine) + bwStatusTag(j.status) +
-        '<span class="hint" style="margin-left:auto;font-family:var(--font-mono);font-size:var(--fs-xs)">' +
+        '<span class="hint bw-ts" style="margin-left:auto;font-family:var(--font-mono);font-size:var(--fs-xs)">' +
         bwEsc(bwTime(j.created_at)) + '</span>' +
       '</div>' +
       '<div>' + bwPipeline(first.stages) + '</div>' +

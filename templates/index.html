@@ -1795,7 +1795,10 @@
            ① 只让右栏撑满 ⇒ 左栏底部空 143px（1280），用户两次报「左侧还有留白」；
            ② `space-between` 把空档挪到两卡之间 ⇒ 1280 空 143px、1440 空 **381px**，
               比底部留白更像渲染 bug，且窄屏下把任务卡压成 2px。 */
-        #page-borrow .sp-col:first-child > .sp-card:last-child { flex: 1 1 auto; }
+        /* 最小高度：矮视口（实测 1280x700）下若只靠压缩，任务卡会掉到 139px、
+           只剩个卡头；给一条底线，超了就让左栏自己滚（它本来就有 overflow-y:auto）。 */
+        #page-borrow .sp-col:first-child > .sp-card:last-child {
+            flex: 1 1 auto; min-height: 240px; }
         #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd {
             flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
         #page-borrow .sp-col > .sp-card { display: flex; flex-direction: column; min-height: 0; }
@@ -2781,12 +2784,12 @@
                                     <span class="hint">引擎</span>
                                     <div class="picks" id="bwEnginePicks"></div>
                                 </div>
-                                <div class="hint" id="bwEngineHint" style="margin:-6px 0 12px">加载引擎能力…</div>
+                                <div class="hint" id="bwEngineHint" style="margin:-6px 0 10px">加载引擎能力…</div>
                                 <div class="toolbar">
-                                    <textarea id="bwTargets" rows="4" style="flex:1;font-family:var(--font-mono)"></textarea>
+                                    <textarea id="bwTargets" rows="3" style="flex:1;font-family:var(--font-mono);resize:none"></textarea>
                                 </div>
                                 <div class="toolbar" id="bwImportWrap" style="display:none">
-                                    <textarea id="bwImport" rows="4" style="flex:1;font-family:var(--font-mono)"
+                                    <textarea id="bwImport" rows="3" style="flex:1;font-family:var(--font-mono);resize:none"
                                               placeholder="粘贴 Claude Explore / Artifacts 作品页 HTML 或说明文本（无公开 API，只能导入）"></textarea>
                                 </div>
                                 <div class="toolbar">
@@ -3843,7 +3846,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=99bf0ced';
+      var HUB_SRC = '/static/hub.js?v=0e88812b';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

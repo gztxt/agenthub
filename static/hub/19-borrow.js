@@ -129,6 +129,9 @@ function bwSyncEngine() {
       : bwEngine === 'github'
         ? '每行一个 owner/repo 或完整 URL，可带 @ref\naliyun/ai-agent-handbook@e97f890d'
         : '每行一个作品名（仅作标签），正文粘到下方导入框';
+    /* 导入模式只需要一个标签名：把目标框压成单行，否则两个 3 行框叠起来会把
+       「评估任务」卡挤出视口（实测 explore 首卡 595 → 583，本机模式 467）。 */
+    tgt.rows = bwEngine === 'explore' ? 1 : 3;
   }
   if (hint) {
     const bits = [];

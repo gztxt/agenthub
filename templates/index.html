@@ -1771,7 +1771,33 @@
             .mv-chk-r { grid-row: 1; grid-column: 3; }
             .mv-det .btn.sm { min-height: 44px; min-width: 44px; }
         }
-    </style>
+    
+        /* ── 借鉴台（v0.13.247）：右侧工作区吃掉剩余高度 ────────────────────
+           用户 2026-12-13 反馈「页面底部留空要与顶部留空一致」。实测 1280×900：
+           顶部 5px（main 的 padding），底部 95px —— 那 95px 不是 padding，而是
+           `section` 被 `flex:1` 撑满后**内容只有 735px** 留下的空档。
+           **只让右栏（结果工作区）撑满**，左栏（入口/任务）保持自然高度：
+           实测把左栏任务卡也拉高，卡内会空出 75%~80%（只有 1 条任务时尤其难看），
+           比页面底部留白更像"加载失败"。左栏列表因此自带限高盒，超了它自己滚。
+           ⚠ 窄屏（≤767px）整页退回页级滚动：单列堆叠时定高会把内容压扁。 */
+        #page-borrow { overflow: hidden; }
+        #page-borrow .sp { height: 100%; min-height: 0; }
+        #page-borrow .sp-grid { flex: 1 1 auto; min-height: 0; align-content: stretch; }
+        #page-borrow .sp-col { min-height: 0; }
+        #page-borrow .sp-col > .sp-card { display: flex; flex-direction: column; min-height: 0; }
+        #page-borrow .sp-col:last-child > .sp-card { flex: 1 1 auto; }
+        #page-borrow .sp-col:last-child > .sp-card > .sp-bd { flex: 1 1 auto; min-height: 0; max-height: none; }
+        #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd { flex: 0 1 auto;
+            max-height: min(46vh, 420px); overflow: auto; }
+        @media (max-width: 767px) {
+            #page-borrow { overflow-y: auto; }
+            #page-borrow .sp { height: auto; }
+            #page-borrow .sp-col:last-child > .sp-card { flex: 0 0 auto; }
+            #page-borrow .sp-col:last-child > .sp-card > .sp-bd,
+            #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd {
+                max-height: min(60vh, 560px); overflow: auto; }
+        }
+</style>
 </head>
 <body>
     <!-- ══ 统一图标 sprite（v0.7.3）：24 网格 · stroke=currentColor · 粗细/圆角由 CSS 统一 ══

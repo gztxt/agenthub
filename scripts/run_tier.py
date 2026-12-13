@@ -35,27 +35,58 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 import tiers  # noqa: E402
 
-# ── 测试临时目录落到 /vol1（2026-12-13）─────────────────────────────────
-# 为什么必须改：根分区 `/` 只有 63G 且长期 96%+，而本仓每次闸门都会在 /tmp 留下
-# 几百个 `l0*`/`jc-*` 临时目录（实测累计 **10,262 个 / 1.7GB**）。2026-12-13 推送闸门
-# 因此以 `OSError: [Errno 28] No space left on device` 判红 —— 报错长得像「测试挂了」，
-# 实际是宿主盘满，是最难归因的一类假红（本仓「假绿/假红」家族又一例）。
-# 口径：默认落 `HUB_TEST_TMPDIR`（/vol1/1000/tmp/agenthub-tests，与系统盘分开）；
-# 外部已显式设 TMPDIR / HUB_TEST_TMPDIR 时尊重外部（CI、一次性容器照旧）。
-# 落不了盘就**不设**，退化为系统默认——不掩盖问题，也不因改不动目录而中断闸门。
-_TEST_TMP = os.getenv("HUB_TEST_TMPDIR", "/vol1/1000/tmp/agenthub-tests")
-try:
-    os.makedirs(_TEST_TMP, exist_ok=True)
-    _probe = os.path.join(_TEST_TMP, ".w")
-    with open(_probe, "w", encoding="utf-8") as _fh:
-        _fh.write("ok")
-    os.unlink(_probe)
-except OSError as _exc:                      # noqa: BLE001
-    print("[tier] 警告：测试临时目录不可写（%s），回落系统默认：%s"
-          % (_TEST_TMP, _exc), file=sys.stderr)
-    _TEST_TMP = ""
-if _TEST_TMP:
-    os.environ.setdefault("TMPDIR", _TEST_TMP)
+# ── 测试临时目录治理（2026-12-13；第二次修订）──────────────────────────
+# 背景：根盘 `/` 63G 长期 96%+，每次闸门会在 /tmp 留几百个 `l0*`/`jc-*` 目录
+# （实测累计 **10,262 个 / 1.7GB**），曾以 `ENOSPC` 假红拦下推送。
+#
+# **第一版是错的**：把 TMPDIR 挪到 `/vol1` 后，`test_modelcfg` 里 3 条
+# 「chmod 444 必须挡住写入」的用例只能 `skipTest`（/vol1 是 trimafs + trimacl，
+# 444 仍可写，用例自己写着这条判据），而 L0 要求零 skip ⇒ `validity=insufficient`
+# 直接判红。**权限语义是测试判据的一部分，不能为了省盘换文件系统。**
+#
+# 现行做法：临时目录**留在系统默认**（权限语义正确），改在每次跑闸门前清掉
+# 本套件自己遗留的旧目录 —— 只认 `l0*`/`jc-*` 前缀、只认目录、且必须超龄。
+_TMP_PURGE_PREFIXES = ("l0", "jc-")
+_TMP_PURGE_AGE_S = float(os.getenv("HUB_TEST_TMP_PURGE_H", "6") or 6) * 3600
+
+
+def _purge_stale_test_tmp() -> int:
+    """清掉本套件遗留的超龄临时目录；返回清理个数。
+
+    三重限定（少一条都可能误伤）：① 名字以 `l0`/`jc-` 开头（本套件前缀）；
+    ② 是真目录不是软链；③ mtime 超过 `HUB_TEST_TMP_PURGE_H`（默认 6h）。
+    """
+    import shutil
+    import tempfile as _tf
+    import time as _t
+    root = _tf.gettempdir()
+    now = _t.time()
+    n = 0
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return 0
+    for name in names:
+        if not name.startswith(_TMP_PURGE_PREFIXES):
+            continue
+        p = os.path.join(root, name)
+        try:
+            st = os.lstat(p)
+            if os.path.islink(p) or not os.path.isdir(p):
+                continue
+            if now - st.st_mtime < _TMP_PURGE_AGE_S:
+                continue
+            shutil.rmtree(p, ignore_errors=True)
+            n += 1
+        except OSError:
+            continue
+    return n
+
+
+_purged = _purge_stale_test_tmp()
+if _purged:
+    print("[tier] 清理超龄测试临时目录 %d 个（>%.0fh，仅 l0*/jc-*）"
+          % (_purged, _TMP_PURGE_AGE_S / 3600))
 
 #: 闸门结果的合法取值（P0-4）。**三态而不是布尔**：
 #:   pass         —— 跑完且结论成立

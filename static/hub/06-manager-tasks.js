@@ -446,21 +446,52 @@ pollHealth(); setInterval(pollHealth, 15000);  // T5：健康灯独立于 agent 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   loadAgents(); updateBadges(); pollHealth();
+  /* T-36（2026-12-13）：切回前台立刻补一次页面位（含任务位）—— SSE 在后台标签里
+     仍收事件，但 `pollTasksBits` 有 document.hidden 早退（省 DOM 重排），不补这一次
+     就会出现「合盖再打开先看到旧快照」。tests/test_polling_hygiene 也按这条判。 */
+  pollPageBits();
 });
 /* 2026-11-12（T6）：页面隐藏时早退 —— 与 loadAgents/pollHealth/updateBadges/loadActivity
    同一纪律（守卫在函数体内，不动 setInterval 周期字面量）。停在 tasks/jobs/chat 页的
    后台标签原先每 6s 仍打 3 个端点，是这条纪律唯一的漏网点。
    ⚠ 周期只有 6s：切回前台最多等一个周期，不另加 visibilitychange 补拉。 */
+function pollTasksBits() {
+  if (document.hidden) return;
+  if (!document.getElementById('page-tasks').classList.contains('on')) return;
+  loadRuns(); loadRunCounts();
+  /* 2026-11-03 用户报「鼠标焦点被抢 / 点哪儿都跳到详细信息」：
+     轮询里 openRun(currentRun) 会顺手 setTaskAcc('run') 把详情卡设为单开 ⇒
+     用户正在看协同历史/汇总时每 6s 被切到详情。现在**只有详情卡已展开**才刷数据；
+     收起后只留 currentRun，点「查看」或详情卡头即可再展开。 */
+  if (currentRun && typeof taskAccKey !== 'undefined' && taskAccKey === 'run') openRun(currentRun);
+}
+
+/* T-36（2026-12-13）：tasks 页状态改走 SSE，jobs/chat 仍轮询。
+   为什么仍保留轮询分支：EventSource 在反代/休眠网络下会静默失败，断了必须有兜底；
+   但兜底**只在流没连上时**启用（taskStreamOk=false），不是两套并行打请求。 */
+let taskStream = null, taskStreamOk = false, taskStreamLast = '';
+
+function startTaskStream() {
+  if (typeof EventSource === 'undefined') return;
+  try { taskStream = new EventSource('/api/tasks/stream'); } catch (e) { return; }
+  taskStream.onopen = function () { taskStreamOk = true; };
+  taskStream.addEventListener('tasks', function (ev) {
+    taskStreamOk = true;
+    let d = {};
+    try { d = JSON.parse(ev.data || '{}'); } catch (e) { d = {}; }
+    /* 服务端只在指纹变化时发事件；这里再比一次是防「重连后收到重复首帧」
+       导致刚渲染完又重拉一遍。 */
+    if (d.digest && d.digest === taskStreamLast) return;
+    taskStreamLast = d.digest || '';
+    pollTasksBits();
+  });
+  /* onerror 不关闭：浏览器会自动重连；期间把轮询兜底打开，避免页面上什么都不动 */
+  taskStream.onerror = function () { taskStreamOk = false; };
+}
+
 function pollPageBits() {
   if (document.hidden) return;
-  if (document.getElementById('page-tasks').classList.contains('on')) {
-    loadRuns(); loadRunCounts();
-    /* 2026-11-03 用户报「鼠标焦点被抢 / 点哪儿都跳到详细信息」：
-       轮询里 openRun(currentRun) 会顺手 setTaskAcc('run') 把详情卡设为单开 ⇒
-       用户正在看协同历史/汇总时每 6s 被切到详情。现在**只有详情卡已展开**才刷数据；
-       收起后只留 currentRun，点「查看」或详情卡头即可再展开。 */
-    if (currentRun && typeof taskAccKey !== 'undefined' && taskAccKey === 'run') openRun(currentRun);
-  }
+  if (!taskStreamOk) pollTasksBits();
   if (document.getElementById('page-jobs').classList.contains('on')) loadJobs();
   // 终端面板可见时轮询会话记录：进程退出/超时/TTL 回收都会让死条目自动消失，无需手动点「会话」
   // 只看 termPane 的 on 不够：整块 page-chat 被 display:none 藏起来时它仍是 on，白轮询
@@ -468,6 +499,7 @@ function pollPageBits() {
       && document.getElementById('termPane').classList.contains('on')) termRefreshList();
 }
 setInterval(pollPageBits, 6000);
+startTaskStream();
 loadAgents();
 /* v0.13.40：两个多选源的 option 是模板里写死的（memFedSrcs / kbRoutes），boot 期
    一次性挂芯片行即可；instTo 的 option 由 loadSkills 每次重写 ⇒ 在那边重挂。

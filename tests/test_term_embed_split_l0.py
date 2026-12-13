@@ -8,7 +8,8 @@
 2. 抽出的纯函数行为与原实现等价：同输入同输出对照表（期望值取自抽取前
    既有用例口径：test_term_touch_authurl / test_term_exit_reason /
    test_embed_css_layers / test_embed_keys_bridge）；
-3. 端点数不变（245 口径：src 内路由装饰器计数，与工单基线一致）。
+3. 端点数不变（246 口径：src 内路由装饰器计数；245→246 是 T-36 新增
+   `/api/tasks/stream` SSE —— 加路由必须同步这一行，否则就是「加了端点没人记账」）。
 
 本文件不在模块顶层改 env；打桩一律 setUp/tearDown 还原。
 """
@@ -294,15 +295,20 @@ class TestListenHostWrapperPatching(unittest.TestCase):
 
 
 class TestEndpointCount(unittest.TestCase):
-    def test_endpoint_count_unchanged_254(self):
+    def test_endpoint_count_unchanged_255(self):
+        """端点数 245 → 255：T-36 新增 `GET /api/tasks/stream`（SSE）；borrow 批 +9 条 /api/borrow/*。
+
+        这个数字是**契约**：加路由必须同步这一行，否则就是「加了端点没人记账」。
+        """
         pat = re.compile(r"@(router|app)\.(get|post|put|patch|delete|websocket)\(")
         total = 0
         for p in (REPO / "src").rglob("*.py"):
             if ".bak-" in p.name:
                 continue
             total += len(pat.findall(p.read_text(encoding="utf-8", errors="replace")))
-        # 2026-12-13：+9 条 /api/borrow/*（engines/jobs×4/report/retry/import/health）⇒ 254。
-        self.assertEqual(total, 254)
+        # 2026-12-14 合并裁定：T-36 +1（/api/tasks/stream）+ borrow 批 +9
+        # （engines/jobs×4/report/retry/import/health）⇒ 245+10=255。
+        self.assertEqual(total, 255)
 
 
 if __name__ == "__main__":

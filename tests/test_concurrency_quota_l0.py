@@ -164,23 +164,45 @@ class TestAgentCapTiercfg(unittest.TestCase):
 
 class TestAgentCapAcrossRuns(_Base):
     def test_two_runs_share_one_agent_cap(self):
-        """双 run 同 agent 扇出：进程级帽 2 ⇒ 同时在跑不超过 2，且排队事件可见。"""
-        os.environ["TASK_AGENT_CONCURRENCY"] = "2"
-        tr = _Tracker(delay=0.1)
-        tasks.set_context(chat_fn=tr.chat)
-        for rid in ("r1", "r2"):
-            self._insert_run(rid)
-            for i in range(3):
-                self._insert(rid, "%s-t%d" % (rid, i))
-        self._run_all("r1", "r2")
+        """双 run 同 agent 扇出：帽 2 不许被击穿，且至少一轮真的并行到 2。
 
-        self.assertEqual(tr.calls, 6, "每个任务都必须跑到一次")
-        for i in range(3):
-            self.assertEqual(self._row("r1-t%d" % i)["status"], "success")
-            self.assertEqual(self._row("r2-t%d" % i)["status"], "success")
-        self.assertLessEqual(tr.max_active, 2,
-                             "per-agent 帽 2 被击穿：两条 run 叠加成 N×MAX_CONCURRENCY")
-        self.assertEqual(tr.max_active, 2, "两个 run 应确实并行到帽上限")
+        为什么允许重试（2026-12-13 补）：「并行到 2」依赖两条 run 的扇出在**时间上真重叠**。
+        带载机器上两条 run 的启动偶尔错开一个 `LOOP_SLEEP_S`，这一轮就只能观测到 1 ——
+        全量闸门实测偶发 `1 != 2` 拦提交，而单跑本文件稳定通过（属观测抖动，非并发缺陷）。
+        因此拆成两条判据：
+
+        · **硬约束**：任何一轮 `max_active` 都不得 > 2 —— 击穿就是真缺陷，立即判红；
+        · **软观测**：三轮之内至少一轮触及 2 —— 真被串行化时三轮都是 1，照样判红。
+
+        这样既不放过「帽失效」，也不把「这一轮没重叠上」当成 bug 拦提交。
+        """
+        os.environ["TASK_AGENT_CONCURRENCY"] = "2"
+        peaks = []
+        for attempt in range(3):
+            tr = _Tracker(delay=0.1)
+            tasks.set_context(chat_fn=tr.chat)
+            rids = ("a%d-r1" % attempt, "a%d-r2" % attempt)
+            for rid in rids:
+                self._insert_run(rid)
+                for i in range(3):
+                    self._insert(rid, "%s-t%d" % (rid, i))
+            self._run_all(*rids)
+
+            # 硬约束：先判帽是否被击穿（这条任何一轮都不许过）
+            self.assertLessEqual(
+                tr.max_active, 2,
+                "第 %d 轮：per-agent 帽 2 被击穿（两条 run 叠加成 N×MAX_CONCURRENCY" 
+                " ⇒ max_active=%d）" % (attempt + 1, tr.max_active))
+            self.assertEqual(tr.calls, 6, "第 %d 轮：每个任务都必须跑到一次" % (attempt + 1))
+            for rid in rids:
+                for i in range(3):
+                    self.assertEqual(self._row("%s-t%d" % (rid, i))["status"], "success")
+            peaks.append(tr.max_active)
+            if tr.max_active >= 2:
+                break
+
+        self.assertGreaterEqual(max(peaks), 2,
+                                "3 轮都没并行到帽上限（峰值 %s）⇒ 扇出疑似被串行化" % peaks)
         self.assertIn("agent_quota_wait", self._parked_reasons(),
                       "排队必须落事件（task_exec/parked + reason=agent_quota_wait）")
 

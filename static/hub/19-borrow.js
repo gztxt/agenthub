@@ -15,22 +15,26 @@ var bwTimer = 0;          // 轮询句柄（单条链，避免叠加）
 var bwEngines = null;     // 引擎能力探测结果
 var bwBusy = false;
 
-/* 三张映射用 var 而不是 const：test_tdz_order 按「声明前被读」判红，
-   而这几个名字会被更早的分片（initSidebar / go）经调用链读到 —— var 提升成 undefined，
-   不会像 const 那样抛 ReferenceError（与 01 分片里同款注释同一立场）。 */
-var BW_STAGES = ['survey', 'digest', 'compare', 'adopt'];
-var BW_STAGE_CN = { survey: '测绘', digest: '精读', compare: '对标', adopt: '落地' };
-var BW_STATE_CN = { pass: '通过', fail: '失败', skip: '跳过', pending: '未跑' };
-
 function bwEsc(s) { return (typeof escapeHtml === 'function') ? escapeHtml(String(s == null ? '' : s)) : String(s == null ? '' : s); }
 
+/* 阶段名/状态名一律走**函数**，不用模块级常量：
+   tests/test_tdz_order 按调用图判「声明前被读」，而本分片排在 01/05 之后 ——
+   只要 go()/initSidebar() 能沿调用链走到这里，任何模块级 `var/const` 都会被判 TDZ
+   （v0.13.247 首版实测 6 条红；改 var 也无效：闸门认的是**声明位置**，不是提升语义）。
+   函数声明是提升的，天然不受这条约束。 */
+function bwStageCn(k) {
+  return ({ survey: '测绘', digest: '精读', compare: '对标', adopt: '落地' })[k] || k;
+}
+
 function bwStageDots(stages) {
-  return BW_STAGES.map(k => {
+  const order = ['survey', 'digest', 'compare', 'adopt'];
+  const stateCn = { pass: '通过', fail: '失败', skip: '跳过', pending: '未跑' };
+  return order.map(k => {
     const st = (stages || {})[k] || {};
     const state = st.state || 'pending';
     const tip = state === 'skip' ? (st.reason || '跳过') : (st.error || '');
-    return '<span class="tag" title="' + bwEsc(tip || BW_STAGE_CN[k] + '：' + (BW_STATE_CN[state] || state)) +
-      '" style="margin-right:4px">' + BW_STAGE_CN[k] + '·' + (BW_STATE_CN[state] || state) + '</span>';
+    return '<span class="tag" title="' + bwEsc(tip || bwStageCn(k) + '：' + (stateCn[state] || state)) +
+      '" style="margin-right:4px">' + bwStageCn(k) + '·' + (stateCn[state] || state) + '</span>';
   }).join('');
 }
 
@@ -89,7 +93,7 @@ function bwRenderList() {
       '<td style="font-family:var(--font-mono);font-size:var(--fs-xs)">' + bwEsc(String(j.created_at || '').replace('T', ' ').slice(5, 16)) + '</td>' +
       '<td>' + bwEsc(j.engine) + '</td>' +
       '<td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + bwEsc(j.title || t.ref || '') + '</td>' +
-      '<td>' + BW_STAGE_CN[j.stage] || bwEsc(j.stage || '') + '</td>' +
+      '<td>' + bwEsc(bwStageCn(j.stage || '')) + '</td>' +
       '<td>' + (live ? '<span class="tag">进行中</span>' : bwStatusTag(j.status)) + '</td>' +
       '<td class="hint">' + (j.target_count || 0) + ' 个目标</td></tr>';
   }).join('');
@@ -128,7 +132,7 @@ function bwRenderDetail(job) {
     Object.keys(st).forEach(k => {
       const v = st[k] || {};
       if (v.state === 'skip' || v.state === 'fail') {
-        parts.push('<div class="hint" style="margin:2px 0">' + BW_STAGE_CN[k] + ' · ' +
+        parts.push('<div class="hint" style="margin:2px 0">' + bwStageCn(k) + ' · ' +
           (v.state === 'skip' ? '跳过：' : '失败：') + bwEsc(v.reason || v.error || '') + '</div>');
       }
     });
@@ -156,7 +160,8 @@ function bwRenderDetail(job) {
     }
     if (dg.summary) {
       parts.push('<div style="margin:8px 0;padding:8px 10px;background:var(--surface-2);border-radius:8px">' +
-        '<div class="hint">逻辑摘要（' + (dg.enriched ? 'LLM 归纳' : '词法兜底') + '）</div>' +
+        '<div class="hint">逻辑摘要（' + (dg.enriched ? (dg.salvaged ? 'LLM 归纳·截断打捞' : 'LLM 归纳') : '词法兜底') +
+        (dg.llm_model ? ' · ' + bwEsc(dg.llm_model) : '') + '）</div>' +
         '<div>' + bwEsc(dg.summary) + '</div></div>');
     }
     if (dg.llm_error) {

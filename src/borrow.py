@@ -691,8 +691,10 @@ def render_report(job: Dict[str, Any], targets: List[Dict[str, Any]]) -> str:
         dg = t.get("digest") or {}
         if dg.get("summary"):
             lines.append("")
-            lines.append("**逻辑摘要**（%s）：%s" % (
-                "LLM 归纳" if dg.get("enriched") else "词法兜底", dg.get("summary")))
+            lines.append("**逻辑摘要**（%s%s）：%s" % (
+                "LLM 归纳" if dg.get("enriched") else "词法兜底",
+                ("，模型 " + dg["llm_model"]) if dg.get("llm_model") else "",
+                dg.get("summary")))
         if dg.get("llm_error"):
             lines.append("")
             lines.append("> LLM 未补全：`%s`（词法结果仍有效）" % dg["llm_error"])
@@ -1267,17 +1269,48 @@ def _llm_text(prompt: str, model: str, timeout: int, max_tokens: int = 1400) -> 
         return "", type(exc).__name__
 
 
+def _llm_text_any(prompt: str, timeout: int = 45) -> Tuple[str, str, str, List[str]]:
+    """按证据梯次试模型 × max_tokens，返回 (text, error, model, tries)。
+
+    为什么是「梯次」而不是「单档 + 兜底」：2026-12-13 真机取证（同一网关、同一把 key、
+    **同一段 prompt**）：
+      · `workbuddy/deepseek-v4.1-flash` + max_tokens=1400 ⇒ **HTTP401**
+        （报 "WorkBuddy refused this account's sign-in"）；
+      · 同模型 + max_tokens=900 ⇒ **HTTP200**，正常出 JSON；
+      · `dumate/deepseek-v4-flash-0731` ⇒ HTTP429（用户级限流）。
+    也就是说 401 不是凭据坏了（900 能过），而是这一档在大输出预算下被上游拒；
+    把「降预算重试」省掉，就会把一个**可恢复**的失败记成终态（首轮跑批正是如此）。
+    `no-key`/`no-base` 是配置缺失，换档也没用 ⇒ 立刻返回。
+    """
+    ladder = ((llm.memory_model(), 1400), (llm.memory_model(), 1200),
+              (llm.memory_model(), 900), (llm.free_fallback_model(), 900))
+    tries: List[str] = []
+    last_err, last_model = "empty", ""
+    for model, max_tokens in ladder:
+        if not model:
+            continue
+        last_model = model
+        text, err = _llm_text(prompt, model=model, timeout=timeout, max_tokens=max_tokens)
+        tries.append("%s@%d:%s" % (model, max_tokens, err or "ok"))
+        if (text or "").strip():
+            return text, "", model, tries
+        last_err = err or "empty"
+        if err in ("no-key", "no-base"):
+            return "", err, model, tries
+    return "", last_err, last_model, tries
+
+
 def _digest_summary_prompt(name: str, modules: List[Dict[str, Any]]) -> str:
     """把**摘要**（不是源码）拼成提示词。`prompt_chars` 会在结果里自报。"""
     rows = []
-    for m in modules[:8]:
+    for m in modules[:6]:
         c = m.get("contract") or {}
         rows.append({
             "module": m.get("key"),
             "loc": m.get("loc"),
-            "exports": (c.get("exports") or [])[:10],
-            "imports": (c.get("imports") or [])[:8],
-            "boundary": (c.get("boundary") or [])[:6],
+            "exports": (c.get("exports") or [])[:6],
+            "imports": (c.get("imports") or [])[:6],
+            "boundary": (c.get("boundary") or [])[:5],
             "tests": m.get("tests"),
         })
     return (
@@ -1296,8 +1329,10 @@ def enrich_digest(name: str, digest: Dict[str, Any]) -> Dict[str, Any]:
         digest.update({"enriched": False, "llm_error": "no_modules"})
         return digest
     prompt = _digest_summary_prompt(name, mods)
-    text, err = _llm_text(prompt, model=llm.memory_model(), timeout=45, max_tokens=1400)
+    text, err, used, tries = _llm_text_any(prompt, timeout=45)
     digest["prompt_chars"] = len(prompt)
+    digest["llm_model"] = used
+    digest["llm_tries"] = tries
     if err or not text.strip():
         digest["enriched"] = False
         digest["llm_error"] = err or "empty"
@@ -1310,9 +1345,19 @@ def enrich_digest(name: str, digest: Dict[str, Any]) -> Dict[str, Any]:
         except ValueError:
             obj = None
     if not isinstance(obj, dict):
-        digest["enriched"] = False
-        digest["llm_error"] = "unparsable"
-        digest["raw_head"] = text[:300]
+        # 截断打捞（与 refscout 的 _json_block 同一教训）：输出预算紧时 JSON 会从**字符串中间**
+        # 断掉，严格解析必然失败。只要 `summary` 已经写出来就收下它 —— 丢掉的是几条
+        # 模块注解，不是整轮归纳。**不许**把「截断的 JSON」当成完整结果：`salvaged` 明确置位。
+        mm = re.search(r'"summary"\s*:\s*"([^"]{4,600})', text)
+        if not mm:
+            digest["enriched"] = False
+            digest["llm_error"] = "unparsable"
+            digest["raw_head"] = text[:300]
+            return digest
+        digest["enriched"] = True
+        digest["salvaged"] = True
+        digest["summary"] = mm.group(1)[:600]
+        digest["llm_error"] = ""
         return digest
     by_key = {b.get("module"): b for b in (obj.get("borrow") or []) if isinstance(b, dict)}
     for mod in mods:
@@ -1469,6 +1514,7 @@ def _run_job(job_id: str, targets: List[Dict[str, str]]) -> None:
                 _stage_mark(tid, "digest",
                             {"state": "pass", "ms": int((time.time() - t0) * 1000),
                              "enriched": bool(digest.get("enriched")),
+                             "llm_model": digest.get("llm_model") or "",
                              "llm_error": digest.get("llm_error") or ""})
             except Exception as exc:            # noqa: BLE001
                 _stage_mark(tid, "digest",

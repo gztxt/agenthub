@@ -1792,6 +1792,19 @@
            「12-13/20:14」都被 flex 挤成两行 —— 空间不足时应由标题省略，不是把徽标压扁。 */
         #page-borrow #bwList .tag, #page-borrow #bwList .bw-ts {
             flex: 0 0 auto; white-space: nowrap; }
+        /* ── 2026-12-13 用户令：输入框间距 1px / 段落更紧 / 卡片外框不出滚动条 ──
+           ① 输入框之间 1px：`.sp-tools .toolbar` 原本 margin-bottom:14px，只在本页左卡内压到 1px；
+           ② 段落间距收紧：`.sp-bd` 内边距、`.sp-sub` 下间距、列表行内边距各收一档
+              （`.flush` 的列表盒必须排除，否则表格/列表会被凭空多出 10px 边）；
+           ③ 滚动条：滚动能力保留（轮子/触控仍可滚），但**不再画出滚动条** ——
+              右卡内容区 `#bwView` 的长内容会让滚动条贴在卡片内缘，用户读作「卡片外框挂了个滚动条」。 */
+        #page-borrow .sp-col:first-child .sp-tools .toolbar { margin-bottom: 1px; }
+        #page-borrow .sp-bd:not(.flush) { padding: 8px 10px; }
+        #page-borrow .sp-sub { margin-bottom: 4px; }
+        #page-borrow .sp-list .mem-item { padding: 6px 2px; }
+        #page-borrow .sp-note { padding: 6px 10px; }
+        #page-borrow .sp-bd.box { scrollbar-width: none; }
+        #page-borrow .sp-bd.box::-webkit-scrollbar { width: 0; height: 0; }
         #page-borrow .sp-col { min-height: 0; }
         /* 左栏自滚：页级已不滚，任务多到超过视口时必须自己能滚，否则被裁掉。 */
         #page-borrow .sp-col:first-child { overflow-y: auto; overscroll-behavior: contain; }

@@ -171,10 +171,13 @@ class TestAdapterWiring(unittest.TestCase):
     def test_plain_chat_env_untouched(self):
         asyncio.run(self.adapter.chat("普通聊天"))
         # 2026-12-13 改判据（**不放宽**，只改测错了对象）：
-        # 原写法 `assertNotIn("TMPDIR", env)` 断言的是「环境里根本没有 TMPDIR」，
-        # 而 `scripts/run_tier.py:58` 为了隔离默认 `os.environ.setdefault("TMPDIR", …)`
-        # ⇒ 钩子档（pre-commit 就是跑它）子进程必然继承一个 TMPDIR，旧判据**恒红**。
-        # 本用例真正要守的是「普通聊天不被**注入派发用**的 TMPDIR」，判据如下：
+        # 原写法 `assertNotIn("TMPDIR", env)` 断言的是「环境里根本没有 TMPDIR」。
+        # 触发它的真实场景：当天 run_tier.py 为省根盘把 TMPDIR 指向 /vol1（那一版已改），
+        # 子进程必然继承一个 TMPDIR ⇒ 钩子档（pre-commit 就是跑它）里旧判据**恒红**
+        # （实测 `TMPDIR=/tmp pytest -k plain_chat` 即红）。现在 run_tier 已改为
+        # 「临时目录留在系统默认 + 清理超龄目录」，不再设 TMPDIR —— 但**判据不能依赖宿主
+        # 恰好没有 TMPDIR**：CI、容器或任何人 export 一个都会让它假红。
+        # 本用例真正要守的是「普通聊天不被**注入派发用**的 TMPDIR」：
         # ① 若 env 里有 TMPDIR，它必须等于继承来的那个值，且不含 work/tmp；
         # ② argv 里不许出现派发产物落点。
         inherited = os.environ.get("TMPDIR")

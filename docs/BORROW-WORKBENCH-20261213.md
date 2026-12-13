@@ -95,9 +95,14 @@ GET    /api/borrow/health                      计数与依赖可用性自报
 
 ## 7. 前端
 
-- 分片 `static/hub/19-borrow.js`（第 16 片），页面 `#page-borrow` 走 `.sp` 统一骨架；
-- 交互只用 `data-bact` + 事件委托（禁 inline onclick）；
-- 进行中任务 2.5s 轮询，**离页即停**；`skip.reason` / `llm_error` / `degraded` 全部上屏。
+- 布局：**左栏「入口 + 任务」/ 右栏「结果工作区」**，由 `.sp-grid` 的 auto-fit 轨道在窄屏自动塌成单列。
+- 右侧五个 tab：`概览 / 测绘 / 精读 / 对标 / 落地`，各回答一个问题；多目标时第二排芯片切换目标。
+- 交互只用 `data-bact` + 事件委托（禁 inline onclick）；进行中任务 2.5s 轮询、离页即停；
+  `skip.reason` / `llm_error` / `salvaged` / `degraded` 全部上屏。
+- **零新 CSS**：内联 `<style>` 预算只剩 54 字符，全部复用既有骨架类，不新写 `@media`。
+- 分片 `static/hub/19-borrow.js`（31.7KB）；模块级只用 `var` 与函数声明
+  （`const/let` 会被 `tests/test_tdz_order.py` 按调用图判「声明前被读」；
+  模块内声明重名会被 `tests/test_hubjs_split.py` 判红 —— `bwTarget` 变量与同名函数撞过一次）。
 
 ## 8. 验收
 
@@ -112,6 +117,10 @@ bash scripts/build_hubjs.sh                                               # 产�
 - `test_borrow_l0.py` 27 passed；
 - 相关闸门 125 passed（含 `test_users` / `test_writeauth` / `test_inline_onclick_shards`）；
 - `build_hubjs.sh` 产物 13457 行，`?v=` 提手按内容 md5 同步 1 处。
+
+- L2 真渲染探针（一次性，`/tmp/probe_borrow_ui.py`，headless chromium + CDP）：
+  任务行/引擎芯片/五个 tab/四档宽度无横向溢出全部 PASS。
+  **探针必须手动注入 hub.js**（页面有登录闸门，未登录不注入工作台脚本），旁路只读、不动服务端鉴权。
 
 ## 9. 已知边界
 

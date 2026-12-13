@@ -24,8 +24,41 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+import anyio
 from starlette.requests import Request
 from starlette.responses import Response
+
+#: 客户端在响应开始前断开时的占位状态码（nginx 同名语义：client closed request）。
+#: 选它而不是 200/204：日志与前端能一眼分辨「对端跑了」和「真返回了空响应」。
+CLIENT_GONE_STATUS = 499
+
+#: 只有这两类算「客户端已断开」，其余异常一律原样抛出。
+#: 依据（2026-12-13 实测）：hub journal 里 2 次
+#: `RuntimeError: No response returned.`，栈顶是 main.py 的 csp_report_uri → call_next，
+#: 其 `__cause__` 是 `anyio.EndOfStream`（starlette BaseHTTPMiddleware 在 receive 流关闭时
+#: 先 EndOfStream，再包成 RuntimeError）。浏览器取消请求/切页/超时都会走到这里。
+CLIENT_GONE_RUNTIME_TEXT = "No response returned"
+
+
+def _is_client_gone(exc: BaseException) -> bool:
+    if isinstance(exc, anyio.EndOfStream):
+        return True
+    return isinstance(exc, RuntimeError) and CLIENT_GONE_RUNTIME_TEXT in str(exc)
+
+
+async def call_next_guarded(call_next, request):
+    """调 call_next，客户端已断开时返回 499 占位响应而不是抛错。
+
+    **为什么只吞断连**：把它一并当普通异常上报，会让浏览器每取消一次请求就刷一条
+    ERROR + 全栈 traceback（实测 2 次/天），真的上游故障反而被噪声埋掉；
+    而放开全部异常又会把真实 bug 静默成 499 ⇒ 只认 EndOfStream 与那句固定文案。
+    """
+    try:
+        return await call_next(request)
+    except Exception as e:  # noqa: BLE001 —— 下一行就做精确分类，非裸吞
+        if not _is_client_gone(e):
+            raise
+        return Response(status_code=CLIENT_GONE_STATUS)
 
 #: `frame-src` 的口径（2026-10-31 实测补齐）。
 #:
@@ -101,5 +134,7 @@ async def middleware(request: Request, call_next):
 
     注意：SSE / 大文件流式响应也走这里 —— 只设 header，不读 body，不影响流。
     """
-    resp = await call_next(request)
+    resp = await call_next_guarded(call_next, request)
+    if resp.status_code == CLIENT_GONE_STATUS:   # 对端已走，加头也没人收
+        return resp
     return apply(resp)

@@ -1145,7 +1145,10 @@ writeauth.EXEMPT_PREFIXES[CSP_REPORT_PATH] = (
 
 @app.middleware("http")
 async def csp_report_uri(request: Request, call_next):
-    resp = await call_next(request)
+    # 2026-12-13：改走 csp.call_next_guarded —— 本闸门在最外层，浏览器断连时
+    # call_next 会抛 RuntimeError("No response returned.")（cause 是 anyio.EndOfStream），
+    # 原先直接冒泡成 ERROR + 全栈 traceback（实测 2 次/天）。断连收敛成 499。
+    resp = await csp.call_next_guarded(call_next, request)
     for name in ("Content-Security-Policy-Report-Only", "Content-Security-Policy"):
         val = resp.headers.get(name)
         if val and "report-uri" not in val:

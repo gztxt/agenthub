@@ -118,6 +118,59 @@ class TestMiddleware(unittest.TestCase):
         self.assertIn("default-src 'self'", r.headers["Content-Security-Policy-Report-Only"])
 
 
+class TestClientGone(unittest.TestCase):
+    """客户端断连不许变成 ERROR 级 traceback（2026-12-13 实测 2 次/天）。
+
+    判据：
+    - starlette 把 receive 流关闭包成 `RuntimeError("No response returned.")` ⇒ 499
+    - 裸 `anyio.EndOfStream` ⇒ 499
+    - **其它** RuntimeError 必须继续抛（否则真实上游故障会被静默成 499）
+    - 正常响应原样透传，且不加安全头到占位响应上
+    """
+
+    def _resp(self, exc=None, resp=None):
+        import asyncio
+
+        async def call_next(_req):
+            if exc is not None:
+                raise exc
+            return resp
+
+        return asyncio.run(csp.call_next_guarded(call_next, object()))
+
+    def test_starlette_no_response_returns_499(self):
+        r = self._resp(RuntimeError("No response returned."))
+        self.assertEqual(r.status_code, csp.CLIENT_GONE_STATUS)
+
+    def test_anyio_end_of_stream_returns_499(self):
+        import anyio
+        r = self._resp(anyio.EndOfStream())
+        self.assertEqual(r.status_code, csp.CLIENT_GONE_STATUS)
+
+    def test_other_runtime_error_still_raises(self):
+        with self.assertRaises(RuntimeError):
+            self._resp(RuntimeError("upstream exploded"))
+
+    def test_other_exception_still_raises(self):
+        with self.assertRaises(ValueError):
+            self._resp(ValueError("bad payload"))
+
+    def test_normal_response_passes_through(self):
+        from starlette.responses import PlainTextResponse
+        r = self._resp(resp=PlainTextResponse("ok"))
+        self.assertEqual(r.status_code, 200)
+
+    def test_middleware_returns_499_without_csp_header(self):
+        import asyncio
+
+        async def call_next(_req):
+            raise RuntimeError("No response returned.")
+
+        r = asyncio.run(csp.middleware(object(), call_next))
+        self.assertEqual(r.status_code, csp.CLIENT_GONE_STATUS)
+        self.assertNotIn("Content-Security-Policy-Report-Only", r.headers)
+
+
 if __name__ == "__main__":
     unittest.main()
 

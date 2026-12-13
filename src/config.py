@@ -28,7 +28,12 @@ env_path = Path(__file__).parent.parent / ".env"
 # 生产由 systemd Environment 指定（magpie 单一写者），测试/影子实例可用环境变量
 # 覆盖成 hub，不必改 .env。加入后必须在 load_dotenv 之后把值写回 os.environ，
 # 否则 modelcfg.writer_mode() 读到的仍是 .env 的值（本文件头部同类坑）。
-ENV_OVERRIDABLE = ("DATA_DIR", "LOG_DIR", "PORT", "HOST", "MODELCFG_WRITER")
+ENV_OVERRIDABLE = ("DATA_DIR", "LOG_DIR", "PORT", "HOST", "MODELCFG_WRITER",
+                   # 2026-12-13（T-35）：行为开关也要能被影子实例覆盖，且**来源可观测**。
+                   # 反例：`HUB_AUTHZ_ENFORCE=1 venv/bin/python` 以为开了强制，
+                   # 实际被 .env 的 0 盖掉 —— 与「根本没开」在 /health 上长得一样。
+                   # 只放开关，任何凭据键都不许进这张表。
+                   "HUB_AUTHZ_ENFORCE")
 
 #: **顺序是本修复的承重点**：`load_dotenv(override=True)` 会把 `os.environ` 改写成
 #: `.env` 的内容，所以**任何在它之后读 `os.environ` 的快照都只能拿到 `.env` 的值**
@@ -65,6 +70,12 @@ class Config:
         # 对 modelcfg 之外的调用方也成立（测试闸门按这行存在判定）。
         self.modelcfg_writer = (_env_override.get("MODELCFG_WRITER")
                                 or os.getenv("MODELCFG_WRITER", "hub"))
+        # 2026-12-13（T-35）：行为开关同样先查快照，再退回 .env。
+        # 与 MODELCFG_WRITER 同款「显式读一次」：writeauth 走 os.getenv，而
+        # `_env_override` 已在 load_dotenv 之后回写 os.environ ⇒ 两处口径一致；
+        # 这里保留读取点是为了让「快照优先」这条纪律有可断言的行（闸门按行存在判定）。
+        self.authz_enforce = (_env_override.get("HUB_AUTHZ_ENFORCE")
+                              or os.getenv("HUB_AUTHZ_ENFORCE", "0"))
         
         # Agent 端点（2026-11-17：CCR 下线，网关位由 magpie :3425 接替）
         self.ccr_url = os.getenv("CLAUDE_CCR_URL", "http://127.0.0.1:3425")
@@ -143,3 +154,31 @@ class Config:
 
 
 config = Config()
+
+
+# ── T-35：监听面自报（2026-12-13）──────────────────────────────────────
+def listen_state() -> Dict[str, object]:
+    """报「这次到底是真双栈，还是裸跑的单栈」。
+
+    为什么必须有：HOST 有三处真值 —— `config.host`（.env/环境）、
+    `run_dualstack.DUAL_HOST`（默认 `::`）、uvicorn 的 `--host`。只有
+    `run_dualstack.py` 那条路径会显式 `IPV6_V6ONLY=0`；裸跑
+    `python -m src.main` 拿的是 `config.host`（默认 `0.0.0.0`）⇒ **IPv4-only**，
+    v6 客户端连不上，而服务端没有任何错误、`/health` 还全绿（2026-09-29 那次
+    「3102/3103 全部 IPv4 拒连」的同族）。这里只报事实，不改 `status`
+    （与 `code_stale`/`catalog_lag_s` 同为情报字段）。
+
+    证据来源是入口自己盖的章（`run_dualstack.py` 设 `HUB_LISTEN_MODE=dualstack`），
+    不是猜：猜 HOST 的值无法区分「`::` 但 asyncio 硬写 V6ONLY=1」这种真实故障。
+    """
+    mode = (os.getenv("HUB_LISTEN_MODE") or "").strip() or "unknown"
+    host = _env_override.get("HOST") or os.getenv("HOST", "0.0.0.0")
+    dual = mode == "dualstack"
+    return {
+        "mode": mode,
+        "host": host,
+        "dual_stack": dual,
+        "listen_degraded": not dual,
+        "reason": None if dual else
+                  f"未走 run_dualstack.py（mode={mode}）：HOST={host}，IPv6 侧可能连不上",
+    }

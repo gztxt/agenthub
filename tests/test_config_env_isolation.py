@@ -39,7 +39,16 @@ SRC = CONFIG.read_text(encoding="utf-8")
 #: 白名单成员。**只增不改**，且每加一个都要先回答「误设它会不会写坏生产」。
 #: 2026-11-29：加入 MODELCFG_WRITER —— 非凭据、只影响「模型配置写者」；
 #: 生产由 systemd Environment=magpie 指定，测试/影子可用环境变量覆盖成 hub。
-EXPECTED = {"DATA_DIR", "LOG_DIR", "PORT", "HOST", "MODELCFG_WRITER"}
+#: 2026-12-13（T-35）：加入 HUB_AUTHZ_ENFORCE —— 布尔行为开关，取值只有 0/1，
+#: 不含任何秘密；不放进白名单时「影子实例设了它」会被 .env 的 0 盖掉，
+#: 与「根本没设」在 /health 上长得一样（见 listen_state 同批改造）。
+EXPECTED = {"DATA_DIR", "LOG_DIR", "PORT", "HOST", "MODELCFG_WRITER",
+            "HUB_AUTHZ_ENFORCE"}
+
+#: 允许名字里带 AUTH 字样却**不是凭据**的键：仅限布尔开关。
+#: 豁免的前提可被下面 test_boolean_switch_exemptions_are_really_booleans 验证：
+#: 代码里必须写成 `getenv(KEY, "0") == "1"`，泄漏它不带来任何越权。
+BOOLEAN_SWITCH_EXEMPT = {"HUB_AUTHZ_ENFORCE"}
 
 
 def _tuple_literal_after(src: str, name: str) -> str:
@@ -62,11 +71,32 @@ class TestWhitelistShape(unittest.TestCase):
 
     def test_no_credential_in_whitelist(self):
         """**凭据类绝不能进白名单** —— 一旦可被环境变量覆盖，
-        任何 `FOO=xxx venv/bin/python` 都能夺权改掉生产凭据来源。"""
+        任何 `FOO=xxx venv/bin/python` 都能夺权改掉生产凭据来源。
+
+        唯一豁免：名字里带 AUTH 但取值只有 0/1 的行为开关（见 BOOLEAN_SWITCH_EXEMPT），
+        且豁免本身要被下一条用例证明「它真的是布尔」，否则豁免就是后门。
+        """
         cred_markers = ("TOKEN", "KEY", "PASSCODE", "SECRET", "AUTH")
         for m in re.findall(r'"([A-Z_]+)"', _tuple_literal_after(SRC, "ENV_OVERRIDABLE")):
+            if m in BOOLEAN_SWITCH_EXEMPT:
+                continue
             for bad in cred_markers:
                 self.assertNotIn(bad, m, f"白名单含凭据类键 {m} —— 越权")
+
+    def test_boolean_switch_exemptions_are_really_booleans(self):
+        """被豁免的 AUTH 类键，代码里必须只按 `getenv(k, "0") == "1"` 读。
+
+        没有这条，`BOOLEAN_SWITCH_EXEMPT` 就成了「想加什么加什么」的后门。
+        """
+        repo = pathlib.Path(__file__).resolve().parents[1]
+        sources = "\n".join(
+            (repo / p).read_text(encoding="utf-8")
+            for p in ("src/config.py", "src/writeauth.py", "src/authz.py"))
+        for key in BOOLEAN_SWITCH_EXEMPT:
+            self.assertRegex(
+                sources, rf'getenv\("{key}", "0"\) == "1"',
+                f"{key} 不在豁免前提内：代码里找不到 getenv({key}, \"0\") == \"1\"")
+            self.assertIn(key, EXPECTED, f"{key} 必须同时进白名单，否则豁免无意义")
 
     def test_override_true_still_present(self):
         """`.env` 的 `override=True` **必须保留**。

@@ -51,6 +51,10 @@ def main() -> None:
     sock.listen(BACKLOG)
     sock.set_inheritable(True)
     print(f"[Agent Hub] 双栈监听 {host}:{_port()}（V6ONLY=0，v4/v6 同一 socket）", flush=True)
+    # 2026-12-13（T-35）：给 /health 留一枚「我是真双栈入口」的章。
+    # 必须在这里设、不能靠猜 HOST 的值 —— `--host ::` 也会被 asyncio 硬写成
+    # IPv6-only（见文件头实测），只看 HOST 无法区分「双栈」与「v6 单栈」。
+    os.environ["HUB_LISTEN_MODE"] = "dualstack"
     uvicorn.run("src.main:app", fd=sock.fileno(), log_level="info")
 
 

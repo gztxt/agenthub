@@ -53,7 +53,7 @@ import logjson
 # load_dotenv 过 .env，因此 .env 里的 HUB_LOG_JSON 同样生效。
 logjson.setup()
 import modelcfg
-from config import config
+from config import config, listen_state
 from discovery import AgentDiscovery, AgentInfo
 from ports import list_listeners, port_in_use
 from sources import detect_project
@@ -1317,11 +1317,12 @@ def _health_user_of(request: Request) -> dict:
 #: catalog.db（0.58ms/次，含 open+query），给一个 2.3GB 的库制造无谓读。
 #: 口径不变：只读、不改 status、异常给 null。60s 相对 SLO 有 15× 以上余量。
 _HC_TTL_S = float(os.getenv("HUB_HEALTH_CATALOG_TTL_S", "60"))
-_hc_cache: Dict[str, object] = {"ts": 0.0, "lag": None, "worst": None, "err": None}
+_hc_cache: Dict[str, object] = {"ts": 0.0, "lag": None, "worst": None,
+                                "domains": None, "err": None}
 
 
 def _health_catalog_cache() -> Dict[str, object]:
-    """返回 {lag, worst}；TTL 内直接复用，过期才去读库。
+    """返回 {lag, worst, domains}；TTL 内直接复用，过期才去读库。
 
     **返回浅拷贝**：调用方只读它，不能顺手改缓存本体。
     """
@@ -1329,10 +1330,12 @@ def _health_catalog_cache() -> Dict[str, object]:
     now = _time.monotonic()
     if _hc_cache["ts"] and (now - float(_hc_cache["ts"])) < _HC_TTL_S:
         return {"lag": _hc_cache["lag"], "worst": _hc_cache["worst"],
+                "domains": _hc_cache["domains"],
                 "fresh": True, "err": _hc_cache["err"]}
-    lag, worst = _read_catalog_lag()
-    _hc_cache.update(ts=now, lag=lag, worst=worst, err=None)
-    return {"lag": lag, "worst": worst, "fresh": True, "err": None}
+    lag, worst, domains = _read_catalog_lag()
+    _hc_cache.update(ts=now, lag=lag, worst=worst, domains=domains, err=None)
+    return {"lag": lag, "worst": worst, "domains": domains,
+            "fresh": True, "err": None}
 
 
 def _read_catalog_lag():
@@ -1348,13 +1351,15 @@ def _read_catalog_lag():
     _con = _sq.connect(f"file:{_cp}?mode=ro", uri=True, timeout=2)
     try:
         _rows = _con.execute(
-            "SELECT src_id,last_ok_at FROM src WHERE enabled=1 "
+            "SELECT src_id,last_ok_at,domain FROM src WHERE enabled=1 "
             "AND (adapter IS NULL OR adapter != 'migrate')").fetchall()
     finally:
         _con.close()
     _now = _dt.now(_tz.utc)
     _max = None; _worst = None
-    for _sid, _ts in _rows:
+    #: T-33：同一次读库顺带取域名集合（不另开一次 2.3GB 的库）。
+    _doms = sorted({str(_r[2]) for _r in _rows if _r[2]})
+    for _sid, _ts, _domain in _rows:
         if not _ts:
             continue
         try:
@@ -1366,7 +1371,7 @@ def _read_catalog_lag():
             continue
         if _max is None or _lag > _max:
             _max = _lag; _worst = _sid
-    return (int(_max) if _max is not None else None), _worst
+    return (int(_max) if _max is not None else None), _worst, _doms
 
 
 @app.get("/health")
@@ -1441,10 +1446,20 @@ async def health(request: Request):
         _hc = _health_catalog_cache()
         out["catalog_lag_s"] = _hc["lag"]
         out["catalog_worst_src"] = _hc["worst"]
+        # T-33（2026-12-13）：双登记对账 —— 代码声明的域 vs 编目 `src.domain`。
+        # 差集非空必须能从这里点名，否则「编目已启用」与「该域其实没进编目」长得一样。
+        out["catalog_domains"] = datastore.domain_drift(_hc["domains"])
     except Exception as e:  # noqa: BLE001 — 自证端点不许被情报字段打挂
         out["catalog_lag_s"] = None
         out["catalog_worst_src"] = None
+        out["catalog_domains"] = None
         out["catalog_lag_error"] = "%s: %s" % (type(e).__name__, str(e)[:120])
+    # 监听面（T-35，2026-12-13）：裸跑 = 单栈风险，必须能从 /health 看出来。
+    # 只报事实、不改 status：入口走错不等于 hub 坏了，但「连不上 v6」必须可归因。
+    try:
+        out["listen"] = listen_state()
+    except Exception as e:  # noqa: BLE001
+        out["listen"] = {"error": "%s: %s" % (type(e).__name__, str(e)[:120])}
     # 出站熔断器状态（PT-20260927-12 A 档）：只列**开着的**闸 + 冷却剩余秒。
     # 为什么必须有：熔断一开，那些调用点会在**毫秒内**返回（不发网络）。
     # 没有这个字段，用户看到的是「GitHub 项目页空了」而没有任何原因字段——

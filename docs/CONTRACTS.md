@@ -28,6 +28,14 @@
 > `semantic_state`（`remote_tdai` / `none_degraded`）与 `semantic_note`，判据是「TDAI 这一路
 > 真跑通」而非「结果非空」；前端两处检索提示行据此显示「未启用语义（仅词法）」。
 > 判定实现 `src/memory.py:semantic_state_of()`（单一来源，`kb.py` 复用）。
+>
+> **2026-12-13 T-33 裁定 · 模型域不进编目**：`catalog` 的 `src.domain` 只有
+> agent/doc/log/memory/project/session/skill/task 八个域，**不含 model**；
+> 模型清单的权威是 `modelcfg`（配置）与网关 `/v1/models` 实时清单，
+> 由 `modelgate.status()` 在 `/health` 报 `model_gate`。不补 `catalog` 适配器的理由：
+> 编目是「内容可检索」层，模型 ID 不可检索、且每次网关变更都会让编目产生无意义的滞后告警。
+> 对账口径见 `src/datastore.py:domain_drift()`（代码声明面 vs `src.domain`，
+> 结果在 `/health.catalog_domains`）。
 - 旧口径「L1 本地 / L2 FTS+向量+RRF / L3 压缩重建」与 DESIGN 旧 L1/L2/L3 已作废（加横幅不删）。
 
 ## 3. 鉴权档（两档，无完整 RBAC）

@@ -139,6 +139,61 @@ def describe() -> Dict[str, Any]:
     }
 
 
+# ── T-33：catalog 与 datastore 双登记对账（2026-12-13）──────────────────
+#: BACKENDS 的键用复数习惯叫法（agents/skills/sessions/kb），catalog 的 `src.domain`
+#: 用单数（agent/skill/session/doc）。对账前必须归一 —— 两侧命名不同正是「双登记」
+#: 长期没人发现的原因之一：肉眼看过去就不是同一套词。
+DOMAIN_ALIASES = {"agents": "agent", "skills": "skill", "sessions": "session",
+                  "kb": "doc"}
+
+#: **只在编目侧登记**的域。它们不进 `BACKENDS`，因为 datastore 没有对应的统一查询
+#: 入口（`BACKENDS` 的语义是「/api/datastore 能查到的域」，不是「全库域清单」）。
+#: 例外必须逐个写清理由，否则就是没解释的双登记；本表过期（编目里没了）同样报差集。
+CATALOG_ONLY_DOMAINS: Dict[str, str] = {
+    "log": "hub 自身日志（data/logs/**），只有编目读；datastore 无 list_logs 入口",
+    "project": "本机项目根，编目按目录扫；datastore 只有项目页直读，无统一入口",
+    "task": "任务台账（agents.db:tasks），编目投影；datastore 无 list_tasks 入口",
+}
+
+
+def domain_of(key: str) -> str:
+    """把 BACKENDS 的域键归一成 catalog 的 `src.domain` 词。"""
+    return DOMAIN_ALIASES.get(key, key)
+
+
+def declared_domains() -> Dict[str, List[str]]:
+    """代码声明面：{归一后的 domain: [后端 id...]}。"""
+    out: Dict[str, List[str]] = {}
+    for key, rows in BACKENDS.items():
+        out.setdefault(domain_of(key), []).extend(str(b.get("id", "")) for b in rows)
+    return out
+
+
+def domain_drift(catalog_domains) -> Dict[str, Any]:
+    """两面对账：代码声明面 vs 编目登记面（`catalog.db` 的 `src.domain`）。
+
+    只比**域集合**，不比 src_id：catalog 的 `skills.disk` 与 BACKENDS 的 `disk_roots`
+    是两种命名习惯，逐字比只会制造永远为真的告警。三类差集各有独立含义：
+
+    - `missing_in_catalog`：代码声明了、编目没登记 ⇒ 该域检索不到，而页面仍显示
+      「编目已启用」（静默不可用家族）；
+    - `extra_in_catalog`：编目在收一个既没声明、也不在例外表里的域 ⇒ 来源不可解释；
+    - `stale_exception`：例外表里写了、编目里已没有 ⇒ 例外表自己在漂移。
+
+    验收口径（T-33）：故意漏登一源后 `/health` 必须点名，而不是继续全绿。
+    """
+    code = declared_domains()
+    cat = sorted({str(d) for d in (catalog_domains or []) if d})
+    missing = sorted(d for d in code if d not in cat)
+    extra = sorted(d for d in cat if d not in code and d not in CATALOG_ONLY_DOMAINS)
+    stale = sorted(d for d in CATALOG_ONLY_DOMAINS if d not in cat)
+    return {"code_domains": sorted(code), "catalog_domains": cat,
+            "catalog_only": sorted(CATALOG_ONLY_DOMAINS),
+            "missing_in_catalog": missing, "extra_in_catalog": extra,
+            "stale_exception": stale,
+            "ok": not (missing or extra or stale)}
+
+
 # ── 统一查询入口 ──────────────────────────────────────────────────────
 # 每个入口返回统一形状：{ok, count, backends:[{name,ok,count,ms,error}], ms}
 # ⇒ 「多路」从此**可解释**：哪一路慢、哪一路挂了、哪一路空，都看得见。

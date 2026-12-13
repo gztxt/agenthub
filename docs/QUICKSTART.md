@@ -36,6 +36,11 @@ curl -s http://127.0.0.1:3102/health
 > `run_dualstack.py` 的作用：uvicorn 的 `--host ::` 实测是 **IPv6-only**
 > （asyncio 建 socket 时硬写 `IPV6_V6ONLY=1`），这个脚本自建 `V6ONLY=0` 的双栈 socket
 > 再把 fd 交给 uvicorn ⇒ v4/v6 同一监听。**不要**把它换成 `--host 0.0.0.0`（会退化成 IPv4-only）。
+>
+> **2026-12-13（T-35）：`run_dualstack.py` 是唯一生产入口**，systemd 的
+> `ExecStart` 也指向它。裸跑 `python -m src.main` 走的是 `config.host`（默认 `0.0.0.0`）
+> ⇒ IPv4-only 且服务端零报错；这种情形现在会由 `/health` 的
+> `listen.listen_degraded=true` 点名（带 `mode` 与 `host` 归因），不再"看起来全绿"。
 
 ## 2. 配置（`.env`）
 

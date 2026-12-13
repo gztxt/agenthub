@@ -720,6 +720,11 @@ def _scan_one(route: str, root) -> Dict[str, Any]:
                 "via_symlink": p != rp,
                 "fm": fm is not None,            # false 也要出现在清单里（事实③）
                 "fm_keys": sorted(fm) if fm else [],
+                # T-32（2026-12-13）：对账面要用的两个治理字段。frontmatter 是**内容**
+                # 权威，owner/version/scope 的**治理**权威在 skill_assets 表；这里只把
+                # 盘上声明读出来供对账，任何写操作都不许落到扫描结果上。
+                "fm_version": tdai_client.scrub(str((fm or {}).get("version") or ""))[:40],
+                "fm_scope": tdai_client.scrub(str((fm or {}).get("scope") or ""))[:60],
                 # true ⇒ 本条只是父技能的子章节（如 ima-skills/notes），不进可选名录。
                 # 与 `fm=false` 是**两件事**：前者「本来就该归父级管」，后者「元数据缺失、待补」。
                 "nested": _is_nested_doc(cur, root),
@@ -1734,6 +1739,15 @@ async def skill_status(force: bool = Query(default=False)):
         "took_ms": round((time.monotonic() - t0) * 1000, 1),
         "cached": False,
     }
+    # T-32（2026-12-13）：技能三真相对账 —— 盘上 frontmatter（内容权威）vs
+    # skill_assets 表（治理权威）vs catalog x_skill（只投影）。**只读**，差异只报告、
+    # 不静默修正：一旦自动对齐，「谁跟谁不一致」就永远没人看见了。
+    try:
+        import skill_assets
+        data["assets_reconcile"] = skill_assets.reconcile_live(unique)
+    except Exception as e:  # noqa: BLE001 — 对账面挂了不许把健康面整体打挂
+        data["assets_reconcile"] = {"ok": False,
+                                    "error": "%s: %s" % (type(e).__name__, str(e)[:160])}
     _STATUS_CACHE.update(ts=time.monotonic(), data=data)
     return data
 

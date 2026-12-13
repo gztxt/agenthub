@@ -334,3 +334,133 @@ async def transition_skill_asset(slug: str, body: TransitionIn):
         raise HTTPException(404, "资产未登记：%s" % slug)
     except ValueError as e:
         raise HTTPException(409 if "不允许" in str(e) or "状态未变化" in str(e) else 400, str(e))
+
+
+# ── T-32：技能三真相对账（2026-12-13）──────────────────────────────────
+#: **权威口径（一次说清，后续引用这一处）**：
+#:   ① 内容真相 = 磁盘各 agent 家目录里 `SKILL.md` 的 frontmatter（描述/触发词/正文）；
+#:   ② 治理元数据真相 = 本模块的 `skill_assets` 表（owner / version / scope / status / 依赖）；
+#:   ③ `catalog` 的 `x_skill` 只是**投影**，不存第二份可写副本 —— 它由扫描决定，
+#:      写操作只许经 `upsert()` / `transition()`（本模块），不许直接改投影。
+#: 三方不一致**不静默修正**：一律走 `reconcile()` 出差异报告，由技能健康面
+#: （`/api/skill/status.assets_reconcile`）呈现。要改就改对的那一面：
+#: 内容变了 ⇒ 改 frontmatter；治理变更 ⇒ 走 `upsert()`/`transition()`；投影滞后 ⇒ 重扫。
+
+
+def disk_face(items: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """把 `skill._scan_*` 的条目归一成 `{slug: {...}}`。
+
+    slug 口径与扫描层的 `name` 一致（frontmatter `name` 优先，否则目录名），
+    小写去空白 —— `skill_assets.slug` 的主键就是这个形式。同名条目后者覆盖前者
+    （扫描层已按真实路径去重，这里只是防御）。
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        slug = str(it.get("slug") or it.get("name") or "").strip().lower()
+        if not slug:
+            continue
+        path = str(it.get("realpath") or it.get("path") or "").strip()
+        out[slug] = {
+            "name": str(it.get("name") or ""),
+            "version": str(it.get("fm_version") or "").strip(),
+            "scope": str(it.get("fm_scope") or "").strip(),
+            "digest": it.get("pkg_digest"),
+            "path": path,
+            "route": it.get("route"),
+        }
+    return out
+
+
+def _skill_md(path: str) -> str:
+    """把目录路径归一成 `.../SKILL.md`（catalog 的 native_key 是文件级路径）。"""
+    p = (path or "").rstrip("/")
+    if not p:
+        return ""
+    return p if p.endswith(".md") else p + "/SKILL.md"
+
+
+def reconcile(disk: Dict[str, Dict[str, Any]],
+              asset_rows: List[Dict[str, Any]],
+              catalog_paths: Optional[List[str]] = None) -> Dict[str, Any]:
+    """二面对账 + （可选）投影比对。**纯函数，不写任何库**。
+
+    判据：
+    - `disk_only`：盘上有、台账没有 ⇒ 未登记治理元数据（不知道谁负责、什么 scope）；
+    - `assets_only`：台账有、盘上没了 ⇒ 悬空台账（据它派活必然失败）；
+    - `version_mismatch`：frontmatter 的 `version` 与台账不一致 ⇒ 内容改过但没走治理写口；
+    - `digest_mismatch`：台账存的整包摘要与盘上当前摘要不一致 ⇒ 同上的可执行证据。
+
+    `catalog_paths` 只看「投影是否覆盖」，**不影响 `ok`**：投影滞后是重扫能解决的
+    运维问题，不是三方语义冲突（把它算进 ok 会让每次重扫前都红）。
+    """
+    assets = {str(r.get("slug") or "").strip().lower(): r for r in (asset_rows or [])}
+    disk_only = sorted(set(disk) - set(assets))
+    assets_only = sorted(set(assets) - set(disk))
+    version_mismatch: List[Dict[str, Any]] = []
+    digest_mismatch: List[Dict[str, Any]] = []
+    for slug in sorted(set(disk) & set(assets)):
+        d, a = disk[slug], assets[slug]
+        dv = str(d.get("version") or "").strip()
+        av = str(a.get("version") or "").strip()
+        if dv and av and dv != av:
+            version_mismatch.append({"slug": slug, "disk": dv, "assets": av})
+        ad = str(a.get("digest") or "").strip()
+        dd = str(d.get("digest") or "").strip()
+        if ad and dd and ad != dd:
+            digest_mismatch.append({"slug": slug, "assets": ad[:12], "disk": dd[:12]})
+    out: Dict[str, Any] = {
+        "disk": len(disk), "assets": len(assets),
+        "disk_only": disk_only, "assets_only": assets_only,
+        "version_mismatch": version_mismatch, "digest_mismatch": digest_mismatch,
+        "ok": not (disk_only or assets_only or version_mismatch or digest_mismatch),
+        "authority": {"content": "disk frontmatter", "governance": "skill_assets",
+                      "catalog": "projection-only"},
+    }
+    if catalog_paths is not None:
+        cat = {str(p) for p in catalog_paths if p}
+        live = {_skill_md(v.get("path") or "") for v in disk.values()} - {""}
+        out["catalog"] = {
+            "rows": len(cat),
+            "catalog_only": sorted(cat - live)[:50],
+            "disk_not_projected": sorted(live - cat)[:50],
+            "counts": {"catalog_only": len(cat - live),
+                       "disk_not_projected": len(live - cat)},
+        }
+    return out
+
+
+def _catalog_skill_paths(limit: int = 5000) -> Optional[List[str]]:
+    """读 catalog 投影里的技能路径（只读）。库不在/读不了 ⇒ None（不比对，不当失败）。"""
+    import sqlite3
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[1] / "data" / "catalog.db"
+    if not p.is_file():
+        return None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=2)
+        try:
+            rows = con.execute(
+                "SELECT native_key FROM obj WHERE domain='skill' LIMIT ?",
+                (int(limit),)).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return [r[0] for r in rows if r[0]]
+
+
+def reconcile_live(disk_items: List[Dict[str, Any]], catalog: bool = True) -> Dict[str, Any]:
+    """读三面（盘 = 传入的扫描结果，台账 = 表，投影 = catalog.db）后对账。
+
+    **只读**：不写 `skill_assets`，也不改 catalog 投影 —— 对账永远不许顺手修正，
+    否则「差异」就再也没人看见了（本仓「假绿」家族的老配方）。
+    """
+    disk = disk_face(disk_items)
+    try:
+        rows = list_assets(limit=1000)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:160])}
+    paths = _catalog_skill_paths() if catalog else None
+    return reconcile(disk, rows, paths)

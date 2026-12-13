@@ -2711,6 +2711,59 @@
             </div>
         </section>
 
+
+        <!-- v0.13.247（2026-12-13）借鉴台：跨项目解构与借鉴工作流。
+             三引擎（本机 / GitHub / Explore 导入）共用四阶段；explore 无公开 API，
+             页面如实标「不可直连」，不做成假按钮。 -->
+        <section class="page sys" id="page-borrow">
+            <div class="sp">
+                <div class="sp-card">
+                    <div class="sp-hd">
+                        <h3>新建借鉴评估</h3>
+                        <div class="sp-r"><span class="hint" id="bwEngineHint">加载引擎能力…</span></div>
+                    </div>
+                    <div class="sp-tools">
+                        <div class="toolbar">
+                            <select id="bwEngine" style="max-width:240px">
+                                <option value="local">本机目录（只读遍历）</option>
+                                <option value="github">GitHub（REST 只读，不克隆）</option>
+                                <option value="explore">Claude Explore 导入</option>
+                            </select>
+                            <input id="bwNote" placeholder="备注（可选，例如：想借鉴它的认证层）" style="flex:1">
+                        </div>
+                        <div class="toolbar">
+                            <textarea id="bwTargets" rows="3"
+                                      style="flex:1;font-family:var(--font-mono)"
+                                      placeholder="每行一个本机绝对路径，例如 /fs/1000/ftp/技术文档/agenthub"></textarea>
+                        </div>
+                        <div class="toolbar" id="bwImportWrap" style="display:none">
+                            <textarea id="bwImport" rows="4"
+                                      style="flex:1;font-family:var(--font-mono)"
+                                      placeholder="粘贴 Claude Explore / Artifacts 作品页 HTML 或说明文本（无公开 API，只能导入）"></textarea>
+                        </div>
+                        <div class="toolbar">
+                            <button class="btn" data-bact="submit">开始评估（四阶段自动跑）</button>
+                            <button class="btn ghost" data-bact="refresh">刷新</button>
+                            <span class="hint">只读：不写目标项目、不克隆、不改代码</span>
+                        </div>
+                    </div>
+                    <div class="sp-note">阶段：测绘 → 精读 → 对标 → 落地。精读先出词法契约（立即可读），
+                        LLM 归纳异步补全；补不上会显示原因，不当作通过。单目标不出对标矩阵，记「跳过」而不是「通过」。</div>
+                </div>
+                <div class="sp-card">
+                    <div class="sp-hd"><h3>评估任务</h3>
+                        <div class="sp-r"><span class="hint">点行看阶段结果</span></div></div>
+                    <div class="sp-bd box flush tscroll">
+                        <table><thead><tr><th>时间</th><th>引擎</th><th>目标</th><th>阶段</th><th>结论</th><th>目标数</th></tr></thead>
+                        <tbody id="bwBody"><tr><td colspan="6" class="hint" style="padding:14px">加载中…</td></tr></tbody></table>
+                    </div>
+                </div>
+                <div class="sp-card" id="bwDetailCard">
+                    <div id="bwDetail"><div class="hint" style="padding:12px">选中一条任务查看阶段结果。</div></div>
+                </div>
+            </div>
+        </section>
+
         <!-- MCP 工具网关（v0.13.40 统一骨架）：
              ① 顺序改为「注册 → Servers/聚合工具 → ACL」：主体是 server 与工具的现状，
                 策略（ACL）是配置面，放最后；
@@ -3719,7 +3772,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=79fb0844';
+      var HUB_SRC = '/static/hub.js?v=3ed5e360';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

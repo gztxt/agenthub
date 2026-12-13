@@ -44,6 +44,13 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 > | M3 | 画像 | 稳定偏好、环境事实、禁止项 | 仅人工或带引用的晋升 |
 
 接口清单见 `src/` 各模块 docstring；逐版本做了什么见 `CHANGELOG.md`。
+> **借鉴台（2026-12-13，v0.13.247）**：`/api/borrow/*` + 系统菜单「借鉴台」。
+> 给一个具体项目（本机目录 / GitHub owner/repo / Claude Explore 导入件），
+> 自动跑 `survey → digest → compare → adopt`：出模块地图与接口契约 → 多目标对标矩阵 → 落地方案。
+> **全程只读**（不写目标、不克隆、不改代码），LLM 只吃摘要且失败只降级；
+> Explore 为 2026-12-10 上线的 Artifacts 二创页、**无公开 API**，故只做导入式解构与改造指令草稿。
+> 口径与验收见 [`docs/BORROW-WORKBENCH-20261213.md`](docs/BORROW-WORKBENCH-20261213.md)。
+
 
 ## 知识索引
 

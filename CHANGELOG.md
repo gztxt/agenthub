@@ -1,3 +1,72 @@
+## v0.13.247 — 借鉴台：跨项目「解构 → 精读 → 对标 → 落地」工作流（2026-12-13）
+
+**来源**：用户令「给 agenthub 加一个这样的工作流功能模块：分析理解评估目标项目，提炼和对比指定项目，
+要求高度自动化、智能化」，并指定借鉴 Claude Code 的 Explore（只读探索）+ Artifacts（变体评估）思路、
+同时接入 2026-12-10 上线的 Claude Explore。
+
+### 一、先核实再施工：Explore 没有可编程接口
+
+- 事实（2026-12-13 检索多家公开报道一致）：Claude Explore 于 **2026-12-10** 上线，是 Artifacts 的
+  **发现 / 分享 / 二创**页（Team/Enterprise 企业内页 + 公开精选页，Web + 桌面 Beta），**无公开 API**，
+  管理对象是 Artifact 而非代码仓库。
+- 处置：引擎表里 `explore` **固定 `ok=false`** 并写明原因；能力做成**导入式**
+  （粘贴作品页 → 词法解构 → Make your own 指令草稿）。**不伪造客户端、不谎报接口。**
+
+### 二、四阶段（顺序即约束，`skip ≠ pass`）
+
+| 阶段 | 产出 | 失败/跳过怎么写 |
+|---|---|---|
+| `survey` 测绘 | 文件/语言/角色分布、模块地图、入口候选、依赖、许可证、最近提交 | `fail` 带异常类型；跳过目录必须计数自报 |
+| `digest` 精读 | 每模块契约（导出/外部依赖/跨边界/异常密度）+ LLM 归纳 | 词法结果先落库；LLM 失败记 `llm_error` ⇒ 整单 `partial` |
+| `compare` 对标 | ≥2 目标的能力矩阵（更强/等价/互补/**不可比**） | 单目标记 `skip: need_two_targets`，不写「通过」 |
+| `adopt` 落地 | 接口契约 / 最小改动面 / 验收判据 / 风险 | **只出方案，不改代码** |
+
+### 三、三条硬口径
+
+1. **只读铁律**：目标根 `realpath` + `safe_child()` 三重护栏（拒绝对路径 / `..` / 软链逃逸）；
+   只 `open('rb')`；GitHub 走 REST **从不 clone**。闸门在扫描与整条流水线前后比对目标目录
+   `(路径, 大小, mtime_ns)` 快照并要求逐字相等。
+2. **`skip` 与 `pass` 分开**：`verdict_of()` 三态 `ready/partial/failed`；有 skip 或 LLM 未补全 ⇒ `partial`。
+3. **词法先行、LLM 异步补**：`digest` 结果带 `basis=lexical`（不是 AST），LLM 只吃摘要并自报
+   `prompt_chars`；模型不在/超时都只降级，不改写成失败。
+
+### 四、落点
+
+- 新增 `src/borrow.py`（`/api/borrow/*` 共 9 个端点；三引擎 `local` / `github` / `explore`）。
+- `src/main.py`：装配 router + `VERSION 0.13.246 → 0.13.247`。
+- `src/authz.py`：4 条写 scope（`hub.catalog.write`）+ 3 条副作用登记 ⇒ 写路由基线 115→119、副作用 35→38。
+- `src/users.py`：菜单种子 +`borrow`（图标 `radar`，与「设置·模型计量」不同组、不同时可见）。
+- 前端：新分片 `static/hub/19-borrow.js` + `#page-borrow`（`.sp` 统一骨架、`data-bact` 委托、禁 inline onclick）；
+  `05` 的 `SYS_PAGES`/`PAGE_LABELS` 与 `01` 的 `go()` 按需加载同步。
+- 闸门同步：`test_ls_guard`（分片清单 + `SHARDS_AFTER_RED`）、`test_sys_pages_layout`（SYS_PAGES）、
+  `test_authz_scopes`（两条基线数字）。
+- 新闸门 `tests/test_borrow_l0.py`（27 例）：状态机、路径护栏、**只读快照**、契约抽取、许可证、
+  对标/落地、Explore 导入、写路由声明，以及一条真实闭环（LLM 替身强制 `no-key`）。
+
+### 五、施工中实测修掉的两个自身缺陷（留档，防复发）
+
+- **阶段记录被覆盖**：第一版 `_stage_mark` 吃调用方局部字典，第二阶段写回把 `survey` 整条覆盖，
+  而 `stage` 列仍停在 `survey` —— 阅读侧完全看不出丢过。改为**从库里读、合并、写回**。
+- **`pkg/` 被当成包装目录剥掉**：`module_key` 早期把 `pkg`/`internal` 当 `src` 一样剥，
+  导致 `pkg/*.py` 全并进 `(root)`。现只剥 `src/lib/app/source`（`internal` 是 Go 作用域标记，
+  `pkg` 是真实模块名）。
+
+### 六、验收
+
+- `venv/bin/python -m pytest tests/test_borrow_l0.py -q` ⇒ **27 passed**；
+- 相关闸门合集（hubjs_split / ls_guard / authz_scopes / sys_pages_layout / nav_icons / sprite_refs /
+  users / writeauth / inline_onclick_shards）⇒ **125 passed**；
+- `bash scripts/build_hubjs.sh` ⇒ 产物 13457 行，`?v=` 提手按内容 md5 同步 1 处；
+- 设计全文见 `docs/BORROW-WORKBENCH-20261213.md`。
+
+### 回滚
+
+1. 删 `src/borrow.py`、`tests/test_borrow_l0.py`、`static/hub/19-borrow.js`；
+2. `src/main.py` 去 import 与 `include_router`，`VERSION` 回 0.13.246；
+3. 各处 `.bak-20261213-borrow` 覆盖回原文件（`main/users/authz/01-core-boot/05-chat-and-history/
+   index.html/test_authz_scopes/test_sys_pages_layout/test_ls_guard`）；
+4. `bash scripts/build_hubjs.sh` 重建产物；重启后 `/api/borrow/*` 应回 404。
+
 ## v0.13.246 — agenthub × magpie 全面体检后的「减负 + 补漏」批（2026-12-05）
 
 **来源**：用户令「全面详细分析 agenthub 和 magpie 的功能模块和数据存储、调用融合机制，优化完善操作逻辑、

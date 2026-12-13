@@ -93,6 +93,7 @@ import approvals as approvals_mod   # P1-2：审批三态（ASK + Preview-Approv
 import skill_assets as skill_assets_mod   # P1-5 其余四件：技能资产（owner/version/scope/状态机）
 import actionplane as actionplane_mod     # P2 A10：统一 Action Plane（请求/裁决/结果 + 生命周期）
 import admission as admission_mod         # P2 C7：外部资产准入六阶段
+import borrow as borrow_mod               # 2026-12-13：借鉴台（跨项目解构/对标/落地方案，只读）
 import sessions_export as export_mod
 import export_batch                   # 导出取消息的批量 IN（L0 可测的纯函数层，同 staticguard 范式）
 import models_cache                   # 模型清单的成功路径缓存（同上，纯函数层）
@@ -129,7 +130,15 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.246"
+VERSION = "0.13.247"
+# ── v0.13.247（2026-12-13）借鉴台：跨项目解构/对标/落地，全程只读 ─────────────
+# 根因一（自己踩的）：阶段记录被覆盖 —— 首版 _stage_mark 吃调用方局部字典，第二阶段写回
+#   把 survey 整条覆盖，而 stage 列仍停在 survey，阅读侧看不出丢过 ⇒ 改为从库里读、合并、写回。
+# 根因二（自己踩的）：module_key 把 pkg/ 当包装目录剥掉，pkg/*.py 全并进 (root) ⇒
+#   只剥 src/lib/app/source（internal 是 Go 作用域标记，pkg 是真实模块名）。
+# 外部事实：Claude Explore（2026-12-10 上线）是 Artifacts 二创页、无公开 API，
+#   故 explore 引擎固定 no_public_api 降级，只做导入式解构，不伪造接口。
+# 口径：compare 单目标记 skip(need_two_targets) ⇒ 整单 partial —— skip 不许写成 pass。
 
 # v0.13.246（2026-12-05 用户裁定）：全面体检后的「减负 + 补漏」批 —— 不动架构，只砍无收益成本。
 #   ① **memindex 投影退役**：停在 11-19（15.8 天）而 MEMINDEX_MAX_AGE_DAYS=3 ⇒ 三路早已全部回退 rg，
@@ -1230,6 +1239,7 @@ app.include_router(actionplane_mod.router)       # P2 A10：/api/actions（行�
 app.include_router(meta_mod.router)              # P4：GET /api/meta 协议能力协商（只读）
 app.include_router(api_magpie_mod.router)         # 2026-11-20：/api/magpie/ui（前端映射 magpie 页面）
 app.include_router(admission_mod.router)        # P2 C7：/api/admission（外部资产准入六阶段）
+app.include_router(borrow_mod.router)           # 2026-12-13：/api/borrow/*（四阶段借鉴评估，只读）
 app.include_router(hublog_mod.router)
 app.include_router(refscout_mod.router)          # PT-20261021-04：/api/ref/*（情报卡）
 app.include_router(intake_mod.router)            # PT-20261022-01：/api/intake/task（四查一简报）

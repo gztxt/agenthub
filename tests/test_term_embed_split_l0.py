@@ -294,14 +294,15 @@ class TestListenHostWrapperPatching(unittest.TestCase):
 
 
 class TestEndpointCount(unittest.TestCase):
-    def test_endpoint_count_unchanged_245(self):
+    def test_endpoint_count_unchanged_254(self):
         pat = re.compile(r"@(router|app)\.(get|post|put|patch|delete|websocket)\(")
         total = 0
         for p in (REPO / "src").rglob("*.py"):
             if ".bak-" in p.name:
                 continue
             total += len(pat.findall(p.read_text(encoding="utf-8", errors="replace")))
-        self.assertEqual(total, 245)
+        # 2026-12-13：+9 条 /api/borrow/*（engines/jobs×4/report/retry/import/health）⇒ 254。
+        self.assertEqual(total, 254)
 
 
 if __name__ == "__main__":

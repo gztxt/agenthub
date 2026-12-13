@@ -40,7 +40,7 @@ SHARD15 = _REPO / "static" / "hub" / "15-workbench.js"
 
 #: 系统菜单（左栏「系统」手风琴）下的全部子菜单页 —— 本次重排的对象
 SYS_PAGES = ("ports", "memory", "skills", "kb",
-             "mcp", "tasks", "jobs", "apps")   # 2026-11-25：应用（CLI Apps）   # v0.13.47：runlog 页删除，并入设置→日志
+             "mcp", "tasks", "jobs", "apps", "borrow")   # 2026-11-25：应用（CLI Apps）；2026-12-13：借鉴台   # v0.13.47：runlog 页删除，并入设置→日志
                                                   # 2026-11-20：telemetry/assets/botboy 三页按实测调用量删除
                                                   # v0.13.212：checkin（积分签到）整页删除
 

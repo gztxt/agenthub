@@ -42,7 +42,7 @@ class ScopeTable(unittest.TestCase):
     def test_route_count_baseline(self):
         # 2026-11-28：112 → 113（cost-backfill）；2026-11-29：113 → 114（plan/run）；
         # 2026-12-06：114 → 115（POST /api/term/status，agent 自报进度；scope 已同步声明）
-        self.assertEqual(len(self.routes), 115,
+        self.assertEqual(len(self.routes), 119,
                          "写路由数变了：新增/删除端点必须同步 authz.WRITE_ROUTE_SCOPES")
 
     def test_every_write_route_declared(self):
@@ -58,8 +58,8 @@ class ScopeTable(unittest.TestCase):
         self.assertEqual(bad, {}, f"未知 scope：{bad}")
 
     def test_side_effect_routes_declared_and_counted(self):
-        self.assertEqual(len(authz.SIDE_EFFECT_ROUTES), 35,
-                         "副作用端点基线是 35 条（2026-11-29 +plan/run）；增删必须同时改 docs 与本集合")
+        self.assertEqual(len(authz.SIDE_EFFECT_ROUTES), 38,
+                         "副作用端点基线是 38 条（2026-11-29 +plan/run；2026-12-13 +borrow 三条）；增删必须同时改 docs 与本集合")
         self.assertLessEqual(authz.SIDE_EFFECT_ROUTES, self.declared,
                              "副作用端点里有未声明的路由")
         self.assertFalse(authz.SIDE_EFFECT_ROUTES & authz.EXEMPT_WRITE_ROUTES,

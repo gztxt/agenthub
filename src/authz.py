@@ -99,6 +99,13 @@ def basic_scopes_for(username, env_raw=None):
 #: 键 = (模块名不含 .py, HTTP 方法, 路由字面量)。路由里的 `{param}` 原样保留。
 #: 113 条 = 2026-11-20 源码实测（v0.13.209 新增 /api/system/shutdown）；加/删端点必须同步本表。
 WRITE_ROUTE_SCOPES = {
+    # 2026-12-13 借鉴台：建任务/重跑/导入解析/删记录。
+    # 归 hub.catalog.write 而不是 ops.write —— 它写的是分析账（可删可重跑），
+    # 不起进程、不装包、不改机器配置。
+    ("borrow", "POST", "/api/borrow/jobs"): "hub.catalog.write",
+    ("borrow", "POST", "/api/borrow/jobs/{job_id}/retry"): "hub.catalog.write",
+    ("borrow", "POST", "/api/borrow/import"): "hub.catalog.write",
+    ("borrow", "DELETE", "/api/borrow/jobs/{job_id}"): "hub.catalog.write",
     ("actionplane", "POST", "/api/actions"): "hub.catalog.write",
     ("actionplane", "POST", "/api/actions/{action_id}/decide"): "hub.catalog.write",
     # 2026-11-25：/api/apps（CLI Apps）。装/卸/跑都是「往机器上装包、起进程」，
@@ -240,6 +247,11 @@ EXEMPT_WRITE_ROUTES = frozenset({
 #: 33 条有副作用的写路由：起进程、发外网、改全局配置、调 LLM、重扫或关机。
 #: P0-3 只对这些强制 scope，其余保持登录放行，降低回归面。
 SIDE_EFFECT_ROUTES = frozenset({
+    # 2026-12-13 借鉴台：建任务/重跑会起线程池 + 出站抓取 + 写账；删记录写账。
+    # 导入解析（/import）只有一次出站取页、不写任何状态，故不列副作用。
+    ("borrow", "POST", "/api/borrow/jobs"),
+    ("borrow", "POST", "/api/borrow/jobs/{job_id}/retry"),
+    ("borrow", "DELETE", "/api/borrow/jobs/{job_id}"),
     ("api_agents", "POST", "/api/agents/{agent_id}/chat"),
     ("api_agents", "POST", "/api/agents/{agent_id}/chat/stream"),
     ("api_events", "POST", "/api/agents/{agent_id}/chat/events"),

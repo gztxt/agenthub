@@ -170,8 +170,20 @@ class TestAdapterWiring(unittest.TestCase):
 
     def test_plain_chat_env_untouched(self):
         asyncio.run(self.adapter.chat("普通聊天"))
-        self.assertNotIn("TMPDIR", self.seen["env"],
-                         "交互式聊天不许被注入派发用的 TMPDIR")
+        # 2026-12-13 改判据（**不放宽**，只改测错了对象）：
+        # 原写法 `assertNotIn("TMPDIR", env)` 断言的是「环境里根本没有 TMPDIR」，
+        # 而 `scripts/run_tier.py:58` 为了隔离默认 `os.environ.setdefault("TMPDIR", …)`
+        # ⇒ 钩子档（pre-commit 就是跑它）子进程必然继承一个 TMPDIR，旧判据**恒红**。
+        # 本用例真正要守的是「普通聊天不被**注入派发用**的 TMPDIR」，判据如下：
+        # ① 若 env 里有 TMPDIR，它必须等于继承来的那个值，且不含 work/tmp；
+        # ② argv 里不许出现派发产物落点。
+        inherited = os.environ.get("TMPDIR")
+        got = self.seen["env"].get("TMPDIR")
+        if got is not None:
+            self.assertEqual(got, inherited,
+                             "普通聊天改写了继承来的 TMPDIR：%r != %r" % (got, inherited))
+            self.assertNotIn(os.path.join("work", "tmp"), got,
+                             "交互式聊天被注入派发用的 TMPDIR：%r" % got)
         self.assertNotIn("[产物落点]", " ".join(self.seen["argv"]))
 
 

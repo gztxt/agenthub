@@ -185,8 +185,7 @@ function bwRenderList() {
       '</div>';
     return;
   }
-  box.innerHTML = rows.map(j => {
-    const sel = bwCur && bwCur.id === j.id;
+  box.innerHTML = rows.map(j => {    const sel = bwCur && bwCur.id === j.id;
     const first = (j.targets && j.targets[0]) || {};
     return '<div class="mem-item" data-bact="open" data-bwid="' + bwEsc(j.id) + '" style="cursor:pointer;' +
       'flex-direction:column;align-items:stretch;gap:4px' + (sel ? ';background:var(--sel-bg)' : '') + '">' +
@@ -201,7 +200,10 @@ function bwRenderList() {
       '<div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
         (j.target_count || 0) + ' 个目标' + (j.note ? ' · ' + bwEsc(j.note) : '') + '</div>' +
       '</div>';
-  }).join('');
+  }).join('') + (rows.length < 4
+    /* 任务少时列表面板会被撑满（页级不滚，靠它吃掉剩余高度）：底部补一句说明，
+       免得那块白看着像「还有数据没加载出来」。 */
+    ? '<div class="sk-empty">共 ' + rows.length + ' 条 · 新的评估会出现在这里</div>' : '');
 }
 
 /* ── 右栏：结果工作区 ───────────────────────────────────────────────── */

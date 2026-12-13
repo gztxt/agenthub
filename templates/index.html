@@ -1786,6 +1786,15 @@
         #page-borrow .sp-col { min-height: 0; }
         /* 左栏自滚：页级已不滚，任务多到超过视口时必须自己能滚，否则被裁掉。 */
         #page-borrow .sp-col:first-child { overflow-y: auto; overscroll-behavior: contain; }
+        /* 左栏剩余高度由**任务卡**吃掉（列表面板撑满），左右两栏底边都落在页面底部 ⇒
+           底部留白 = 顶部留白 = main 的 5px。
+           否掉的两版（都是真渲染量出来的，别再走一遍）：
+           ① 只让右栏撑满 ⇒ 左栏底部空 143px（1280），用户两次报「左侧还有留白」；
+           ② `space-between` 把空档挪到两卡之间 ⇒ 1280 空 143px、1440 空 **381px**，
+              比底部留白更像渲染 bug，且窄屏下把任务卡压成 2px。 */
+        #page-borrow .sp-col:first-child > .sp-card:last-child { flex: 1 1 auto; }
+        #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd {
+            flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
         #page-borrow .sp-col > .sp-card { display: flex; flex-direction: column; min-height: 0; }
         /* 首卡（新建评估）永不被压缩：任务多时压缩它会把输入框挤成一条缝。 */
         #page-borrow .sp-col:first-child > .sp-card:first-child { flex: 0 0 auto; }
@@ -1796,10 +1805,16 @@
         @media (max-width: 767px) {
             #page-borrow { overflow-y: auto; }
             #page-borrow .sp { height: auto; }
+            /* 单列堆叠：卡片一律按内容收住，禁掉任何压缩/拉伸（否则定高列会把卡片压成 0）。
+               ⚠ 选择器必须与桌面规则**同特异性**（1 id + 3 class）：
+               写 `#page-borrow .sp-col > .sp-card`（1 id + 2 class）会被
+               `… .sp-col:first-child > .sp-card:last-child` 压过 —— 实测 390 下任务卡被压成 2px。 */
+            #page-borrow .sp-col:first-child > .sp-card:last-child,
             #page-borrow .sp-col:last-child > .sp-card { flex: 0 0 auto; }
-            #page-borrow .sp-col:last-child > .sp-card > .sp-bd,
-            #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd {
-                max-height: min(60vh, 560px); overflow: auto; }
+            #page-borrow .sp-col:first-child { overflow: visible; }
+            #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd,
+            #page-borrow .sp-col:last-child > .sp-card > .sp-bd {
+                flex: 0 1 auto; max-height: min(60vh, 560px); overflow: auto; }
         }
 </style>
 </head>
@@ -3825,7 +3840,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=19b77575';
+      var HUB_SRC = '/static/hub.js?v=99bf0ced';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

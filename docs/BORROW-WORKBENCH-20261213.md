@@ -100,10 +100,11 @@ GET    /api/borrow/health                      计数与依赖可用性自报
 - 交互只用 `data-bact` + 事件委托（禁 inline onclick）；进行中任务 2.5s 轮询、离页即停；
   `skip.reason` / `llm_error` / `salvaged` / `degraded` 全部上屏。
 - **零新 CSS**：内联 `<style>` 预算只剩 54 字符，全部复用既有骨架类，不新写 `@media`。
-- **高度策略**：页级不滚（`#page-borrow { overflow: hidden }`），只有右栏工作区吃掉剩余高度，
-  左栏卡片按内容自然高度、列表自带限高盒；≤767px 整页退回页级滚动。
-  目的是让「页底留空」与「页顶留空」一致（实测两端都只剩 main 的 5px），
-  而不是让任务卡被拉高后在卡内空出 75% 的白。
+- **高度策略**：页级不滚（`#page-borrow { overflow: hidden }`），左右两栏都吃掉剩余高度
+  （右栏整卡撑满；左栏由任务卡撑满、其列表盒内滚），任务 <4 条时列表底部补一句说明。
+  ≤767px 整页退回页级滚动，且窄屏选择器与桌面规则同特异性（否则卡片被压成 2px）。
+  实测 1280/1440 两档两栏 `top_gap = bottom_gap = 0`（只剩 main 的 5px）；
+  被否掉的两版（只右栏撑满 / space-between）量到的空档数字见 CHANGELOG。
 - 分片 `static/hub/19-borrow.js`（31.7KB）；模块级只用 `var` 与函数声明
 
   （`const/let` 会被 `tests/test_tdz_order.py` 按调用图判「声明前被读」；

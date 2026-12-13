@@ -1784,7 +1784,11 @@
         #page-borrow .sp { height: 100%; min-height: 0; }
         #page-borrow .sp-grid { flex: 1 1 auto; min-height: 0; align-content: stretch; }
         #page-borrow .sp-col { min-height: 0; }
+        /* 左栏自滚：页级已不滚，任务多到超过视口时必须自己能滚，否则被裁掉。 */
+        #page-borrow .sp-col:first-child { overflow-y: auto; overscroll-behavior: contain; }
         #page-borrow .sp-col > .sp-card { display: flex; flex-direction: column; min-height: 0; }
+        /* 首卡（新建评估）永不被压缩：任务多时压缩它会把输入框挤成一条缝。 */
+        #page-borrow .sp-col:first-child > .sp-card:first-child { flex: 0 0 auto; }
         #page-borrow .sp-col:last-child > .sp-card { flex: 1 1 auto; }
         #page-borrow .sp-col:last-child > .sp-card > .sp-bd { flex: 1 1 auto; min-height: 0; max-height: none; }
         #page-borrow .sp-col:first-child > .sp-card:last-child > .sp-bd { flex: 0 1 auto;

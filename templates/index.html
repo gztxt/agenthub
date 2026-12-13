@@ -3814,17 +3814,45 @@
           // ② 按声明行**升序**排列 —— 阶梯第一个 0 才是响应体的切断位置；③ 覆盖面从头到尾
           // （首项在前 1%、末项在后 5% 内），否则尾部截断查不出来。
           // 防过期闸门：tests/test_hubjs_split.py 的 TestLadder 会逐项核对①②③，清单漂了即红。
-          + '符号阶梯=' + ['mdInline', 'openOverlay', 'renderHomeStats', 'passEye', 'logQDebounced', 'logPageGo', 'settingsDelegates',
-                          'termToast', 'termWriteReplay', 'termFindBind', 'termFontStep', 'startMemoryEdit', 'memQDebounced',
-                          'skillQDebounced', 'renderSkillInvocations', 'kbQDebounced', 'dagZoom', 'navItemHtml', 'histHtml', 'navRow',
-                          'renderNav', 'navAccKeydown', 'initSidebar', 'lpQDebounced', 'lpClearFilter', 'ghQDebounced', 'ghClearFilter', 'termTouchBind',
-                          /* 2026-11-25：新分片 17-apps.js 的尾部符号。阶梯必须覆盖到产物末尾，
-                             否则「响应体被截断」在最后 5% 里恒查不出（该用例会判红）。 */
-                          'loadApps', 'appsRender', 'appsAct',
-                          /* 2026-11-29：18-collab.js 是最后一个分片；尾部符号必须覆盖，否则
-                             最后 5% 的截断查不出（本轮改 UI 后 appsAct 已不在末尾）。 */
-                          'cbPreview', 'cbRenderPlan', 'cbConfirm', 'cbRenderResult', 'cbAutoOpenRunning']
-              .map(function (k) { return k + ':' + (typeof window[k] === 'function' ? 1 : 0); }).join(' ') + '\n'
+          + '符号阶梯=' + [
+                          /* 2026-12-14 T-30：记忆页函数迁至 20-memory-page.js（拼接末位），阶梯按新位置重排。 */
+                          'mdInline',
+                          'openOverlay',
+                          'renderHomeStats',
+                          'passEye',
+                          'logQDebounced',
+                          'logPageGo',
+                          'settingsDelegates',
+                          'termToast',
+                          'termWriteReplay',
+                          'termFindBind',
+                          'termFontStep',
+                          'skillQDebounced',
+                          'renderSkillInvocations',
+                          'kbQDebounced',
+                          'dagZoom',
+                          'navItemHtml',
+                          'histHtml',
+                          'navRow',
+                          'renderNav',
+                          'navAccKeydown',
+                          'initSidebar',
+                          'lpQDebounced',
+                          'lpClearFilter',
+                          'ghQDebounced',
+                          'ghClearFilter',
+                          'termTouchBind',
+                          'loadApps',
+                          'appsRender',
+                          'appsAct',
+                          'cbPreview',
+                          'cbRenderPlan',
+                          'cbConfirm',
+                          'cbRenderResult',
+                          'cbAutoOpenRunning',
+                          'startMemoryEdit',
+                          'memQDebounced',
+                          ](function (k) { return k + ':' + (typeof window[k] === 'function' ? 1 : 0); }).join(' ') + '\n'
           + (L.length ? '异常清单(前8):\n' + L.slice(0, 8).join('\n') : '异常清单: 无');
       }
       window.__DIAG_TEXT__ = probe;
@@ -3867,7 +3895,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=f12fb25a';
+      var HUB_SRC = '/static/hub.js?v=277560f3';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

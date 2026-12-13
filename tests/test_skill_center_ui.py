@@ -24,7 +24,7 @@ HUBJS = _REPO / "static" / "hub" / "04-terminal-ws.js"
 CORE = _REPO / "static" / "hub" / "01-core-boot.js"
 
 HTML = INDEX.read_text(encoding="utf-8")
-JS = HUBJS.read_text(encoding="utf-8")
+JS = HUBJS.read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
 COREJS = CORE.read_text(encoding="utf-8")
 
 

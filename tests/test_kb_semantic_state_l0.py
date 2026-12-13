@@ -85,7 +85,7 @@ class TestWiring(unittest.TestCase):
         self.assertNotIn("def semantic_state_of", t)
 
     def test_frontend_shows_degraded_hint(self):
-        for rel in ("static/hub/04-terminal-ws.js", "static/hub.js"):
+        for rel in ("static/hub/20-memory-page.js", "static/hub.js"):  # T-30：函数已迁至 20 分片
             t = self._text(rel)
             self.assertIn("function semStateHint", t, f"{rel} 缺语义面显示函数")
             self.assertIn("semStateHint(d)", t, f"{rel} 没把它接进检索提示行")

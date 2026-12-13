@@ -12,7 +12,7 @@ class TestMemoryCenterUi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tpl = TPL.read_text(encoding="utf-8")
-        cls.js = WS.read_text(encoding="utf-8")
+        cls.js = WS.read_text(encoding="utf-8") + "\n" + (ROOT / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
 
     def test_truncation_copy_shows_total_and_limit(self):
         self.assertIn("当前显示最近", self.js)

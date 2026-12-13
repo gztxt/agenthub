@@ -37,6 +37,7 @@ SHARD04 = _REPO / "static" / "hub" / "04-terminal-ws.js"
 SHARD05 = _REPO / "static" / "hub" / "05-chat-and-history.js"
 SHARD06 = _REPO / "static" / "hub" / "06-manager-tasks.js"
 SHARD15 = _REPO / "static" / "hub" / "15-workbench.js"
+SHARD20 = _REPO / "static" / "hub" / "20-memory-page.js"
 
 #: 系统菜单（左栏「系统」手风琴）下的全部子菜单页 —— 本次重排的对象
 SYS_PAGES = ("ports", "memory", "skills", "kb",
@@ -90,7 +91,7 @@ class TestSysPagesLayout(unittest.TestCase):
         cls.sections = _sections(cls.html)
         cls.css = _css(cls.html)
         cls.s06 = SHARD06.read_text(encoding="utf-8")
-        cls.s04 = SHARD04.read_text(encoding="utf-8")
+        cls.s04 = SHARD04.read_text(encoding="utf-8") + "\n" + SHARD20.read_text(encoding="utf-8")
         cls.s05 = SHARD05.read_text(encoding="utf-8")
 
     # ── ① 页顶标题与分割线 ────────────────────────────────────────────

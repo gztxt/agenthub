@@ -49,7 +49,7 @@ MAX_SCRIPT_SRC = 7
 MAX_STYLESHEET = 1
 MAX_INLINE_ONCLICK = 86
 MAX_SETINTERVAL = 11   # 剥注释后的真实调用数（2026-11-12 实测 11；注释里的字样不算）
-MAX_SHARDS = 16
+MAX_SHARDS = 17
 
 
 class TestFrontendBudget(unittest.TestCase):

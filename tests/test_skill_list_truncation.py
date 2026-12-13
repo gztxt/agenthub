@@ -134,7 +134,7 @@ class TestFrontendRequestsFullAndShowsTruncation(unittest.TestCase):
     """后端修好但前端不传 limit，生产依旧少收——两处必须同批钉。"""
 
     def setUp(self):
-        self.src = SHARD.read_text(encoding="utf-8")
+        self.src = SHARD.read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
 
     def test_loadskills_requests_full_page(self):
         self.assertIn("/api/skill/list?limit=1000", self.src,

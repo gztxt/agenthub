@@ -34,6 +34,8 @@ import tdai_client
 import ghsettings
 from config import config
 
+log = logging.getLogger(__name__)
+
 
 GH_API = 'https://api.github.com'
 UA = 'agenthub-refscout/1.0'
@@ -130,6 +132,13 @@ def cache_put(url: str, payload) -> None:
         os.replace(tmp, _cache_path(url))
     except OSError:
         pass
+    else:
+        # T-34：写路径顺带做轮换（每 N 次算一次；默认报告模式不删文件）。
+        # 缓存增长只由写入驱动，挂这里成本与数据量成正比，不用定时器空转。
+        try:
+            maybe_prune()
+        except Exception:  # noqa: BLE001 —— 轮换失败绝不能影响取数
+            pass
 
 def cache_stats() -> Dict[str, Any]:
     d = _cache_dir()
@@ -139,3 +148,159 @@ def cache_stats() -> Dict[str, Any]:
         return {'files': len(files), 'bytes': size, 'dir': d}
     except OSError:
         return {'files': 0, 'bytes': 0, 'dir': d}
+
+
+# ── T-34 缓存轮换（2026-12-13）────────────────────────────────────────
+#: 实测 2,986 文件 / 562MB，此前**只进不出**：`cache_get` 只看 mtime TTL，
+#: 过期条目永远不删 ⇒ 目录随使用时长单调增长（root 盘只有 63G，见 MEMORY 判例）。
+#: 两道闸：
+#:   ① 超龄：默认 7 天。缓存 TTL 在各调用点是分钟级（`ttl_s` 参数），7 天前的
+#:      条目业务上肯定不会再命中，留着纯占盘；
+#:   ② 超量：默认 1024MB 上限，超了按 mtime **最旧优先**删到 watermark（90%），
+#:      避免「刚过线删一个、下一轮又过线」的抖动。
+#: 默认**报告模式**（`REFSCOUT_CACHE_PRUNE_APPLY` 不为 1 只算不删）：
+#: 删除不可逆，先让删除计数进日志与 `cache_stats()` 观察一段再翻开关。
+CACHE_CAP_MB = float(os.getenv('REFSCOUT_CACHE_CAP_MB', '1024') or 1024)
+CACHE_MAX_AGE_H = float(os.getenv('REFSCOUT_CACHE_MAX_AGE_H', '168') or 168)
+CACHE_PRUNE_APPLY = (os.getenv('REFSCOUT_CACHE_PRUNE_APPLY', '0') == '1')
+CACHE_PRUNE_EVERY = int(os.getenv('REFSCOUT_CACHE_PRUNE_EVERY', '200') or 200)
+PRUNE_WATERMARK = 0.9
+
+_LAST_PRUNE: Dict[str, Any] = {'at': None, 'applied': False, 'deleted': 0,
+                               'bytes_freed': 0, 'reason': 'never'}
+_puts_since_prune = 0
+_prune_lock = threading.Lock()
+
+
+def _scan_cache(d: str) -> List[Tuple[str, float, int]]:
+    """列出缓存目录里的 (path, mtime, size)。`.tmp` 也返回，由 prune 单独清。"""
+    out: List[Tuple[str, float, int]] = []
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if not (name.endswith('.json') or name.endswith('.tmp')):
+            continue
+        out.append((p, st.st_mtime, st.st_size))
+    return out
+
+
+def prune_cache(cap_bytes: Optional[int] = None, max_age_s: Optional[float] = None,
+                apply: Optional[bool] = None, now: Optional[float] = None) -> Dict[str, Any]:
+    """按「先超龄、后超量」挑出要删的文件；`apply=False` 只算不删（报告模式）。
+
+    返回**删除计划本身**（各档计数 + 可腾出的字节），报告模式下用户能先看清
+    「会删什么、腾多少」，而不是只拿到一个总数。`.tmp` 是 `cache_put` 半截写入的
+    残留（进程被杀时留下），永远没有价值，随同清理。
+    """
+    now = time.time() if now is None else float(now)
+    cap = int(CACHE_CAP_MB * 1024 * 1024) if cap_bytes is None else int(cap_bytes)
+    max_age = float(CACHE_MAX_AGE_H * 3600) if max_age_s is None else float(max_age_s)
+    do_apply = CACHE_PRUNE_APPLY if apply is None else bool(apply)
+    d = _cache_dir()
+    try:
+        entries = _scan_cache(d)
+    except OSError as exc:
+        return {'ok': False, 'error': '%s: %s' % (type(exc).__name__, str(exc)[:160])}
+
+    jsons = sorted([e for e in entries if e[0].endswith('.json')], key=lambda e: e[1])
+    tmps = [e[0] for e in entries if e[0].endswith('.tmp')]
+    size_of = {p: s for p, _, s in entries}
+    total = sum(s for _, _, s in jsons)
+
+    expired = [p for p, m, _ in jsons if now - m > max_age]
+    kept = [(p, m, s) for p, m, s in jsons if p not in set(expired)]
+    kept_bytes = sum(s for _, _, s in kept)
+    over_cap: List[str] = []
+    target = int(cap * PRUNE_WATERMARK)
+    if kept_bytes > cap:
+        for p, m, s in kept:                 # kept 已按 mtime 升序 = 最旧优先
+            if kept_bytes <= target:
+                break
+            over_cap.append(p)
+            kept_bytes -= s
+
+    victims = expired + over_cap
+    would_free = sum(size_of.get(p, 0) for p in victims)
+    reason = 'under_cap' if not victims else ('expired+over_cap' if expired and over_cap
+                                              else 'expired' if expired else 'over_cap')
+    out: Dict[str, Any] = {
+        'ok': True, 'at': int(now), 'applied': do_apply, 'reason': reason,
+        'dir': d, 'cap_bytes': cap, 'max_age_h': round(max_age / 3600, 1),
+        'files_before': len(jsons), 'bytes_before': total,
+        'expired': len(expired), 'over_cap': len(over_cap),
+        'would_delete': len(victims), 'would_free_bytes': would_free,
+        'tmp_files': len(tmps), 'deleted': 0, 'bytes_freed': 0,
+    }
+    if do_apply and (victims or tmps):
+        for p in victims + tmps:
+            try:
+                os.remove(p)
+            except OSError:
+                continue
+            out['deleted'] += 1
+            out['bytes_freed'] += size_of.get(p, 0)
+        out['remain_files'] = len(jsons) - len(victims)
+        out['remain_bytes'] = total - would_free
+        log.info('[refscout] 缓存轮换：删 %s 个 / 腾 %.1fMB（%s）',
+                 out['deleted'], out['bytes_freed'] / 1048576.0, reason)
+    return out
+
+
+def maybe_prune(force: bool = False) -> Optional[Dict[str, Any]]:
+    """每 `CACHE_PRUNE_EVERY` 次写入跑一次轮换（默认报告模式，不删文件）。
+
+    为什么挂在写路径而不是定时器：缓存目录的增长只由写入驱动，写够 N 次
+    再算一次，成本与数据量成正比；定时器反而要为空目录空转。
+    """
+    global _puts_since_prune
+    with _prune_lock:
+        _puts_since_prune += 1
+        if not force and _puts_since_prune < max(1, CACHE_PRUNE_EVERY):
+            return None
+        _puts_since_prune = 0
+        res = prune_cache()
+        _LAST_PRUNE.update({k: res.get(k) for k in
+                            ('at', 'applied', 'deleted', 'bytes_freed', 'reason')})
+        if res.get('would_delete') or res.get('tmp_files'):
+            log.info('[refscout] 缓存轮换计划：%s 个待删 / 可腾 %.1fMB（apply=%s）',
+                     res['would_delete'], res['would_free_bytes'] / 1048576.0,
+                     res['applied'])
+        return res
+
+
+def cache_stats() -> Dict[str, Any]:
+    """缓存体量与轮换状态（供 /api/refscout 与排查用）。
+
+    带上 `cap_bytes` / `over_cap` / `last_prune`：只看 `bytes` 无法判断「现在这
+    544MB 是健康水位还是已经该轮换了」，那正是 T-34 要消灭的「读数没有判据」。
+    """
+    d = _cache_dir()
+    cap = int(CACHE_CAP_MB * 1024 * 1024)
+    try:
+        files = [os.path.join(d, f) for f in os.listdir(d) if f.endswith('.json')]
+        size = sum((os.path.getsize(f) for f in files))
+        return {'files': len(files), 'bytes': size, 'dir': d,
+                'cap_bytes': cap, 'over_cap': size > cap,
+                'prune_apply': CACHE_PRUNE_APPLY,
+                'max_age_h': CACHE_MAX_AGE_H,
+                'last_prune': dict(_LAST_PRUNE)}
+    except OSError:
+        return {'files': 0, 'bytes': 0, 'dir': d, 'cap_bytes': cap,
+                'over_cap': False, 'prune_apply': CACHE_PRUNE_APPLY,
+                'max_age_h': CACHE_MAX_AGE_H, 'last_prune': dict(_LAST_PRUNE)}
+
+
+if __name__ == '__main__':
+    # 运维入口：`python src/refscout_base.py [--prune] [--apply]`
+    # 不带 --apply 时永远只是报告（与默认值一致，避免手抖删缓存）。
+    import argparse
+    import json as _json
+    ap = argparse.ArgumentParser(description='refscout-cache 体检/轮换（默认报告模式）')
+    ap.add_argument('--prune', action='store_true', help='算删除计划（默认报告，不删）')
+    ap.add_argument('--apply', action='store_true', help='真的删（不可逆）')
+    args = ap.parse_args()
+    payload = prune_cache(apply=args.apply) if args.prune else cache_stats()
+    print(_json.dumps(payload, ensure_ascii=False, indent=2))

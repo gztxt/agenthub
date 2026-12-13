@@ -80,7 +80,7 @@
 | 层 | 技术 | 版本 |
 |----|------|------|
 | 后端 | Python FastAPI | 0.104+ |
-| 前端 | 原生 JS，**无框架无 npm 构建**；真源 `static/hub/*.js` 12 分片 → `scripts/build_hubjs.sh` 拼成产物 `static/hub.js`；终端用本地 vendor xterm **6.0.0** + 6 addon（离线，无 CDN；canvas addon 已随 6.0 移除，取证见 `static/vendor/README.md`）| - |
+| 前端 | 原生 JS，**无框架无 npm 构建**；真源 `static/hub/*.js` 15 分片（2026-12-13 校对：原写「12 分片」，实为 15；T-40） → `scripts/build_hubjs.sh` 拼成产物 `static/hub.js`；终端用本地 vendor xterm **6.0.0** + 6 addon（离线，无 CDN；canvas addon 已随 6.0 移除，取证见 `static/vendor/README.md`）| - |
 | 数据库 | SQLite | 内置 |
 | 异步 | asyncio + httpx | - |
 | 部署 | 直接运行 | :3102 |
@@ -111,7 +111,7 @@
 │   └── ...                       # 其余平铺模块
 ├── static/
 │   ├── hub.js                    # **构建产物**：由 static/hub/*.js 拼出，改分片勿手改
-│   ├── hub/                      # 前端分片真源（12 片，无 08；清单由 tests/test_ls_guard.py 闸门锁）
+│   ├── hub/                      # 前端分片真源（15 片，无 07/08/14；清单由 tests/test_ls_guard.py 闸门锁）
 │   │   ├── 01-core-boot.js       # 启动、api()、loadAgents、Esc 出口、agentHealth 单一真源
 │   │   ├── 02-nav-and-poll.js    # 侧栏渲染与轮询
 │   │   ├── 03-agents-cards.js    # Agent 卡片（终端渲染器分支在此，改 xterm 必看）

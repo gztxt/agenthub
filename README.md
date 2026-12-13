@@ -40,7 +40,7 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 > | 层 | 用户看到的名字 | 内容 | 写入者 |
 > |---|---|---|---|
 > | M1 | 最近 | 会话摘录、终端摘要、任务轨迹（默认 30 天） | hub 自动 |
-> | M2 | 库 | FTS + 向量 + RRF，可按 Agent/项目/任务过滤 | 归档任务或人工钉住 |
+> | M2 | 库 | **FTS/LIKE + TDAI 远程语义 + RRF**（2026-12-13 T-21：本机无向量实现），可按 Agent/项目/任务过滤 | 归档任务或人工钉住 |
 > | M3 | 画像 | 稳定偏好、环境事实、禁止项 | 仅人工或带引用的晋升 |
 
 接口清单见 `src/` 各模块 docstring；逐版本做了什么见 `CHANGELOG.md`。
@@ -77,7 +77,7 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 | Zafer-Liu/Agent_Manager v0.3.0（Apache-2.0） | **架构不融合**，只移植语义（数据模型/协议口径/交互），未复制源文件；桌面形态按 NAS 军规裁剪 | [`docs/Agent_Manager_融合评估报告.md`](docs/Agent_Manager_融合评估报告.md) |
 | nathangtg/agent-hub @5bdc972（MIT） | **赛道不同**（上游＝让 LLM 调工具的企业编排平台／本机＝管本机 CLI 的控制台），重叠 <15%。只取 2 个零依赖横切设施：熔断器 + 限流退避 ⇒ 落`src/resilience.py` | `技术文档/nathangtg-agent-hub_融合评估报告.md`（本机工作区） |
 | aliyun/ai-agent-handbook @e97f890d（Apache-2.0） | **文档站、代码层为零**（0 个 `.py`）⇒ 不能按组件融合，只能「方法论对标 + 知识通道」 | [`docs/AI-AGENT-HANDBOOK-融合评估-20261014.md`](docs/AI-AGENT-HANDBOOK-融合评估-20261014.md) |
-| AgentMemoryRepo/agentmemoryrepo（MIT） | **能融合但是格式层**，不是替换：它刻意不做检索层（SPEC 仅 1940 字节）⇒ 与本机 FTS+向量+RRF 不同层 | [`docs/AGENT-MEMORY-REPO-评估-20261013.md`](docs/AGENT-MEMORY-REPO-评估-20261013.md) |
+| AgentMemoryRepo/agentmemoryrepo（MIT） | **能融合但是格式层**，不是替换：它刻意不做检索层（SPEC 仅 1940 字节）⇒ 与本机 FTS/LIKE+TDAI 语义+RRF 不同层 | [`docs/AGENT-MEMORY-REPO-评估-20261013.md`](docs/AGENT-MEMORY-REPO-评估-20261013.md) |
 | higress-group/HiRoute | **报告结论不可采信、不实施**：该报告对 hub 架构大面积凭空捏造，且 HiRoute 是替换网关的本地网关（接法在 CCR 层，与本仓无关） | `agent-knowledge/177`（本机工作区） |
 
 > **一条元教训**（见 `agent-knowledge/177`）：LLM 生成的「本项目评估报告」可能整篇虚构本仓的类名与文件路径。

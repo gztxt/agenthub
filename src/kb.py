@@ -375,6 +375,9 @@ async def kb_search(request: Request,
     fused = _m._rrf_fuse(rankings, weights=weights, limit=k)
     engines = [n for n, _ in engine_items]
     degraded = [b["name"] for b in backends if not b["ok"]]
+    #: T-21：语义面自报。本机 turbovec 已删 ⇒ 只有 TDAI 这一路真跑通才算「语义在役」；
+    #: XERJ/rg/workspace 都是词法路，命中再多也不能算语义（否则又是「结果非空即语义可用」）。
+    sem_state = _m.semantic_state_of(backends, "tdai" in want)
     # ── P1-1：Context Manifest（检索面）──
     # 条目 = 每一路**实际返回的条目**（不是候选全集）；排除项 = 本次挂掉的几路
     # （含未启用/无结果返回的联邦源，它们的 error 里已经写清了原因）。
@@ -409,6 +412,10 @@ async def kb_search(request: Request,
         "engine": "+".join(engines) + "|rrf" if engines else "none",
         "backends": backends,
         "degraded": degraded,
+        # T-21（CONTRACTS.md:26 红线）：语义面必须自报；engine 里的 `|rrf` 只说明融合算法，
+        # 不说明参与融合的是词法还是向量 —— 这两件事以前被同一个字符串糊在一起了。
+        "semantic_state": sem_state,
+        "semantic_note": _m.semantic_note(sem_state),
         # 「count=0」到底是"真没有"还是"该路挂了"——这两件事必须能区分，
         # 否则这个门面就又造了一次静默不可用。
         "note": ("全部可用路都返回零命中" if not engines and not degraded else

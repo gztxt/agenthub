@@ -296,6 +296,39 @@ def _backend(name: str, r: dict) -> dict:
             "ms": r.get("ms"), "error": r.get("error") if not r.get("ok") else None}
 
 
+# ── T-21 语义面自报（2026-12-13）───────────────────────────────────────
+#: 背景：本机唯一的语义后端 turbovec 已删（`kb.py:73-77,527` 取证），此后语义
+#: 只能来自远程 TDAI；而旧口径「FTS + 向量 + RRF」仍在 CONTRACTS/README 里挂着，
+#: 回包也没有任何字段能让调用方分辨「语义真跑了」和「只有词法命中」。
+#: 这两件事叠在一起就是本项目反复治理的「假绿」：结果非空 ⇒ 看起来语义可用。
+SEMANTIC_REMOTE = "remote_tdai"
+SEMANTIC_DEGRADED = "none_degraded"
+
+
+def semantic_state_of(backends, tdai_requested: bool) -> str:
+    """判定本次检索的语义面：远程 TDAI 在役，还是**显式**降级为纯词法。
+
+    判据只能是「TDAI 这一路真跑了且 ok」——**不能用结果非空来判**：词法命中同样
+    能让结果非空，而那正是 T-21 要消灭的「伪装语义命中」（CONTRACTS.md:26 红线）。
+
+    `tdai_requested=False`（调用方没请求 tdai 路）与 tdai 挂掉同判 `none_degraded`：
+    对调用方而言两者的后果一致——本次结果里没有语义成分。
+    """
+    if not tdai_requested:
+        return SEMANTIC_DEGRADED
+    for b in backends or []:
+        if str((b or {}).get("name", "")).startswith("tdai") and (b or {}).get("ok"):
+            return SEMANTIC_REMOTE
+    return SEMANTIC_DEGRADED
+
+
+def semantic_note(state: str) -> str:
+    """给人看的一句话口径。前后端共用，避免各自措辞漂移成第三份真相。"""
+    if state == SEMANTIC_REMOTE:
+        return "语义面：TDAI 远程在用（FTS/LIKE + TDAI 语义 + RRF 融合）"
+    return "语义面：未启用语义（本机无向量实现，本次仅词法 FTS/LIKE，不构成语义融合）"
+
+
 def _tag_memory_layers(items: list, source: str) -> None:
     """按来源给结果补 M 层标签；显式标签优先，缺失时 local/TDAI L1 归 M1。"""
     layer = _L1_SOURCE_LAYER if source in ("local", "tdai_l1", "l1_fused") else _FED_SOURCE_LAYER
@@ -608,6 +641,8 @@ async def search_memory(request: Request,
     _tag_memory_layers(fused, "mixed")
     engines = [b["name"] for b in backends if b["ok"] and b["count"]]
     degraded = [b["name"] for b in backends if not b["ok"]]
+    #: T-21：本次语义面自报（词法命中不得冒充语义命中）
+    sem_state = semantic_state_of(backends, "tdai" in want)
     #: 配额生效的直接证据：轮转救回、而纯 RRF top-limit 里没有的源。
     #: 不静默——旧版「TDAI 吃满 200/200」在回包里是**看不出来**的。
     return {
@@ -621,6 +656,9 @@ async def search_memory(request: Request,
         "tdai": bool(tdai_hits),
         "backends": backends,
         "degraded": degraded,
+        # T-21（CONTRACTS.md:26 红线）：语义面必须自报，别让「结果非空」被读成「语义可用」
+        "semantic_state": sem_state,
+        "semantic_note": semantic_note(sem_state),
         "cap": {"frac": FUSE_TOP_FRAC, "cap_n": max(1, int(limit * FUSE_TOP_FRAC)),
                 "rescued_sources": capped_src,
                 "sources_in_result": sorted({m.get("source") for m in fused if m.get("source")})},

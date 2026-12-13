@@ -4962,6 +4962,13 @@ function fedBadges(d) {
 /* ── 联邦检索（v0.13.27 E 缺口）：6 路 RRF，逐路 backends 徽标（四态口径
  *   与资产面板一致：ok/空/降级/端点挂，不把「挂了」渲染成「没有」）。
  *   按需触发，进页不自动跑。 ─────────────────────────────────────────── */
+
+/* T-21（2026-12-13）：语义面徽标。回包自报 semantic_state，前端只负责显示，
+ * 绝不自己从「结果非空」反推语义可用 —— 那正是 CONTRACTS.md:26 禁的假绿口径。 */
+function semStateHint(d) {
+  return (d && d.semantic_state === 'none_degraded') ? ' · 未启用语义（仅词法）' : '';
+}
+
 async function memFedSearch() {
   const q = ($('memFedQ') ? $('memFedQ').value : '').trim();
   if (!q) { toast('输入检索词', 'err'); return; }
@@ -4976,7 +4983,7 @@ async function memFedSearch() {
      261ms 三个实测快源）；慢三路（pi/codex/archived）不默认开——实测 rg 超时
      1.9~2.5s，默认带上等于每次检索都等 3s。等 A4 索引投影落地后再扩。 */
     const d = await api('/api/memory/search?q=' + encodeURIComponent(q) + '&sources=' + encodeURIComponent(sources || 'local,tdai,claude_mem,workbuddy_memory,claude_projects'));
-    if (hint) hint.textContent = (d.count || 0) + ' 条 · ' + (d.took_ms || '?') + 'ms · ' + (d.engine || 'none');
+    if (hint) hint.textContent = (d.count || 0) + ' 条 · ' + (d.took_ms || '?') + 'ms · ' + (d.engine || 'none') + semStateHint(d);
     /* 逐路徽标：绿=ok 有命中 / 黄=ok 零命中 / 红=挂了（点名，不糊成绿） */
     if (badges) badges.innerHTML = fedBadges(d);
     renderQueryBar('memFedQueryBar', q, d.count || 0, 'memFedClear');
@@ -7357,6 +7364,7 @@ async function kbSearch() {
     const d = await api('/api/kb/search?q=' + encodeURIComponent(q) + '&routes=' + encodeURIComponent(routes) + '&k=12');
     CENTER_HEALTH.kb = 'ok';
     $('kbHint').textContent = d.count + ' 条 · ' + d.took_ms + 'ms · ' + (d.engine || '') +
+      semStateHint(d) +
       ((d.count || 0) >= 12 ? '（已达单次上限 12 条，可能有更多）' : '');
     /* v0.13.28 批3/批4：逐路徽标（与记忆页 fedBadges 同构——替换只 toast 的半吊子表态） */
     const badges = $('kbBadges');

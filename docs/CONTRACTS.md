@@ -19,11 +19,15 @@
 | 层 | 名字 | 内容 | 写入者 | 现有模块 |
 |---|---|---|---|---|
 | M1 | 最近 | 会话摘录、终端摘要、任务轨迹（默认 30 天） | hub 自动 | `memory.py` / `sessions_store` / `term_record` |
-| M2 | 库 | FTS + 向量 + RRF，可按 Agent/项目/任务过滤 | 归档任务或人工钉住 | `memindex` / `memfed` / `kb.py` |
+| M2 | 库 | **FTS/LIKE + TDAI 远程语义 + RRF**（2026-12-13 T-21 改判：本机无向量实现，turbovec 已删），可按 Agent/项目/任务过滤 | 归档任务或人工钉住 | `memindex` / `memfed` / `kb.py` |
 | M3 | 画像 | 稳定偏好、环境事实、禁止项 | 仅人工或带引用的晋升 | `memory_archive` 晋升结果 |
 
 - 检索结果必须带来源层标签（最近/库/画像）。
 - 无嵌入服务时 M2 退化为 FTS，界面标明「未启用语义」，不得声称 RRF 已融合。
+> **2026-12-13 T-21 落地横幅**：`/api/memory/search` 与 `/api/kb/search` 回包新增
+> `semantic_state`（`remote_tdai` / `none_degraded`）与 `semantic_note`，判据是「TDAI 这一路
+> 真跑通」而非「结果非空」；前端两处检索提示行据此显示「未启用语义（仅词法）」。
+> 判定实现 `src/memory.py:semantic_state_of()`（单一来源，`kb.py` 复用）。
 - 旧口径「L1 本地 / L2 FTS+向量+RRF / L3 压缩重建」与 DESIGN 旧 L1/L2/L3 已作废（加横幅不删）。
 
 ## 3. 鉴权档（两档，无完整 RBAC）

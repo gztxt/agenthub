@@ -17,7 +17,7 @@
 
 参数（2026-09-29 用户裁定「按建议值执行」）：
 - 单会话上限 32MB、全局上限 512MB
-- 保留期 7 天，每会话只留最后 1 份录制（同 sid 再次录制即覆盖）
+- 保留期 30 天（2026-11-05 用户裁定 7→30，见 `DEFAULT_RETENTION_DAYS`；2026-12-13 T-40 更正本行旧值 7 天），每会话只留最后 1 份录制（同 sid 再次录制即覆盖）
 - **不进备份链**（运行时库在 `~/agent-hub/data` 与 `/vol1`，不入 git）
 """
 from __future__ import annotations
@@ -351,7 +351,7 @@ def status(session_id: str) -> Dict[str, Any]:
 
 
 def sweep() -> int:
-    """保留期清理。返回删掉的帧数。7 天前的整会话删除。"""
+    """保留期清理。返回删掉的帧数。超过 `retention_days()`（默认 30 天，可 env 覆盖）的整会话删除。"""
     if not db.is_open():
         return 0
     cutoff = time.time() - retention_days() * 86400

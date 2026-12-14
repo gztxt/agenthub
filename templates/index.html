@@ -3852,7 +3852,7 @@
                           'cbAutoOpenRunning',
                           'startMemoryEdit',
                           'memQDebounced',
-                          ](function (k) { return k + ':' + (typeof window[k] === 'function' ? 1 : 0); }).join(' ') + '\n'
+                          ].map(function (k) { return k + ':' + (typeof window[k] === 'function' ? 1 : 0); }).join(' ') + '\n'
           + (L.length ? '异常清单(前8):\n' + L.slice(0, 8).join('\n') : '异常清单: 无');
       }
       window.__DIAG_TEXT__ = probe;

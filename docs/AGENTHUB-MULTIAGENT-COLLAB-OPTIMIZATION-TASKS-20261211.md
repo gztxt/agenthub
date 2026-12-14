@@ -5,6 +5,24 @@
 > 证据纪律：每条结论带 `file:line` 或可复现命令；子代理结论经主线抽查后才入账（1 条被证伪，见 §7 反证记录）
 
 
+> **v1.8（2026-12-14 结项）**：用户令「详细检索是否还有未完成任务」，对全部 32 个 T 编号逐项实测后**结项**。
+> 补记 v1.7 漏登的三项（12-13 已落地但台账无状态行）：**T-32** `skill_assets.py:384 reconcile()` / `:454 reconcile_live()`
+> （二面对账+投影比对，纯函数不写库，差异走 `/api/skill/status.assets_reconcile`）；**T-33** `datastore.py:173`
+> 双登记对账（代码声明面 vs `catalog.db` 的 `src.domain`，三类差集各自独立含义）；**T-35** `config.py:181`
+> `listen_degraded`（`__main__` 裸跑且 HOST 非 `::` 时 health 标降级，不假装全绿）。另核 **T-03**：
+> `.gitignore:21 *.sedbak*` 命中 `git check-ignore -v .env.sedbak`，`scripts/bak_archive.sh:56
+> rotate_data_db_backups()` 按「最近 2 份 ∪ 7 天」轮换且默认 dry-run + 保留集 `PRAGMA integrity_check`。
+> **T-41 七项盲区逐项有对应用例**（单位=命中测试文件数）：重启恢复 5 / 漏声明 1 / 脱敏 27 / 并发双写 45 /
+> 写类假绿 74 / 双信号心跳 1 / ACL 翻转 5。
+> **T-42 判定不做**（收益≈0）：它的价值是「为后续批次滚动立规矩」，而它要固化的那套「P0 六项固定剧本」
+> （T-03→T-02→T-05→T-01→T-04→T-06）本身已跑完（第 0、1 批，本文件 v1.1/v1.2 段留痕），当前无排队批次；
+> 三态台账纪律已写进本文件 §6 与各版本横幅，再单独建文档属重复。**要重启该收益的前提**：出现新的排队批次时，
+> 届时按 §6 表格派发并逐批出三态台账即可，无需预建剧本。
+> **最终三态**（32 项 = 29 + 1 + 2）：pass = 29 项（T-00~T-15、T-20~T-24、T-30、T-32~T-36、T-40、T-41）／
+> insufficient = 1 项（T-16 翻 deny，`acl_shadow_report()` 实测 `total_records=0`，缺盘点样本，
+> 盲翻会断现网唯一 MCP server）／fail = 0 项／不做 = 2 项（T-31 `auth_url` 非死代码、T-42 无收益）。
+> 验收口径：L0 hermetic 4927/0/0 validity=pass，L1 host 79/0 validity=pass，收集器 5007=5007。
+
 > **v1.7（2026-12-14 收尾批，v0.13.248）**：用户令「检索未完成任务，继续执行所有任务」。逐项核对残留面后：
 > **T-30 第二段**（04-terminal-ws.js 3,723 → 323 行；新增 21-chat/22-skill/23-kb/24-collab 四分片，旧行零丢失；
 > **顶层状态声明留 04 原位** —— 第一版连声明一起迁被 `test_tdz_order` 拦下 47 处 TDZ，`initSidebar()` 加载期同步读它们；

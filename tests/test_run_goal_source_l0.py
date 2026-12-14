@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TASKS_PY = (ROOT / "src" / "tasks.py").read_text(encoding="utf-8")
-S04 = (ROOT / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+S04 = (ROOT / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：currentRunGoal 声明留 04、函数在 24，改合并读法
 HTML = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
 
 

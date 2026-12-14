@@ -113,7 +113,7 @@ class TestOutcomeBar(unittest.TestCase):
         self.assertIn("task_id: taskId", _JS)
 
     def test_history_row_has_retry(self):
-        s04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        s04 = (_REPO / "static" / "hub" / "24-collab-tasks.js").read_text(encoding="utf-8")  # T-30 第二段：协同分节迁入 24
         self.assertIn('data-run-act="retry"', s04)
         self.assertIn("'retry'", s04)
 
@@ -127,7 +127,7 @@ class TestMainVsSubTask(unittest.TestCase):
     """
 
     def setUp(self):
-        self.s04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        self.s04 = (_REPO / "static" / "hub" / "24-collab-tasks.js").read_text(encoding="utf-8")  # T-30 第二段
 
     def test_history_row_labels_main_task(self):
         self.assertIn('class="run-kicker"', self.s04)
@@ -152,7 +152,7 @@ class TestSummaryVisible(unittest.TestCase):
     """
 
     def setUp(self):
-        self.s04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        self.s04 = (_REPO / "static" / "hub" / "24-collab-tasks.js").read_text(encoding="utf-8")  # T-30 第二段
 
     def test_history_row_renders_backend_summary(self):
         self.assertIn("r.summary", self.s04, "列表行要用后端已返回的 280 字摘要")
@@ -182,7 +182,7 @@ class TestNoProcessAtTop(unittest.TestCase):
     """
 
     def setUp(self):
-        self.s04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        self.s04 = (_REPO / "static" / "hub" / "24-collab-tasks.js").read_text(encoding="utf-8")  # T-30 第二段
 
     def test_process_moved_into_folded_block(self):
         self.assertIn("runProcCache", self.s04, "过程量要单独存放，才能塞进折叠块")
@@ -203,3 +203,45 @@ class TestNoProcessAtTop(unittest.TestCase):
         """实测踩过：先点「查看」（写入 tasks 缓存）再展开行 —— 旧实现直接 return，
         永远停在那句「展开后加载该 run 的拆解任务…」的占位上。"""
         self.assertIn("box0.innerHTML = runSubsHtml(runId)", self.s04)
+
+
+class TestNoLegacyFallback(unittest.TestCase):
+    """T-36 收口（2026-12-14）：404 回落旧接口的两条过渡分支已删除，且不许回来。
+
+    为什么要有反向判据：回落分支的故障形态是**静默换路**——端点真 404 时前端不报错，
+    而是改用旧 `/api/tasks/decompose` 重拆一遍（卡片编辑全丢）或自己拼一份「同形」汇总
+    （成本口径与后端相反）。删除后若有人为了「兼容旧后端」加回来，本类会红。
+    """
+
+    def test_plan_run_has_no_decompose_fallback(self):
+        """只钉**回落**那一段：dry_run 预览与「仅重新评审」仍合法地打 decompose。"""
+        self.assertIn("/api/tasks/plan/run", _JS, "确认启动必须走 plan/run")
+        self.assertNotIn("delete body.dry_run", _JS,
+                         "回落时把 dry_run 删掉再打旧接口 —— 这段已按 T-36 删除")
+        self.assertNotIn("旧后端：已按当前参数重新拆解启动", _JS,
+                         "旧后端回落文案还在 ⇒ 分支没删干净")
+        self.assertIn("T-36", _JS, "删除理由要留在代码里（判据+日期），否则下一个人会加回来")
+
+    def test_summary_has_no_client_side_rebuild(self):
+        self.assertNotIn("function cbLegacySummary", _JS,
+                         "前端自拼汇总＝页面存第二个真相（flash 占比口径与后端相反）")
+        self.assertIn("/summary", _JS)
+
+    def test_backend_endpoints_are_live(self):
+        """正对照：删回落的前提是这两个端点在源码里真在役。"""
+        tasks_py = (_REPO / "src" / "tasks.py").read_text(encoding="utf-8")
+        dag_py = (_REPO / "src" / "tasks_dag.py").read_text(encoding="utf-8")
+        self.assertIn('/api/tasks/{run_id}/summary', tasks_py)
+        self.assertIn('/api/tasks/plan/run', dag_py)
+
+
+class TestRollbackIsHintOnly(unittest.TestCase):
+    """T-09 余项（2026-12-14）：回退格是提示，不是系统回滚保证。
+
+    系统只对「单文件写类」做快照/恢复（src/dispatch_artifacts.py），文案不写清就会被
+    读成「失败能自动还原」，于是失败后没人去核文件到底改没改。
+    """
+
+    def test_label_states_scope(self):
+        self.assertIn("回退提示", _JS, "字段名必须说清这是提示")
+        self.assertIn("系统只对单文件写类做快照恢复", _JS, "必须写明系统保证的边界")

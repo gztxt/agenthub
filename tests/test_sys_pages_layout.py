@@ -33,7 +33,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 from _js_min import strip_comments   # noqa: E402
 
 TPL = _REPO / "templates" / "index.html"
-SHARD04 = _REPO / "static" / "hub" / "04-terminal-ws.js"
+SHARD04 = _REPO / "static" / "hub.js"  # T-30 第二段：kbRoutes/openRun 分属 23/24，改合并产物读法
 SHARD05 = _REPO / "static" / "hub" / "05-chat-and-history.js"
 SHARD06 = _REPO / "static" / "hub" / "06-manager-tasks.js"
 SHARD15 = _REPO / "static" / "hub" / "15-workbench.js"

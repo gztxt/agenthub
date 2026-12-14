@@ -25,7 +25,7 @@ class TestCenterUi(unittest.TestCase):
         self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
         self.boot = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
-        self.w04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
+        self.w04 = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并产物读法（04 只剩终端段+声明）
         self.w05 = (_REPO / "static" / "hub" / "05-chat-and-history.js").read_text(encoding="utf-8")
 
     # ── B 统一加载 ────────────────────────────────────────────────
@@ -243,7 +243,7 @@ class TestMemoryLegacyMerged(unittest.TestCase):
 
     def setUp(self):
         self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
-        self.w04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
+        self.w04 = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并产物读法（04 只剩终端段+声明）
         self.w01 = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
         self.w05 = (_REPO / "static" / "hub" / "05-chat-and-history.js").read_text(encoding="utf-8")
         start = self.html.index('id="page-memory"')
@@ -306,7 +306,7 @@ class TestUnifiedArchiveUi(unittest.TestCase):
 
     def setUp(self):
         self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
-        self.w04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
+        self.w04 = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并产物读法（04 只剩终端段+声明）
         self.w01 = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
         start = self.html.index('id="page-memory"')
         end = self.html.index("</section>", start)

@@ -381,7 +381,13 @@ function cbRenderPlan(d) {
         + '</div>'
         + '<label>验收（JSON 数组；kind=artifact/text/json）<textarea data-field="accept">' + cbEsc(accept) + '</textarea></label>'
         + '<div class="cb-grid">'
-        + '<label>回退<textarea data-field="rollback">' + cbEsc(t.rollback || '') + '</textarea></label>'
+        /* T-09 余项（2026-12-14）：这一格是**提示**，不是系统的回滚保证。
+           实测口径：只有「单文件写类」任务在开跑前做了快照（src/dispatch_artifacts.py
+           的 snapshot_path_for），失败时按快照恢复；软链/多文件/非写类一律
+           skipped_out_of_scope，系统不做任何补偿。文案不写清就会被读成「有回退保证」，
+           于是失败后没人去查文件到底改没改。 */
+        + '<label>回退提示（写给执行者；系统只对单文件写类做快照恢复）<textarea data-field="rollback">'
+        + cbEsc(t.rollback || '') + '</textarea></label>'
         + '<label>checkpoint<textarea data-field="checkpoint">' + cbEsc(t.checkpoint || '') + '</textarea></label>'
         + '</div>'
         + '</div>';
@@ -481,29 +487,12 @@ async function cbConfirm() {
       toast('启动失败：没有 run_id', 'err');
     }
   } catch (e) {
-    // 过渡兼容：生产进程尚未重启时 /plan/run 还是 404；回落到旧 decompose，
-    // 避免「新页面 + 旧后端」直接报错。重启后这条分支自然不再走。
-    if (/404|not found/i.test(e.message || '')) {
-      try {
-        delete body.dry_run;
-        body.auto_run = true;
-        var old = await api('/api/tasks/decompose', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
-        });
-        st.run = old.run_id || null;
-        if (old.run_id) {
-          currentRun = old.run_id;
-          toast('旧后端：已按当前参数重新拆解启动（未保留卡片编辑）', 'warn');
-          cbTab('live'); refreshTasks();
-          if (typeof openRun === 'function') openRun(old.run_id);
-        }
-      } catch (e2) {
-        toast('启动失败：' + e2.message, 'err');
-      }
-    } else {
-      toast('启动失败：' + e.message, 'err');
-    }
+    /* T-36（2026-12-14）：404 回落旧 `/api/tasks/decompose` 的过渡分支已删除。
+       删除判据：生产自 v0.13.247（3e53b6f/43fc238）起 `/api/tasks/plan/run` 就在役，
+       `/health` 三指纹对齐 ⇒「新前端 + 未重启旧后端」的窗口已关闭；留着它反而会把
+       「端点真的 404」静默改写成「用旧接口重拆一遍」（用户看到 run 起来了，卡片编辑全丢）。
+       现在 404 如实报错，端侧一眼可见。 */
+    toast('启动失败：' + e.message, 'err');
   }
   if (btn) { btn.disabled = false; btn.textContent = '确认启动'; }
 }
@@ -521,41 +510,12 @@ async function cbLoadRunSummary(runId) {
     st.summary = sum;
     cbRenderResult(sum, detail);
   } catch (e) {
-    // 过渡兼容：旧后端没有 /summary；从 /api/tasks/{id} 拼一份同形数据。
-    try {
-      var d = await api('/api/tasks/' + encodeURIComponent(runId));
-      cbRenderResult(cbLegacySummary(runId, d.tasks || []), d);
-    } catch (e2) {
-      if (host) host.innerHTML = '<div class="hint" style="padding:10px">读取失败：' + cbEsc(e2.message) + '</div>';
-    }
+    /* T-36（2026-12-14）：`cbLegacySummary` 回落已删（同 cbConfirm 的删除判据）。
+       原来 /summary 缺失时前端自己按任务行拼一份「同形」汇总 —— 那是页面存第二个真相：
+       前端重算的 flash 占比用的是「模型名含 flash 子串」，与后端 tier 成员关系口径相反
+       （T-15 已删掉同一处统计）。现在 /summary 失败就如实说失败。 */
+    if (host) host.innerHTML = '<div class="hint" style="padding:10px">读取失败：' + cbEsc(e.message) + '</div>';
   }
-}
-
-function cbLegacySummary(runId, tasks) {
-  var n = {}, credits = 0, usd = 0, flash = 0, ev = [], fails = [];
-  tasks.forEach(function (t) {
-    var st = t.status || ''; n[st] = (n[st] || 0) + 1;
-    credits += Number(t.credits || 0); usd += Number(t.cost_usd || 0);
-    if (String(t.model || t.model_planned || '').toLowerCase().indexOf('flash') >= 0) flash++;
-    ev.push({task_id: t.task_id, status: st, title: t.title || '', agent_id: t.agent_id || '',
-             model: t.model || t.model_planned || '', deliverable: t.deliverable || '',
-             accept: t.accept_json || '', verify_reason: t.verify_reason || '',
-             accepted_by: t.accepted_by || '', cost_confidence: t.cost_confidence || '',
-             credits: t.credits, cost_usd: t.cost_usd, duration_ms: t.duration_ms});
-    if (st === 'failed' || st === 'blocked') {
-      fails.push({task_id: t.task_id, status: st, error: t.error || t.verify_reason || ''});
-    }
-  });
-  var auto = tasks.filter(function (t) { return t.status === 'success' && t.accepted_by === 'auto'; }).length;
-  var manual = tasks.filter(function (t) { return t.status === 'success' && t.accepted_by && t.accepted_by !== 'auto'; }).length;
-  var unattr = tasks.filter(function (t) { return t.status === 'success' && !t.accepted_by; }).length;
-  return {run_id: runId, counts: n, total: tasks.length,
-          success: {n: n.success || 0, auto: auto, manual: manual, unattributed: unattr},
-          cost: {credits: Math.round(credits * 1000) / 1000, usd: Math.round(usd * 10000) / 10000,
-                 unmatched: tasks.filter(function (t) { return !t.cost_confidence; }).length},
-          flash: {observed: flash, total: tasks.length,
-                  ratio: tasks.length ? flash / tasks.length : null},
-          failures: fails, evidence: ev};
 }
 
 function cbRenderResult(sum, detail) {

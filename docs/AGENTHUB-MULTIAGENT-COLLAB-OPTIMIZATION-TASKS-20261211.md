@@ -5,6 +5,18 @@
 > 证据纪律：每条结论带 `file:line` 或可复现命令；子代理结论经主线抽查后才入账（1 条被证伪，见 §7 反证记录）
 
 
+> **v1.7（2026-12-14 收尾批，v0.13.248）**：用户令「检索未完成任务，继续执行所有任务」。逐项核对残留面后：
+> **T-30 第二段**（04-terminal-ws.js 3,723 → 323 行；新增 21-chat/22-skill/23-kb/24-collab 四分片，旧行零丢失；
+> **顶层状态声明留 04 原位** —— 第一版连声明一起迁被 `test_tdz_order` 拦下 47 处 TDZ，`initSidebar()` 加载期同步读它们；
+> 分片 17→21，符号阶梯重排，17 个测试文件与 4 道闸门同批改）+ **T-36 收口**（删除 `/plan/run` 404 回落旧 decompose
+> 与前端自拼 `cbLegacySummary` 两条分支，改用反向判据钉住；删除前提是两端点在役且三指纹对齐）+ **T-09 余项**
+> （回退格改名「回退提示」，写明只有单文件写类有快照恢复）+ **T-34 落地**（`prune_cache(apply=True)`：
+> 2,986 文件/562MB → 394 文件/90MB）。**两项判定不做**：T-16 翻 deny 因 `acl_shadow_report()` 实测
+> `total_records=0`（无盘点样本，盲翻会断现网 server）⇒ insufficient；T-31 的 `auth_url` 旁路
+> `LINK_BYPASS_ENABLED=False` 但前端 `03-agents-cards.js:1385` 仍在消费 ⇒ 不是死代码，不开删除工单。
+> **三态台账**：pass = T-30/T-36/T-09余项/T-34（代码+闸门）、insufficient = T-16（缺盘点样本）、
+> fail = 0。回归口径与两处环境假红的取证见 `CHANGELOG.md` v0.13.248 §六。
+
 > **v1.6（2026-12-12 Wave-6 已完工）**：T-10 心跳双信号（**主线接替**，`1d6b019`：新增 `_proc_io_bytes()` 读 `/proc/<pid>/io` 的 `read_bytes+write_bytes`——不用 `rchar/wchar` 因其含 page cache 会退化成「永不判死」；纯函数 `heartbeat_is_stalled()` 改双条件「超阈值 **且** ticks 与 IO 字节都未增长」，**任一信号为 None 则不杀**（与旧 `ticks is None: continue` 同口径）；`_hb_prev` 二元组扩三元组）+ T-20 记忆层标签（codex，`741ae86`：`src/memory.py` M1/M2/M3 单一真源，检索结果与注入包五段标题统一带层标签、`memory_archive` M3 晋升须带 `citation_ref`、M1 30 天清理进 retention 循环；执行器 2400s 超时 `EXIT=124` 但代码+5 测试完整，主线补报告代提）+ T-24 提权面收敛（pi，`32e9bab`：`authz.SCOPE_TEMPLATES` 单一真源、`issue_token` 默认 `read-only`、Basic 改配置映射无映射则不注入全量、`audit_full_scope_accounts()` **纯读**盘点供逐项裁决；**会话面仍全量**——`test_scope_enforce.py:84` 钉死该默认，翻默认须先改用例）+ T-31 终端/embed 纯函数抽取（omp，`6c78739`：`src/term_rules.py` + `src/embed_rules.py`，re-export 保持 `term.X` 导入面，AST 逐字比对除 `listen_host_for` 探测注入外全部一致）。四单合并头 `49572b7`，零冲突。**合并后 master 全量 `ran=4819 / skipped=0 / failures=0 / errors=0`，validity=pass，收集器 4899=4899（297s）**——较 Wave-5 的 4771 增 48 例（T-10 14 + T-20 5 + T-24 6 + T-31 23）。
 > **集成期揪出并修掉一处消费方不同步（`d7cf261`）**：T-20 给注入包联邦段标题加了层标签（`## 其他 Agent 记忆（联邦）` → `## 其他 Agent 记忆 [M2/库]（联邦）`），但两个消费方仍按**旧整串字面量**断言 ⇒ 合并后全量拦下 `2 failures`（`test_memfeed_inject.TestG1FedReachesInjection`）。修法不写死新字面量：`tests/test_memfeed_inject.py` 与 `tests/probe_memfeed_inject.py` 各加 `_fed_heading()/_fed_head()`，用正则认稳定部分 `^## 其他 Agent 记忆(?: \[M\d/[^\]]+\])?（联邦）$`，另加独立断言钉住 `[M2/库]` 存在（保住 T-20 契约）。**教训**：加标签类契约变更必须同批 grep 全部消费方（本仓 `probe_*` 脚本也是消费方，漏掉会假红），断言应锚在稳定前缀+契约字段上，而非整串文案。
 > 其余留痕：Wave-6 首派 claude 因上游认证故障零产出（`WorkBuddy refused this account's sign-in (401)`，`EXIT=1`），按用户指示由主线接替实现 T-10；期间服务器重启杀掉全部后台执行器，T-20 在 2400s 超时（改动完整）。**既有 L0 洁净性缺陷留痕**：`tests/test_asset_audit.py:465 test_rebuild_l2_audited_with_manual_untouched` 真调 LLM 打 `127.0.0.1:3425`（magpie），上游无响应时全量卡 10 分钟——非本轮引入，需另立工单打桩。服务待重启（`term_sessions=2`，boot `51ab2748`，HEAD `49572b7`）。

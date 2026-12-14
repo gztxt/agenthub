@@ -124,7 +124,7 @@ class TestNoInlineOnclickJsStr(unittest.TestCase):
         self.assertNotIn("onclick", body, "#2/#3 不许再有 inline onclick")
 
     def test_site4_cloudcli_detail_button(self):
-        body = self._body("04-terminal-ws.js", r"async function loadCloudcliProjects\(.*?\n\}")
+        body = self._body("21-chat-page.js", r"async function loadCloudcliProjects\(.*?\n\}")  # T-30 第二段
         self.assertIn("""data-sk-ccstart="' +\n      escapeHtml(p.path)""", body)
         self.assertNotIn("onclick", body)
 

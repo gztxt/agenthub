@@ -157,7 +157,7 @@ console.log([1,2,3,4,5,6,7,8,12].map(n => _fuzzyTolerance('x'.repeat(n))).join('
 
     def test_frontend_skillfields_uses_the_same_field_table(self):
         """前端技能中心必须传**同一张表**（含 realpath），否则对账永远对不上。"""
-        src = strip_comments((_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8"))
+        src = strip_comments((_REPO / "static" / "hub" / "22-skill-center.js").read_text(encoding="utf-8"))  # T-30 第二段
         body = _extract_fn(src, "skillFields")
         for key in ("name", "description", "path", "route", "realpath"):
             self.assertIn(key, body, "前端 skillFields() 少了 %s" % key)

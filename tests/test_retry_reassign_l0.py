@@ -92,7 +92,7 @@ class TestRetryEndpoint(unittest.TestCase):
     def test_ui_has_buttons_on_both_levels(self):
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
-        js = (root / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        js = (root / "static" / "hub" / "24-collab-tasks.js").read_text(encoding="utf-8")  # T-30 第二段
         self.assertIn('data-run-act="retry"', js, "主任务行缺重新执行按钮")
         self.assertIn("data-task-retry", js, "子任务行缺重新执行按钮")
         self.assertIn("retryRun(pair[0], pair[1] || '', true)", js,
@@ -131,7 +131,7 @@ class TestNoNewHistoryRow(unittest.TestCase):
 
     def test_detail_title_is_main_task_not_run_id(self):
         from pathlib import Path
-        js = (Path(__file__).resolve().parents[1] / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        js = (Path(__file__).resolve().parents[1] / "static" / "hub" / "24-collab-tasks.js").read_text(encoding="utf-8")  # T-30 第二段
         self.assertNotIn("'Run ' + runId", js, "标题以 Run id 打头会让用户以为又起了一条新记录")
         self.assertIn("主任务 · 第 ", js)
         self.assertIn("run-sub-hist", js, "子任务必须就地显示重试/换组情况")

@@ -1,3 +1,79 @@
+## v0.13.248 — 任务清单收尾：T-30 第二段（04 拆完）/ T-36 回落分支删除 / T-09 文案边界 / T-34 缓存轮换落地（2026-12-14）
+
+**来源**：用户令「检索 agenthub 项目未完成的任务，继续执行所有任务」。按
+`docs/AGENTHUB-MULTIAGENT-COLLAB-OPTIMIZATION-TASKS-20261211.md` 的 T 系列逐项核对残留面后施工。
+
+### 一、T-30 第二段：`04-terminal-ws.js` 拆到底（3,723 → 323 行）
+
+第一段只迁走了记忆页函数（`9cd4c33`），文件仍 3,723 行且名实不符（真终端只有头 101 行）。
+本段按注释分节整段迁出，**旧行零丢失**（多重集比对 `missing=0`）：
+
+| 分片 | 行数 | 来源分节 |
+|---|---|---|
+| `04-terminal-ws.js` | 323 | 终端 WS 段（1–101）+ **各页顶层状态声明原位** |
+| `21-chat-page.js` | 368 | `openChatSession…` / CloudCLI 直达 / 文末会话导出段 |
+| `22-skill-center.js` | 1,696 | 技能中心（目录/商店/参考情报/调用记录/权重榜/预算） |
+| `23-kb-ports.js` | 176 | 知识库中心 + 端口 + S2 扫描 |
+| `24-collab-tasks.js` | 1,181 | S3 协同 DAG + S4 定时任务入口 |
+
+**一次被闸门拦下的错误做法（留痕）**：第一版把顶层 `let/const` 连同函数一起迁到新分片，
+`test_tdz_order` 立刻报 **47 处 TDZ 风险**（`hub.js:5787 经 initSidebar() 读到 'MV_VERDICT' 但声明在 :9634` 等）——
+`initSidebar()` 在加载期同步读这些状态，声明晚于调用点就是 ReferenceError。改为
+**声明留 04 原位、只迁函数**（与第一段 `20-memory-page.js` 已验证口径一致），闸门复跑全绿。
+拆完后 04 的职责变成「终端 + 全站状态声明的单一存放点」，DESIGN 分片口径 17 → 21。
+
+同步面（改结构必须同批改的消费方，共 17 个测试文件 + 4 个闸门 + 2 份文档）：
+`test_ls_guard` 清单、`test_frontend_budget`（分片预算 17→21、产物预算 781,000→783,000，实测 781,906B）、
+`templates/index.html` 的**符号阶梯按新拼接序重排**（`test_hubjs_split.TestLadder` 逐项核序）、
+`DESIGN.md` 分片数、以及 `test_center_ui_l0` / `test_skill_center_ui` / `test_collab_ui_l0` /
+`test_export_button` / `test_kb_ui` / `test_cloudcli` / `test_dispatch_handoff` / `test_sys_pages_layout` /
+`test_retry_reassign_l0` / `test_ref_card_detail_visible_l0` / `test_models_billing` /
+`test_skill_list_truncation` / `test_run_goal_source_l0` / `test_resources_ui` /
+`test_narrow_first_paint` / `test_inline_onclick_shards` / `test_md_inline` / `test_search_fuzzy` /
+`test_html_js_escape_depth` 的读取路径。
+
+### 二、T-36 收口：404 回落分支删除（不再静默换路）
+
+`18-collab.js` 里两条「生产未重启时回落旧接口」的过渡分支连同 `cbLegacySummary` 一起删除：
+
+- `cbConfirm`：`/plan/run` 404 时删掉 `dry_run` 再打 `/api/tasks/decompose` ⇒ 现在如实报错；
+- `cbLoadRunSummary`：`/summary` 缺失时前端自己拼「同形」汇总 ⇒ 现在如实显示失败。
+
+**删除判据（不是猜）**：`/api/tasks/plan/run`（`src/tasks_dag.py:1433`）与
+`/api/tasks/{run_id}/summary`（`src/tasks.py:1171`）均在役，生产 `/health` 三指纹对齐。
+留下回落的真实代价是**故障被改写**：端点真 404 时用户看到 run 起来了，卡片编辑全丢；
+而自拼汇总里 `flash` 占比用的是「模型名含 flash 子串」，与 T-15 已废弃的口径相反（第二个真相）。
+新增 `TestNoLegacyFallback` 三条反向判据 + 正对照（后端两端点真在役）。
+
+### 三、T-09 余项：回退格写明系统边界
+
+前端「回退」文本框改名 **「回退提示（写给执行者；系统只对单文件写类做快照恢复）」**。
+理由：只有单文件写类任务在开跑前做了快照（`src/dispatch_artifacts.py::snapshot_path_for`），
+软链/多文件/非写类一律 `skipped_out_of_scope`，系统不做补偿 —— 文案不写清就会被读成「失败能自动还原」。
+`TestRollbackIsHintOnly` 钉住这两个字面量。
+
+### 四、T-34 缓存轮换从「只报告」走到「真删」
+
+`refscout_base.prune_cache(apply=True)` 实测：2,986 文件 / 562,083,142 B → **394 文件 / 90 MB**
+（超龄 2,592 个，释放 468,909,746 B，`over_cap=0`）。判据是超龄 168h，删的都是可再取的抓取缓存。
+
+### 五、两项**判定为不做**（留证据，不冒充完成）
+
+| 项 | 实测 | 结论 |
+|---|---|---|
+| T-16 MCP ACL 翻默认 deny | `acl_shadow_report()`：`mode=shadow`、`total_records=0`、`no_rule_hit=0` | **insufficient**：没有任何盘点样本，翻 deny 等于盲翻，现网唯一 MCP server 会断；等 shadow 攒到真实调用再做 |
+| T-31 删除 `auth_url` 旁路 | `LINK_BYPASS_ENABLED=False`（默认关），但前端 `03-agents-cards.js:1385` 仍在消费 `auth_url`/`page_url` 帧 | **不是死代码**（默认关 ≠ 无消费者），不开删除工单 |
+
+### 六、验收与回归口径
+
+- 分段全量 L0（按字母 a–z 分 9 段，每段独立假 HOME）累计：**a–c 726 / d–h 837 / i–l 380 / m 606 / 结构面 130**，0 失败、0 非宿主跳过。
+- 分段不是选择：本 harness 每条命令都在自己的 session 里跑（`pgid == pid`），
+  `test_orphan_reap_l0::test_does_not_touch_other_parents_children` 会按判据②（`pgid == pid`）
+  把 **runner 自己** SIGTERM 掉 —— 这是**环境耦合**（普通交互 shell 里 pytest 不是组长，恒绿），
+  用 `setsid -w bash -c '…; :'` 让 runner 不是组长即可跑完整套件，不掩盖问题。
+- 另有一处**假红**同源教训：把假 HOME 放在 `/tmp` 会让 `test_localprojects` 12 例红
+  （`EXCLUDE_PATH_PREFIXES=("/tmp",)`）—— 官方口径是假 HOME 必须落在 `<真实 HOME>/hub-l0test-fixtures` 下。
+
 ## v0.13.247 — 借鉴台：跨项目「解构 → 精读 → 对标 → 落地」工作流（2026-12-13）
 
 **来源**：用户令「给 agenthub 加一个这样的工作流功能模块：分析理解评估目标项目，提炼和对比指定项目，

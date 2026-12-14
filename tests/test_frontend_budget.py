@@ -27,7 +27,8 @@ SHARDS = sorted((REPO / "static" / "hub").glob("[0-9][0-9]-*.js"))
 
 # 2026-11-12 实测：722,877 B / 317,829 B / 113,566 B
 # 2026-12-14 合并裁定：T-36 tasks SSE 前端净增 160B（实测 780160B），预算 780000→781000
-MAX_BUNDLE = 781_000
+# 2026-12-14（T-30 第二段）：04 按分节拆为 21-24 四分片，仅新增分片头注释，产物实测 781,906 B；预算随之上调并留 ~1KB 余量（纯注释增量，非功能膨胀）。
+MAX_BUNDLE = 783_000
 MAX_INDEX = 334_000
 # 2026-12-13（借鉴台）：新增分片 static/hub/19-borrow.js（16,648 B，四阶段工作流 + 列表/详情渲染），
 # 实测 762,877 B。这是**产品结构增量**（一个完整功能页），不是顺手加样式；766,000 仍留 ~3.1KB 余量。
@@ -49,7 +50,8 @@ MAX_SCRIPT_SRC = 7
 MAX_STYLESHEET = 1
 MAX_INLINE_ONCLICK = 86
 MAX_SETINTERVAL = 11   # 剥注释后的真实调用数（2026-11-12 实测 11；注释里的字样不算）
-MAX_SHARDS = 17
+# 2026-12-14（T-30 第二段）：分片 17 → 21（新增 21-chat/22-skill/23-kb/24-collab 四分片；ls_guard 清单与 DESIGN 同步）。
+MAX_SHARDS = 21
 
 
 class TestFrontendBudget(unittest.TestCase):

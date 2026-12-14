@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TPL = ROOT / "templates" / "index.html"
 CARDS = ROOT / "static" / "hub" / "03-agents-cards.js"
-WS = ROOT / "static" / "hub" / "04-terminal-ws.js"
+WS = ROOT / "static" / "hub" / "21-chat-page.js"  # T-30 第二段：对话页分节迁入 21
 POLL = ROOT / "static" / "hub" / "02-nav-and-poll.js"
 
 

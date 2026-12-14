@@ -36,7 +36,7 @@ import skill     # noqa: E402
 from fastapi import FastAPI          # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-SHARD = _REPO / "static" / "hub" / "04-terminal-ws.js"
+SHARD = _REPO / "static" / "hub" / "22-skill-center.js"  # T-30 第二段：技能分节迁入 22
 
 
 def _mk_skill(root: pathlib.Path, name: str, desc: str = "测试技能") -> pathlib.Path:

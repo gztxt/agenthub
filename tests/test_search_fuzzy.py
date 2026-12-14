@@ -175,7 +175,8 @@ class SkillFuzzySearchTest(unittest.TestCase):
         与本仓「文字存在 ≠ 已生效」（TDZ / vitals_loop / 跨档镜像）同族。
         """
         boxes = {
-            "04-terminal-ws.js": ["renderSkillList", "renderPorts", "renderSkillInvocations"],
+            "22-skill-center.js": ["renderSkillList", "renderSkillInvocations"],  # T-30 第二段
+            "23-kb-ports.js": ["renderPorts"],
             # 导航搜索框（旧 `navMatch`）已于 v0.13.206「前端瘦身」整体移除：
             # templates/index.html 不再有 navSearch 输入框，05 分片也没有对应匹配函数
             # ⇒ 这里只守命令面板（renderCmdList）。若搜索框回来，闸门要跟着回来。

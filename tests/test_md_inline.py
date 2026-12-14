@@ -168,7 +168,7 @@ class MdInlineWiringTest(unittest.TestCase):
     """接线：三个技能描述渲染点都必须用 mdInline，而不是 escapeHtml。"""
 
     SITES = [
-        ("static/hub/04-terminal-ws.js",
+        ("static/hub/22-skill-center.js",  # T-30 第二段：技能描述渲染点随技能分节迁入 22
          ["mdInline(String(s.description", "mdInline(String(x.description", "mdInline(f.descript"]),
         # MCP 工具描述（来源：MCP server 的 tools/list，同样是外部内容）
         ("static/hub/05-chat-and-history.js", ["mdInline(x.description)"]),
@@ -207,7 +207,7 @@ class MdInlineWiringTest(unittest.TestCase):
     def test_skill_center_description_uses_mdinline_not_escapehtml(self):
         """技能中心那一处是最常被看到的；逐行核对它没有退回 escapeHtml。"""
         # strip_comments 返回**字符串**；写成 [0] 会拿到第一个字符（本文件第二次踩这个）
-        src = strip_comments((_REPO / "static" / "hub" / "04-terminal-ws.js")
+        src = strip_comments((_REPO / "static" / "hub" / "22-skill-center.js")  # T-30 第二段
                             .read_text(encoding="utf-8"))
         lines = [l for l in src.split("\n")
                  if "description" in l and ("escapeHtml" in l or "mdInline" in l)]

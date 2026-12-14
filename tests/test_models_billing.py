@@ -234,7 +234,7 @@ class WiringTest(unittest.TestCase):
 
     def test_both_selects_use_label_helper(self):
         core = CORE.read_text(encoding="utf-8")
-        chat = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        chat = (_REPO / "static" / "hub" / "21-chat-page.js").read_text(encoding="utf-8")  # T-30 第二段
         self.assertIn("modelOptionLabel(mid, m)", core, "设置页没走统一 label")
         self.assertIn("modelOptionLabel(mid, m)", chat, "对话页没走统一 label")
         self.assertIn("modelConfirmPaid", core, "设置页没接确认")
@@ -242,7 +242,7 @@ class WiringTest(unittest.TestCase):
 
     def test_rollback_targets_exist(self):
         core = CORE.read_text(encoding="utf-8")
-        chat = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        chat = (_REPO / "static" / "hub" / "21-chat-page.js").read_text(encoding="utf-8")  # T-30 第二段
         self.assertRegex(chat, r"CHAT_MODEL_PREV\s*=\s*sel\.value",
                          "对话页没记录渲染后的合法值 ⇒ 取消无处可回滚")
 

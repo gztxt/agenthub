@@ -274,7 +274,7 @@ class TestFrontendSurface(unittest.TestCase):
     def setUp(self):
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
         self.boot = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
-        self.w04 = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        self.w04 = (_REPO / "static" / "hub" / "21-chat-page.js").read_text(encoding="utf-8")  # T-30 第二段
 
     def test_showdetail_hooks_cloudcli_projects(self):
         """claude 详情抽屉必须挂 loadCloudcliProjects——漏挂=面板永远不出现。"""

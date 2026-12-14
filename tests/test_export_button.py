@@ -23,7 +23,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 from _hub_extract import extract_function, read_hub   # noqa: E402
 import tiers                                          # noqa: E402
 
-SHARD = _REPO / "static" / "hub" / "04-terminal-ws.js"
+SHARD = _REPO / "static" / "hub" / "21-chat-page.js"  # T-30 第二段：导出段随 chat 分节迁入 21
 TPL = _REPO / "templates" / "index.html"
 
 

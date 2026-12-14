@@ -54,7 +54,8 @@ SHARDS_AFTER_RED = ["09-local-projects.js",
                     "16-events-panel.js",
                     "17-apps.js",   # 2026-11-25：应用页分片
                     "18-collab.js",  # 2026-11-27：协同页分片（v0.13.221 建、v0.13.222 扩）
-                    "19-borrow.js", "20-memory-page.js"]  # 2026-12-13：借鉴台分片（v0.13.247 建）
+                    "19-borrow.js", "20-memory-page.js",  # 2026-12-13：借鉴台分片（v0.13.247 建）
+                    "21-chat-page.js", "22-skill-center.js", "23-kb-ports.js", "24-collab-tasks.js"]  # 2026-12-14：T-30 第二段（04 按分节拆出）
 HUBJS = ROOT / "static" / "hub.js"   # 产物也一起纳入零丢行断言
 HUB = ROOT / "static" / "hub.js"
 TPL = ROOT / "templates" / "index.html"
@@ -304,7 +305,8 @@ class TestLsGuardStatic(unittest.TestCase):
                           "09-local-projects.js",
                           "10-github-projects.js", "11-resources.js", "12-activity.js",
                           "13-term-touch.js", "15-workbench.js",
-                          "16-events-panel.js", "17-apps.js", "18-collab.js", "19-borrow.js", "20-memory-page.js"],
+                          "16-events-panel.js", "17-apps.js", "18-collab.js", "19-borrow.js", "20-memory-page.js",
+                          "21-chat-page.js", "22-skill-center.js", "23-kb-ports.js", "24-collab-tasks.js"],
                          "分片清单变了 ⇒ 逐文件计数与红基线要一起核")
 
     def test_R1_no_bare_localStorage_in_shards(self):

@@ -21,7 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 HUB = REPO / "static" / "hub"
 CORE = HUB / "01-core-boot.js"
-TERM = HUB / "04-terminal-ws.js"
+TERM = REPO / "static" / "hub.js"  # T-30 第二段：04 只剩终端段，手工补丁扫描改合并产物全覆盖
 RES = HUB / "11-resources.js"
 SHARDS = sorted(p for p in HUB.glob("*.js") if ".bak-" not in p.name)
 

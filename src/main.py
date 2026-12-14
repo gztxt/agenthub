@@ -130,7 +130,15 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.247"
+VERSION = "0.13.248"
+# ── v0.13.248（2026-12-14）任务清单收尾：04 分片拆到底 / 回落分支删除 / 缓存轮换落地 ────
+# 根因一（自己踩的）：把顶层 let/const 连同函数一起迁出 04 ⇒ test_tdz_order 立刻报 47 处 TDZ
+#   （initSidebar() 加载期同步读 MV_VERDICT/SKILLS 等）⇒ 口径改为「声明留原位、只迁函数」。
+# 根因二（静默换路）：/plan/run 404 时回落旧 decompose、/summary 缺失时前端自拼汇总 ——
+#   端点真 404 被改写成「run 起来了但卡片编辑全丢」⇒ 删除分支，如实报错。
+# 边界（不冒充完成）：T-16 翻 ACL deny 实测 total_records=0（无样本）⇒ insufficient；
+#   T-31 auth_url 旁路默认关但前端仍在消费 ⇒ 不是死代码。T-34 轮换真删 2,592 件/468MB。
+# 文案面（T-09 余项）：回退格改名「回退提示」，写明系统只对单文件写类做快照恢复。
 # ── v0.13.247（2026-12-13）借鉴台：跨项目解构/对标/落地，全程只读 ─────────────
 # 根因一（自己踩的）：阶段记录被覆盖 —— 首版 _stage_mark 吃调用方局部字典，第二阶段写回
 #   把 survey 整条覆盖，而 stage 列仍停在 survey，阅读侧看不出丢过 ⇒ 改为从库里读、合并、写回。

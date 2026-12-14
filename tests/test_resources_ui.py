@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TPL = ROOT / "templates" / "index.html"
 RES = ROOT / "static" / "hub" / "11-resources.js"
-WS = ROOT / "static" / "hub" / "04-terminal-ws.js"
+WS = ROOT / "static" / "hub.js"  # T-30 第二段：端口函数在 23，改合并读法
 CHAT = ROOT / "static" / "hub" / "05-chat-and-history.js"
 
 

@@ -3827,10 +3827,6 @@
                           'termWriteReplay',
                           'termFindBind',
                           'termFontStep',
-                          'skillQDebounced',
-                          'renderSkillInvocations',
-                          'kbQDebounced',
-                          'dagZoom',
                           'navItemHtml',
                           'histHtml',
                           'navRow',
@@ -3852,6 +3848,11 @@
                           'cbAutoOpenRunning',
                           'startMemoryEdit',
                           'memQDebounced',
+                          /* 2026-12-14 T-30 第二段：技能/kb/协同函数迁至 22/23/24 分片（拼接末位），续排于此。 */
+                          'skillQDebounced',
+                          'renderSkillInvocations',
+                          'kbQDebounced',
+                          'dagZoom',
                           ].map(function (k) { return k + ':' + (typeof window[k] === 'function' ? 1 : 0); }).join(' ') + '\n'
           + (L.length ? '异常清单(前8):\n' + L.slice(0, 8).join('\n') : '异常清单: 无');
       }
@@ -3895,7 +3896,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=277560f3';
+      var HUB_SRC = '/static/hub.js?v=92dd3fa7';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

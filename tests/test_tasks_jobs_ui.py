@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TPL = ROOT / "templates" / "index.html"
-WS = ROOT / "static" / "hub" / "04-terminal-ws.js"
+WS = ROOT / "static" / "hub" / "24-collab-tasks.js"  # T-30 第二段（2026-12-14）：S3 协同分节迁入 24
 CHAT = ROOT / "static" / "hub" / "05-chat-and-history.js"
 
 

@@ -16,7 +16,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TM = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
-JS = (ROOT / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+JS = (ROOT / "static" / "hub" / "22-skill-center.js").read_text(encoding="utf-8")  # T-30 第二段：ref 渲染在技能分节
 
 
 class TestDetailPrecedesList(unittest.TestCase):

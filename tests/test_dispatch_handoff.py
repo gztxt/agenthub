@@ -24,7 +24,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 from _hub_extract import extract_function, read_hub   # noqa: E402
 import tiers                                          # noqa: E402
 
-SHARD = _REPO / "static" / "hub" / "04-terminal-ws.js"
+SHARD = _REPO / "static" / "hub" / "24-collab-tasks.js"  # T-30 第二段：handoffText 在协同分节
 TPL = _REPO / "templates" / "index.html"
 
 

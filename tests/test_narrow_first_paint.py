@@ -326,6 +326,6 @@ class NarrowCollabLayoutTest(unittest.TestCase):
                       "窄屏要隐掉 agent/模型/run_id，否则 meta 撑成 11 行")
 
     def test_long_stop_reason_is_trimmed(self):
-        js = (_REPO / "static" / "hub" / "04-terminal-ws.js").read_text(encoding="utf-8")
+        js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并读法
         self.assertIn("String(r.stop_reason).slice(0, 24)", js,
                       "stop_reason 可能是整段报错，不截断会把 meta 撑成 200px 高")

@@ -43,7 +43,7 @@ sys.path.insert(0, str(_REPO / "src"))
 sys.path.insert(0, str(_REPO / "tests"))
 from _js_min import strip_comments  # noqa: E402
 
-TERM = _REPO / "static" / "hub" / "04-terminal-ws.js"
+TERM = _REPO / "static" / "hub" / "24-collab-tasks.js"  # T-30 第二段：renderTaskTable/renderDag 在 24
 CHATHIST = _REPO / "static" / "hub" / "05-chat-and-history.js"
 TASKS_PY = _REPO / "src" / "tasks.py"
 # 片3 文件级拆分：tid 生成与 _validate_dag 都在 tasks_dag

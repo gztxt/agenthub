@@ -20,7 +20,7 @@ import unittest
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 INDEX = _REPO / "templates" / "index.html"
-HUBJS = _REPO / "static" / "hub" / "04-terminal-ws.js"
+HUBJS = _REPO / "static" / "hub" / "22-skill-center.js"  # T-30 第二段（2026-12-14）：技能中心分节迁入 22
 CORE = _REPO / "static" / "hub" / "01-core-boot.js"
 
 HTML = INDEX.read_text(encoding="utf-8")

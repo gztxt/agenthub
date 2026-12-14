@@ -21,7 +21,11 @@ import unittest
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parents[1] / "static" / "hub.js"
-SRC = HUB.read_text(encoding="utf-8")
+# T-30 第二段（2026-12-14）：原来读 04 分片（当时 04 里混着 chat/技能/kb/任务各页）。
+# 拆分后这些函数分居 03/04/06/21-24，判据仍要覆盖**整个拼接面**（termOpenChip 在 03、
+# 焦点监听器在 06），所以按 build_hubjs.sh 的口径现场拼接分片，而不是只取某一片。
+SRC = "".join((HUB.parent / "hub" / n).read_text(encoding="utf-8")
+              for n in sorted(p.name for p in (HUB.parent / "hub").glob("[0-9][0-9]-*.js")))
 
 
 def _lines(pattern):
@@ -81,19 +85,27 @@ class TestKeyGuard(unittest.TestCase):
         # 也注册了一个，且它所在的分片排序在前 ⇒ `SRC.find` 会先命中它，
         # 拿到的 body 里自然没有 `if (editing) return`，护栏就假红了 —— 实测踩到）。
         # 判据改成**身份**：认那个调用 keyTargetIsEditing 的焦点策略监听器。
+        # T-30 第二段（2026-12-14）：判据改成「第一个**含守卫**的 keydown 监听器，
+        # 截到下一处 addEventListener 开头」。原来对每个候选都先找「下一次 addEventListener」
+        # 再判断含不含守卫 —— 而拼接后首个候选（Tab 焦点环，在 01/03）到下一次
+        # addEventListener 之间有 106KB，它含 keyTargetIsEditing 只是**顺带**含
+        # ⇒ body 取成了 10 万字符的大段，`if (editing) return` 与 Esc 判据双双失配。
+        # 现在按形态选中那个监听器，再截断（与产物时期的切法等价）。
         self.body = ""
-        for m in re.finditer(r"document\.addEventListener\('keydown'", SRC):
-            tail = SRC[m.start():]
-            # 先切到「下一处 keydown 监听」之前，再找收尾 —— 否则捕获阶段那个
-            # 以 `}, true);` 结尾的监听器（v0.13.186 的 ⌘K）会被一起吞进来，
-            # 于是"Ctrl+K 不许出现在受限监听器里"这条判据永远为假红。
-            nxt = tail.find("document.addEventListener", 10)
-            if nxt > 0:
-                tail = tail[:nxt]
-            body = tail                      # 到这里只剩一个监听器
-            if "keyTargetIsEditing" in body:
-                self.body = body
-                break
+        starts = [m.start() for m in re.finditer(r"document\.addEventListener\(", SRC)]
+        # 判据是**形态**而不是「提到了 keyTargetIsEditing」：06 里有两个监听器都碰它 ——
+        # 终端按键投递那个写的是 `if (keyTargetIsEditing(e)) return;`（单行谓词），
+        # 焦点策略那个写的是 `const editing = keyTargetIsEditing(e);` + `if (editing) return`。
+        # 本类测的是后者，所以按 `const editing =` 选中，再截到下一个监听器开头。
+        pat = re.compile(r"document\.addEventListener\('keydown', e => \{\s*const editing = keyTargetIsEditing\(e\);")
+        m = pat.search(SRC)
+        self.assertIsNotNone(m, "带 `const editing = keyTargetIsEditing(e)` 的全局 keydown 处理器找不到了")
+        if m:
+            nxt = next((s for s in starts if s > m.start()), len(SRC))
+            self.body = SRC[m.start():nxt]   # 到这里只剩一个监听器
+        # T-30 第二段（2026-12-14）之前这里靠「找下一个 addEventListener」切片，读的是
+        # 当时的 04 分片；拆分后拼接面里前置候选（终端 Ctrl+F 查找）到下一次
+        # addEventListener 之间有 88KB 函数定义，守卫只是被顺手包进去 ⇒ 会误选。
         self.assertNotEqual(self.body, "", "带 keyTargetIsEditing 的全局 keydown 处理器找不到了")
 
     def test_predicate_defined(self):

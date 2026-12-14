@@ -23,7 +23,7 @@ import unittest
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 RUNLOG = _REPO / "src" / "runlog.py"
-TERMINAL = _REPO / "static" / "hub" / "04-terminal-ws.js"
+TERMINAL = _REPO / "static" / "hub" / "22-skill-center.js"  # T-30 第二段（2026-12-14）：技能分节迁入 22
 SKILL_USAGE = _REPO / "src" / "skill_usage.py"
 
 RUNLOG_SRC = RUNLOG.read_text(encoding="utf-8")

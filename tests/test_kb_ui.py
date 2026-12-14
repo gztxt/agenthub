@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TPL = ROOT / "templates" / "index.html"
-WS = ROOT / "static" / "hub" / "04-terminal-ws.js"
+WS = ROOT / "static" / "hub" / "23-kb-ports.js"  # T-30 第二段：kb 分节迁入 23
 
 
 class TestKbUi(unittest.TestCase):

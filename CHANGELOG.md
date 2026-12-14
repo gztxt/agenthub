@@ -1,3 +1,71 @@
+## v0.13.249 — 静默失效收口：opencode 原生界面起法 + pytest 19 条假红（2026-12-14）
+
+**来源**：用户令「继续做（按收益）」，修两个本轮全量盘点实测出来的在役缺陷。
+
+### 一、opencode 原生界面在 v2.5.0 下点开必报错（在役静默失效）
+
+**症状链**：hub 卡片「启动原生界面」→ `ERROR Unrecognized flag: --hostname in command opencode`
+（`web` 在 v2 已不是子命令，整条被当顶层参数）。
+
+**为什么 ac6f847 那种「把 web 改成 serve」的改法不够**（实测三档）：
+| 起法 | 结果 |
+|---|---|
+| `opencode web --hostname 0.0.0.0 --port 4096` | `Unrecognized flag: --hostname`（必失败） |
+| `opencode serve --hostname 0.0.0.0 --port 4096` | 能起（banner `listening on http://0.0.0.0:4120`），但**口令每次随机**、只印横幅 |
+| 同上 + `OPENCODE_SERVER_PASSWORD=<固定>` | 能起且 Basic 可用（`opencode:<pw>` = 200 / `hub:<pw>` = 401） |
+
+⇒ 只改子命令名会让「进程起来了、界面仍 401」，只是把可见报错换成隐形白屏。
+
+**修法三处**：
+1. 新增 `scripts/opencode-ui-start.sh`：口令文件 `~/.config/opencode-ui.secret`（0600，不落 git，
+   首次生成）→ 导出 `OPENCODE_SERVER_PASSWORD` → `serve --hostname 0.0.0.0 --port 4096`
+   → **自证**（首页 200 **且** Basic 打 `/api/info` 200），失败非零退出。
+2. `capabilities.UI_RECIPES["opencode"]`：起法改 `/bin/bash <脚本>`；
+   并补 `bind: "0.0.0.0"` —— 起法从「命令行带监听旗标」变成「脚本式」后，
+   `_start_binds_wide()` 读不到旗标，不声明就会退回运行时探测，而按需 agent 停着是常态
+   ⇒ 桥永久锁回环（与 PT-20261102 同形态）。
+3. `profiles` opencode 卡：`bridge_secret` 指向同一口令文件、`bridge_basic_user="opencode"`，
+   detect 正则与 desc 同步改 serve。
+
+**实测证据**（`work/verify_opencode_bridge.py`，一次性探针）：
+```
+直连 /api/info = 401  {"_tag":"UnauthorizedError","message":"Authentication required"}
+经桥 /api/info = 200  {"version":"2.5.0","pid":684905,...}
+判据: 直连401=True / 经桥200=True / 真上游 version=2.5.0   → PASS
+```
+另：`scripts/opencode-ui-start.sh` 首跑输出 `ready on http://127.0.0.1:4096`，rc=0；
+`:4096` 监听 `0.0.0.0`，无口令 401、带口令 200。
+
+### 二、`pytest tests/` 直通档 19 条假红（环境串味）
+
+**病根**：生产 unit 设 `Environment=MODELCFG_WRITER=magpie`，hub 拉起的一切 shell 都在该
+cgroup 内 ⇒ 从这里跑 `venv/bin/python -m pytest tests/` 会继承 magpie；而
+`tests/test_modelcfg.py` 的 134 条断言的是 **hub 写手**行为（备份、原子写、surgical JSON、undo）
+⇒ 成批红。`scripts/run_tier.py:477` 早就 pop 了它，但**pytest 直通档没有任何闸门** ——
+同一批假红在历史台账里被记成「既存红灯」至少两次。
+
+**修法**：`tests/conftest.py` 顶部 `os.environ.pop("MODELCFG_WRITER", None)`
+（与 run_tier 同一取舍：测试是进程内跑的，pop 后不还原不影响调用者）。
+
+**红向自证**：`MODELCFG_WRITER=magpie` 仍在环境里时，
+`pytest tests/test_modelcfg.py` → **134 passed**（修前 19 failed）。
+
+### 三、验收
+
+| 项 | 结果 |
+|---|---|
+| 全量 `pytest tests/ --ignore=tests/e2e` | **5004 passed / 1 skipped / 0 failed**（修前 19 failed） |
+| 受影响 5 个测试文件单独跑 | 85 passed（embed_keys 37 / ondemand 19 / matrix 13 / ui_sso 9 / scroll 7） |
+| 版本钉 | `test_term_scroll_sensitivity` 跟到 0.13.249，关键词 `opencode / serve / 口令 / 串味 / MODELCFG_WRITER` |
+| 桥的监听面 | `listen_host_for_browser` = `0.0.0.0`、`listen_host_for(start)` = `0.0.0.0`（两处都实测） |
+
+### 四、诚实边界
+
+- opencode Web UI 的鉴权仍是**上游 Basic**（浏览器首帧会弹一次原生认证框），
+  没做成 hub 单点登录 —— 与 proxy-panel 同一形态，不冒充「一套登录」。
+- 卡片拉起走的是 `POST /api/agents/{id}/ui-start`（需 hub 登录），本轮用脚本 + 桥两层
+  分别实跑，**未通过浏览器端到端点一次**（本会话 `term_sessions=1`，没有可用的浏览器侧登录态）。
+
 ## v0.13.248 — 任务清单收尾：T-30 第二段（04 拆完）/ T-36 回落分支删除 / T-09 文案边界 / T-34 缓存轮换落地（2026-12-14）
 
 **来源**：用户令「检索 agenthub 项目未完成的任务，继续执行所有任务」。按

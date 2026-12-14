@@ -130,14 +130,22 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.248"
-# ── v0.13.248（2026-12-14）任务清单收尾：04 分片拆到底 / 回落分支删除 / 缓存轮换落地 ────
-# 根因一（自己踩的）：把顶层 let/const 连同函数一起迁出 04 ⇒ test_tdz_order 立刻报 47 处 TDZ
-#   （initSidebar() 加载期同步读 MV_VERDICT/SKILLS 等）⇒ 口径改为「声明留原位、只迁函数」。
-# 根因二（静默换路）：/plan/run 404 时回落旧 decompose、/summary 缺失时前端自拼汇总 ——
-#   端点真 404 被改写成「run 起来了但卡片编辑全丢」⇒ 删除分支，如实报错。
-# 边界（不冒充完成）：T-16 翻 ACL deny 实测 total_records=0（无样本）⇒ insufficient；
-#   T-31 auth_url 旁路默认关但前端仍在消费 ⇒ 不是死代码。T-34 轮换真删 2,592 件/468MB。
+VERSION = "0.13.249"
+# ── v0.13.249（2026-12-14）静默失效收口：opencode 原生界面 + 测试环境串味 ────────────
+# 根因一（在役静默失效）：opencode 升 v2.5.0 后卡片起法仍写 `opencode web` ⇒ 点「启动原生界面」
+#   必报 `Unrecognized flag: --hostname`（`web` 不是子命令，整条当顶层参数）。ac6f847 只把
+#   子命令名换成 `serve`，**仍不能起**：v2 `serve` 强制要服务端口令且默认每次随机生成、
+#   只印横幅 ⇒ 桥代发不了，嵌页稳定 401、重启即失效。修法＝起法改脚本
+#   `scripts/opencode-ui-start.sh`（固定口令文件 0600 + 显式导出 + 起后自证），
+#   桥侧配 `bridge_secret` / `bridge_basic_user=opencode`（v2 的 Basic 用户名固定 opencode），
+#   并在 `start` 上加 `bind: 0.0.0.0`（起法改成 bash 脚本后 cmd 里看不到监听旗标，
+#   不声明会让桥退回运行时探测 ⇒ 停着时永久锁回环）。
+# 根因二（19 条假红）：生产 unit 设 `MODELCFG_WRITER=magpie`，hub 拉起的 shell 全在该
+#   cgroup 内 ⇒ 裸跑 `pytest tests/` 继承到 magpie，而 test_modelcfg 的 134 条断言的是
+#   **hub 写手**行为 ⇒ 成批红。run_tier.py 早已 pop，pytest 直通档没有 ⇒ 同一批假红
+#   在历史台账里被反复记成「既存红灯」。修法＝tests/conftest.py 加同一 pop。
+# 边界（不冒充完成）：opencode 的 Web UI 鉴权仍是上游 Basic（浏览器会在首帧弹一次
+#   原生认证框），未做成 hub 单点登录 —— 与 proxy-panel 同一形态，如实标注。
 # 文案面（T-09 余项）：回退格改名「回退提示」，写明系统只对单文件写类做快照恢复。
 # ── v0.13.247（2026-12-13）借鉴台：跨项目解构/对标/落地，全程只读 ─────────────
 # 根因一（自己踩的）：阶段记录被覆盖 —— 首版 _stage_mark 吃调用方局部字典，第二阶段写回

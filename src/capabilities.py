@@ -66,10 +66,25 @@ UI_RECIPES: Dict[str, dict] = {
                  "start": {"unit": "QoderWake"}, "label": "Qoder"},
     # opencode 是唯一「cmd 式」拉起（无 systemd unit）。绑 0.0.0.0 与 pi-web 同口径：
     # LAN/Tailscale 访问 hub 时前端 lanUrl 会把 127.0.0.1 换成当前主机名。
+    #
+    # ⚠️ 2026-12-14 修（本条 2026-12-10 ac6f847 只把 `web` 换成 `serve`，仍然不能起）：
+    #   本机 opencode 已升 v2.5.0，起 v2 原生界面有两件事必须一起做，改子命令名解决不了：
+    #   ① 子命令是 `serve`（v2 没有 `web`；实测 `opencode web --hostname …` 报
+    #      `Unrecognized flag: --hostname` —— 因为 `web` 不算子命令，整条被当顶层参数）。
+    #   ② v2 `serve` **强制要服务端口令**，默认每次启动随机生成、只印横幅 ⇒ 嵌页稳定 401，
+    #      重启一次就失效（2026-12-10 快照实测 `OPENCODE_SERVER_PASSWORD=` 空值无效）。
+    #   ⇒ 起法改成脚本 `scripts/opencode-ui-start.sh`：固定口令文件 + 显式导出 +
+    #      起后自证（首页 200 且 Basic 打 `/api/info` 200），失败非零退出而不是留个空覆盖层。
+    #   `--hostname/--port` 仍是 serve 的合法旗标（实测 banner `listening on http://0.0.0.0:4120`），
+    #   脚本里带同样两个值，所以 `_start_binds_wide()` 的监听面判定不变。
+    #   ⚠️ 但起法改成 `/bin/bash <脚本>` 后，cmd 里**看不到** `--hostname 0.0.0.0` 了
+    #   ⇒ 必须用 `bind` 静态声明监听面，否则桥会退回"此刻连不连得上"的运行时探测，
+    #   而按需 agent 停着是常态 ⇒ 桥永久锁回环（PT-20261102 的同一形态）。
     "opencode": {"url": "http://127.0.0.1:4096", "port": 4096,
-                 "start": {"cmd": ["opencode", "web", "--hostname", "0.0.0.0",
-                                   "--port", "4096"],
-                           "cwd": "/fs/1000/ftp/技术文档", "port": 4096},
+                 "start": {"cmd": ["/bin/bash",
+                                   "/fs/1000/ftp/技术文档/agenthub/scripts/opencode-ui-start.sh"],
+                           "cwd": "/fs/1000/ftp/技术文档", "port": 4096,
+                           "bind": "0.0.0.0"},
                  "label": "OpenCode"},
     # zcode（2026-10-25 实测 + 官方文档核对）：官方 CLI **发行包**自带 Web 模式
     # `zcode --web`（README：Web client + Agent 一个命令，默认 127.0.0.1、自动选端口）。

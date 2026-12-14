@@ -346,13 +346,17 @@ class TestListenHost(unittest.TestCase):
 
     def test_start_cmd_wide_host_binds_wide(self):
         # opencode / zcode / reasonix：画像声明 127.0.0.1，起法却 --host 0.0.0.0
+        # 2026-12-14：opencode 的起法改成 bash 脚本（v2 serve 需要一个跨重启稳定的
+        # 服务端口令，否则桥代发不了、嵌页 401），cmd 里不再出现 `--hostname 0.0.0.0`
+        # ⇒ 由 `bind` 静态声明承担同一职责（不声明会让桥退回运行时探测，
+        # 按需 agent 停着时永久锁回环）。两形态在这里都钉住。
         self._probe(False)
-        for cmd in (["opencode", "web", "--hostname", "0.0.0.0", "--port", "4096"],
-                    ["node", "z.mjs", "--web", "--host", "0.0.0.0"],
-                    ["reasonix", "web", "--addr", "0.0.0.0:8787"]):
+        for cmd, bind in ((["/bin/bash", "/x/opencode-ui-start.sh"], "0.0.0.0"),
+                          (["node", "z.mjs", "--web", "--host", "0.0.0.0"], ""),
+                          (["reasonix", "web", "--addr", "0.0.0.0:8787"], "")):
             self.assertEqual(
                 embed_proxy.listen_host_for(4096, "0.0.0.0", upstream_host="127.0.0.1",
-                                            start={"cmd": cmd}),
+                                            start={"cmd": cmd, "bind": bind}),
                 "0.0.0.0", cmd)
 
     def test_unit_declared_bind_binds_wide_even_if_down(self):

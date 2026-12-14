@@ -645,18 +645,31 @@ PROFILES: List[dict] = [
              "长驻且 hub 无登记）；CLI qodercli（v1.1.65）终端按需拉起；"
              "云端 agent API 走 openapi.qoder.sh"},
 
-    # opencode：上游自带 Web 界面（`opencode web`），但此前只有 B 档动态终端卡
+    # opencode：上游自带 Web 界面（v1 是 `opencode web`，**v2 是 `opencode serve`**），但此前只有 B 档动态终端卡
     # （ui 硬编码 None）⇒ 卡片上没有原生界面按钮（2026-10-25 用户报障
     # 「应该是有原生界面的都要显示原生界面按钮」横扫时补登）。改为静态卡：
     # ui/port 钉 :4096（命令见 UI_START，绑定 0.0.0.0 与 pi-web 同口径）。
     # 动态卡由 covered 机制压掉（id/cli 同名）。
+    #
+    # ⚠️ 2026-12-14 修（ac6f847 只改子命令名，界面仍然打不开）：
+    #   ① `web` → `serve` 这一半是对的，但仅此不够 —— v2 `serve` 强制要服务端口令，
+    #      默认每次启动**随机生成**（`OPENCODE_SERVER_PASSWORD=` 空值无效，2026-12-10 实测），
+    #      只印在启动横幅 ⇒ 桥代发不了、嵌页稳定 401，重启一次就失效。
+    #   ② 起法改为 `scripts/opencode-ui-start.sh`：固定口令文件（0600，不落 git）
+    #      + 显式导出 + 起后自证（首页 200 且 Basic 打 /api/info 200）。
+    #   ③ 桥侧配对：`bridge_secret` 指向同一口令文件、`bridge_basic_user="opencode"`
+    #      （v2 的 Basic 用户名固定 opencode；实测 `opencode:<pw>`=200、`hub:<pw>`=401）。
+    #      这也是「所有原生界面复用 hub 登录」这批的同一模式（proxy-panel/pi 同构）。
     {"id": "opencode", "name": "OpenCode", "kind": "agent",
-     "detect": {"proc": [r"(^|/)opencode( |$)", r"opencode web"]},
+     "detect": {"proc": [r"(^|/)opencode( |$)", r"opencode serve"]},
      "cli": "opencode", "port": 4096, "ui": "http://127.0.0.1:4096",
+     "bridge_secret": os.path.expanduser("~/.config/opencode-ui.secret"),
+     "bridge_basic_user": "opencode",
      "terminal": {"cmd": "opencode", "cwd": "/fs/1000/ftp/技术文档"},
      "chat": None,
-     "desc": "OpenCode：TUI 终端按需拉起；原生 Web 界面 :4096 由卡片「启动原生界面」"
-             "按需起（`opencode web --hostname 0.0.0.0 --port 4096`，不长驻）"},
+     "desc": "OpenCode v2.5.0：TUI 终端按需拉起；原生 Web 界面 :4096 由卡片「启动原生界面」"
+             "按需起（`opencode serve --hostname 0.0.0.0 --port 4096`，服务端口令取自"
+             " `~/.config/opencode-ui.secret`，不长驻）；默认模型走本机 magpie 网关 :3425"},
 
     # PicoClaw（2026-11-24 用户令接入）：Go 写的超轻量 Agent（Sipeed，MIT），
     # 本机安装态 /vol1/tools/picoclaw-0.3.1（`~/.local/bin/picoclaw` 软链，免 sudo 自更新），

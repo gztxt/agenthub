@@ -3293,8 +3293,15 @@ function termHealBlank(force) {
    ⚠️ 为什么不一刀切对所有 agent 都做：claude / opencode / jcode 虽也发 `?1049h`，但每帧
    整屏重画（cursor home + 全量帧）或走行内输出 ⇒ 自己就会补上；对它们发 resize 只会让
    scrollback 重新折行、凭空多出一次重排。名单只收「差分渲染」这一类。
-   新增这类 agent 时：先确认它只重画变化行（`?2026h` 同步块里只有少数行），再加进来。 */
-const TERM_ALT_DIFF_AGENTS = ['dsh'];
+   新增这类 agent 时：先确认它只重画变化行（`?2026h` 同步块里只有少数行），再加进来。
+   2026-12-15 增 freehand：prompt_toolkit `full_screen=log is not None`
+   （freehand/tui.py:765、1521，ui.py:1652 手写 ?1049h、1674 结束才退出），渲染器只重画
+   变化行，与 dsh 同类。实测两轮交互：启动 2× ?1049h（信任菜单＋主界面）＋鼠标
+   1000/1003，轮内零备用屏进出、零整屏重画 ⇒ 「页面无法滚动」是全屏 TUI 的固有形态
+   （备用屏按设计无 scrollback，滚轮被鼠标协议送给 app），**不是本名单能治的**；
+   本条只治该类在重连/刷新回放后「清过屏＋64KB 尾巴半屏」的空白（强制整屏重建）。
+   滚动诉求的出口是 freehand 自有 web 界面或行内（非全屏）输出，另行裁定。 */
+const TERM_ALT_DIFF_AGENTS = ['dsh', 'freehand'];
 function termAltAgent(agent) {
   return !!agent && TERM_ALT_DIFF_AGENTS.indexOf(String(agent)) >= 0;
 }

@@ -66,6 +66,8 @@ class TestAltDiffAgentForceRepaint(unittest.TestCase):
         self.assertIsNotNone(m, "TERM_ALT_DIFF_AGENTS 名单不在")
         names = re.findall(r"'([^']+)'", m.group(1))
         self.assertIn("dsh", names)
+        # freehand（2026-12-15）：prompt_toolkit full_screen 差分渲染（tui.py:765 full_screen=log is not None），与 dsh 同类
+        self.assertIn("freehand", names)
         # 这几个虽也发 ?1049h，但每帧整屏重画 / 走行内输出，不该被 resize 打扰
         for other in ("claude", "codex", "opencode", "shell"):
             self.assertNotIn(other, names)

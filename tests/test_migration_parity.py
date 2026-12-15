@@ -62,7 +62,10 @@ class MigrationParityTest(unittest.TestCase):
         self.assertIn("magpie-memory", names)
         ekko = next(s for s in lib["mcp"] if s.get("name") == "ekko-studio-use")
         self.assertTrue(ekko.get("local"), "the hub's MCP server must stay local")
-        self.assertEqual(ekko.get("agents"), ["hermes"])
+        # 2026-12-15：hub MCP 的暴露面从 hermes 单点扩到 agy/hermes/qwen
+        # （magpie/library.json mtime 2026-12-15 00:08，agy 二进制已在 ~/.local/bin）。
+        # 这里仍钉死整张名单：迁移对账用例的价值就是「谁动了暴露面立刻可见」。
+        self.assertEqual(ekko.get("agents"), ["agy", "hermes", "qwen"])
 
     @tiers.host_only
     def test_hub_chat_archive_shape(self):

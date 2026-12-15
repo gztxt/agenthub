@@ -74,7 +74,13 @@ class TestReapOrphans(unittest.TestCase):
         """只碰自己的子进程 —— 传一个不是自己 pid 的父进程号，必须一个都不杀。"""
         p = self._track(_spawn_sleeper())
         time.sleep(0.3)
-        killed = cli.reap_orphans(os.getppid(), min_age_s=0.0)
+        # 不许传 os.getppid()（测试进程的真父 pid）：交互 shell 的 job control /
+        # 流水线里测试进程常是进程组长（pgrp==pid），真父下按三判据枚举会把测试
+        # 进程自己（乃至同壳下其它组长兄弟进程）SIGTERM——2026-12-15 实测：
+        # `run_tests | tee` 时日志停在下一行前、进程 exit 143，无任何失败输出。
+        # 改用另一个无关的活进程当"别的父"：它名下没有子进程，断言不变。
+        other_parent = self._track(_spawn_sleeper())
+        killed = cli.reap_orphans(other_parent.pid, min_age_s=0.0)
         self.assertNotIn(p.pid, killed)
         self.assertTrue(_alive(p.pid))
 

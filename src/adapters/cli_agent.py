@@ -445,7 +445,9 @@ def reap_orphans(parent_pid: int, min_age_s: float = REAP_MIN_AGE_S,
                 age = uptime - ticks / os.sysconf("SC_CLK_TCK")
             except Exception:  # noqa: BLE001 — 进程在枚举期间消失是常态
                 continue
-            if ppid != parent_pid or pgrp != pid or (now and age < min_age_s):
+            # pid==自身必须排除：调用方若误传祖先 pid（如测试传 getppid），
+            # 且调用方恰是进程组长时三判据全中 ⇒ 回收器自杀（2026-12-15 实测）。
+            if ppid != parent_pid or pgrp != pid or pid == os.getpid() or (now and age < min_age_s):
                 continue
             try:
                 os.killpg(pgrp, signal.SIGTERM)

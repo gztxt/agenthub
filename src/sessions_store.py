@@ -208,8 +208,17 @@ def _t_jsonl_dir(kind: str, projects_dir: Path, cwd: str, limit: int, t0: float,
         if qoder:                       # qoder 实测有 last-prompt 行（取的就是用户自己那句）
             title = next((d.get("lastPrompt", "") for d in objs if d.get("type") == "last-prompt"), "")
         title = title or _first_user_text(objs)
-        items.append({"agent": kind, "id": p.stem, "title": mask_title(title) or "未命名会话",
-                      "ts": int(p.stat().st_mtime), "msgs": None, "cwd": _cwd_of_records(objs) or cwd})
+        rec_cwd = _cwd_of_records(objs)
+        item = {"agent": kind, "id": p.stem, "title": mask_title(title) or "未命名会话",
+                "ts": int(p.stat().st_mtime), "msgs": None, "cwd": rec_cwd or cwd}
+        # 过滤必须在 limit 窗口之前：2026-12-15 实测 /tmp 临时会话（skillopt_sleep_*）
+        # 占满按 mtime 排序的前 48 名，先取窗后过滤时真实会话一条剩不下（见
+        # list_history 的扩窗兜底，那是给其它扫描器的）。判据与 _filter_history_items 同口径。
+        if _is_subagent_session(item):
+            continue
+        if rec_cwd and _is_temp_path(rec_cwd) and not _same_workspace(rec_cwd, cwd):
+            continue
+        items.append(item)
         if len(items) >= limit:
             break
     return items, ""
@@ -1188,13 +1197,21 @@ def list_history(agent_id: str, cwd: str, limit: int = 3) -> dict:
     # （实测 jcode limit=8 只回 7，limit=5 恰好够所以看着正常）。这里不足时用上限 20
     # 重取一次再过滤——只扩窗，不改过滤判据、不改排序。
     if len(items) < limit:
-        try:
-            wide, note2 = st["fn"](cwd, 20, time.time())
+        # 20 不够再扩 100：2026-12-15 claude 临时会话占时间序前 48 名，单扩到 20 仍为空。
+        # (_t_jsonl_dir 已把过滤前置到取窗之前，此处是其它扫描器的兜底；再往上扩会让
+        # 无硬预算的扫描器每次缓存过期都全量扫，故只到 100。)
+        for wide_limit in (20, 100):
+            if wide_limit <= limit:
+                continue
+            try:
+                wide, note2 = st["fn"](cwd, wide_limit, time.time())
+            except Exception:  # noqa: BLE001 — 扩窗失败不改变原结果
+                break
             wide = _filter_history_items(wide, cwd)
             if len(wide) > len(items):
                 items, note = wide, note2
-        except Exception as e:  # noqa: BLE001 — 扩窗失败不改变原结果
-            _ = e
+            if len(items) >= limit:
+                break
     items.sort(key=lambda x: x.get("ts") or 0, reverse=True)
     out = {"items": items[:limit], "cwd": cwd, "note": note}
     _CACHE[key] = (time.time(), out)

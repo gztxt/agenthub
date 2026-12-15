@@ -42,7 +42,14 @@ class TestStaticProfilesDeclareCapability(unittest.TestCase):
 
     def test_tui_only_set_only_contains_known_agents(self):
         """声明是按 id 做的，静态卡与 CLI_ALIASES 动态卡共用同一份声明。"""
-        ids = {p["id"] for p in _static_agents()} | set(profiles.CLI_ALIASES)
+        # 签名表（agent_signatures.json）注册的卡（如 freehand）同样是已知 agent：
+        # 2026-12-15 freehand 在此红过 —— 集合漏算签名表 id，把合法声明误报成过期。
+        sig_ids = set()
+        try:
+            sig_ids = {s["id"] for s in agentscan.signatures()}
+        except Exception:
+            pass
+        ids = {p["id"] for p in _static_agents()} | set(profiles.CLI_ALIASES) | sig_ids
         stale = capabilities.UI_TUI_ONLY - ids
         self.assertFalse(stale, "UI_TUI_ONLY 里有已不存在的 agent（删卡后没清声明）：%s" % stale)
 
@@ -210,3 +217,50 @@ class TestSpawnEnv(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAcpAdapterState(unittest.TestCase):
+    """ACP 适配器第二道闸（2026-12-15，判例 agent-knowledge/902）：
+
+    扫描侧 agentscan 已拒注册；capabilities 侧再拦一道——probe 与 state_of
+    都不许把 ACP 适配器判成 tui_only。freehand 同轮补显式 TUI-only 声明。
+    """
+
+    def _fake_cli(self, tmp: str, name: str, output: str) -> str:
+        import os
+        path = os.path.join(tmp, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + output + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_regex_sync_with_agentscan(self):
+        samples = ["claude-agent-acp", "acp-server", "prime-agent",
+                   "An ACP-compatible coding agent powered by SDK",
+                   "supports ACP mode over stdio", "plain terminal agent"]
+        for s in samples:
+            self.assertEqual(bool(capabilities.ACP_ADAPTER.search(s)),
+                             bool(agentscan.ACP_ADAPTER.search(s)), s)
+
+    def test_state_of_acp_id_is_acp_adapter(self):
+        state, note = capabilities.state_of({"id": "claude-agent-acp", "kind": "agent"})
+        self.assertEqual(state, "acp_adapter")
+        self.assertIn("ACP", note)
+
+    def test_state_of_freehand_is_tui_only(self):
+        state, _ = capabilities.state_of({"id": "freehand", "kind": "agent"})
+        self.assertEqual(state, "tui_only")
+
+    def test_probe_web_acp_binary_wins_over_port_hint(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._fake_cli(tmp, "acp-fake", "echo 'fake serve --port 9999'")
+            state, note = capabilities.probe_web(path)
+        self.assertEqual(state, "acp_adapter", note)
+
+    def test_probe_web_plain_cli_still_tui_only(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._fake_cli(tmp, "plaincli", "echo 'usage: plaincli [options]'")
+            state, _ = capabilities.probe_web(path)
+        self.assertEqual(state, "tui_only")

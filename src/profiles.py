@@ -570,7 +570,7 @@ PROFILES: List[dict] = [
      "cli": "hermes", "port": None, "ui": None,
      "terminal": {"cmd": "hermes", "cwd": "/home/gztxt"},
      "chat": None,
-     "desc": "TUI Agent（无 Web UI/本地 API）→ 原生终端会话"},
+     "desc": "TUI Agent + 浏览器 Dashboard（`hermes dashboard` :9119）→ 原生终端会话 / 原生界面"},
     {"id": "grok", "name": "Grok CLI", "kind": "agent",
      "detect": {"proc": [r"(^|/)grok( |$)", r"(^|/)grok-native( |$)"]},
      "cli": "grok", "port": None, "ui": None,

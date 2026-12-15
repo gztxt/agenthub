@@ -81,6 +81,18 @@ AGENT_AS_TOOL = re.compile(
     r"(?i)\b(?:with|using|via|for)\s+(?:your|their|the|a|an)?\s*"
     r"(?:coding|ai|code|terminal|autonomous)[\s_-]*agents?\b")
 
+#: ACP 适配器：包名带 acp token，或自述以 ACP 为服务对象（compatible/adapter/
+#: server/protocol/stdio）⇒ 它是给 ACP 客户端当后端引擎的协议适配进程，不是可
+#: 交互的终端 Agent：stdin 上等 JSON-RPC `initialize`，PTY 里永远空白。
+#: 判例（2026-12-14）：`claude-agent-acp` 自述 "An ACP-compatible coding agent
+#: powered by the Claude Agent SDK" 命中 AGENT_WORDS 被登记成终端卡，hub PTY
+#: 拉起后 3s 零输出（直连 stdin 发 initialize 才回）。真 Agent 若只是附带支持
+#: ACP 模式、不自称 compatible/adapter，包名也不带 acp token，不受影响；
+#: 人工签名表（agent_signatures.json）仍可强制登记。
+ACP_ADAPTER = re.compile(
+    r"(?i)(^|[-_/])acp([-_/]|$)|"
+    r"\bacp\b[^.]{0,30}\b(compatible|adapter|stdio)\b")
+
 #: Tier B 的可执行名后缀：这些形状天然是服务/界面，不是终端 Agent。
 SERVICE_SUFFIX = re.compile(
     r"(?i)(-bridge|-mcp|-server|-web|-ui|-studio|-dashboard|-proxy|-gateway|-api)$")
@@ -219,6 +231,8 @@ def _looks_like_agent_pkg(meta: dict) -> bool:
     if not AGENT_WORDS.search(text):
         return False
     if NOT_AGENT_BODY.search(text):
+        return False
+    if ACP_ADAPTER.search(text):
         return False
     return not AGENT_AS_TOOL.search(text)
 

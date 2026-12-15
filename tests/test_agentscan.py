@@ -116,6 +116,32 @@ class TestClassify(_Base):
         self.assertIsNone(agentscan.classify("fast-anything", path, SIGS,
                                              prober=lambda p: ""))
 
+    def test_acp_adapter_package_is_not_an_agent(self):
+        """判例 2026-12-14：`claude-agent-acp` 是 ACP stdio 协议适配器。
+
+        自述 "An ACP-compatible coding agent powered by the Claude Agent SDK
+        (TypeScript)" 命中 AGENT_WORDS，被 Tier B 登记成终端卡；但它在 stdin
+        上等 JSON-RPC `initialize`，hub PTY 里新建会话永远空白（实测 3s 零
+        输出、直连 stdin 发 initialize 才回）。ACP_ADAPTER 必须在 Tier B 挡下它。
+        """
+        path = self.pkg(
+            "node_modules/claude-agent-acp", "claude-agent-acp",
+            "An ACP-compatible coding agent powered by the Claude Agent SDK (TypeScript)",
+            ["claude", "acp", "agent", "anthropic", "typescript", "sdk", "code"])
+        self.assertIsNone(agentscan.classify("claude-agent-acp", path, SIGS,
+                                             prober=lambda p: ""))
+
+    def test_agent_with_acp_mode_still_registers(self):
+        """正向对照：真终端 Agent 只是附带提及 ACP 模式、包名无 acp token、不自称
+        compatible/adapter ⇒ 不受 ACP_ADAPTER 误伤，仍正常登记。"""
+        path = self.pkg(
+            "node_modules/acme-term", "acme-term",
+            "Terminal coding agent with an optional ACP mode for editors.",
+            ["agent", "cli", "terminal"])
+        item = agentscan.classify("acme-term", path, SIGS, prober=lambda p: "")
+        self.assertIsNotNone(item)
+        self.assertEqual(item["id"], "acme-term")
+
     def test_real_coding_agent_package_registers(self):
         """reasonix: 'Cache-first DeepSeek coding agent for the terminal' —— 真 agent。"""
         path = self.pkg("node_modules/reasonix", "reasonix",

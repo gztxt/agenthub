@@ -147,6 +147,28 @@ UI_RECIPES: Dict[str, dict] = {
                 "url_token_log": "ui-start/nanobot.log",
                 "url_token_fmt": "{url}/#/?bootstrapSecret={token}",
                 "label": "nanobot"},
+    # hermes（2026-12-14 复核，推翻旧判「无 Web UI/本地 API」）：
+    # `hermes dashboard` 是浏览器 Web 界面（默认 :9119、`--no-open` 不自动开浏览器）；
+    # `serve` 是同一网关的无头形态（headless_backend，不开界面，不起它）。
+    # 绑回环 127.0.0.1：非回环绑定强制要 auth provider（2026-06 加固），
+    # `--insecure` 已是 NO-OP ⇒ 外网面交给 hub 桥，与 pi 同口径。
+    # web_dist 未构建时首次拉起会自己 npm 构建（慢，属一次性），故不带 `--skip-build`。
+    "hermes": {"url": "http://127.0.0.1:9119", "port": 9119,
+               "start": {"cmd": ["hermes", "dashboard", "--host", "127.0.0.1",
+                                 "--port", "9119", "--no-open"],
+                         "cwd": "/home/gztxt", "port": 9119},
+               "label": "Hermes Dashboard"},
+    # kimi（2026-12-14 复核，推翻 2026-11-04「`kimi web` 需额外装桌面端」旧判）：
+    # `kimi web` 是真 Web UI（`kimi web --help` 实测：默认端口 58627、
+    # 不带 --host 时只绑 127.0.0.1，`/` 回 200 HTML）；bearer token 是进程级
+    # 随机、只印在启动横幅 URL 的 `#token=…` 里 ⇒ 与 reasonix 同一手法，现捞。
+    # `--no-open` 必带。不带 --host 只绑回环，外网面交给 hub 桥（与 pi 同口径）。
+    "kimi": {"url": "http://127.0.0.1:58627", "port": 58627,
+             "start": {"cmd": ["kimi", "web", "--port", "58627", "--no-open"],
+                       "cwd": "/fs/1000/ftp/技术文档", "port": 58627},
+             "url_token_re": r"#token=([A-Za-z0-9_\-]{8,})",
+             "url_token_log": "ui-start/kimi.log",
+             "label": "Kimi Web"},
 }
 
 #: 探测说「疑似有界面」，但**人工判定过后不是可浏览 Web UI** 的，写在这里（带理由）。
@@ -166,9 +188,9 @@ UI_TUI_ONLY = {
     # agy（Antigravity CLI）：TUI 即原生界面，`--help` 无 serve/web 分流；
     # 模型经本机 magpie :3425（magpie agy 接线，无需 Google 登录）。
     "agy",
-    "claude", "omp", "jcode", "codex", "hermes", "grok", "cursor",
-    # ── 2026-11-04 新增（kimi-code：无 Web 原生界面，`kimi web` 需额外安装桌面端）──
-    "kimi",
+    "claude", "omp", "jcode", "codex", "grok", "cursor",
+    # hermes / kimi 曾在此（判「无 Web 界面」），2026-12-14 复核推翻：
+    # hermes 有 `dashboard` Web 界面、kimi 有 `kimi web`，均已进 UI_RECIPES。
 }
 
 #: `--help` 里出现这些词 ⇒ 疑似自带 Web 界面（足以让「没有按钮」变成显式缺口）。

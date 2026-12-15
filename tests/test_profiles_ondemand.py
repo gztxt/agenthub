@@ -137,9 +137,22 @@ class UiStartTest(unittest.TestCase):
 
     def test_tui_only_agents_have_no_start(self):
         """TUI-only agent 不得登记启动器——终端就是它们的原生界面。"""
-        for pid in ("claude", "omp", "jcode", "codex", "hermes", "grok", "cursor"):
+        # 2026-12-15：hermes 按新证据移出本清单（`hermes dashboard` 是真 Web UI :9119），
+        # 与 kimi 同批从「TUI-only」翻案，改由 test_reversed_agents_declare_start 钉住。
+        for pid in ("claude", "omp", "jcode", "codex", "grok", "cursor"):
             self.assertIsNone(profiles.ui_start_for(pid),
                               f"{pid} 没有 Web UI，不该有 UI_START")
+
+    def test_reversed_agents_declare_start(self):
+        """2026-12-14/15 复核翻案：判据是「有没有原生界面」，不是「以前怎么判」。
+
+        hermes：`hermes dashboard --host 127.0.0.1 --port 9119 --no-open`（非回环绑定
+        强制 auth provider，故只绑回环，外网面交给 hub 桥）；kimi：`kimi web --port 58627`。
+        """
+        for pid, port in (("hermes", 9119), ("kimi", 58627)):
+            st = profiles.ui_start_for(pid)
+            self.assertIsNotNone(st, f"{pid} 已复核为有 Web UI，必须能拉起")
+            self.assertEqual(st.get("port"), port, f"{pid} 的 UI_START 端口应为 {port}")
 
     def test_opencode_static_card_has_ui(self):
         """opencode 上游自带 web 界面 ⇒ 必须有原生界面入口，且压掉动态终端卡。"""

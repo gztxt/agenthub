@@ -214,7 +214,7 @@ class TestCommandPanelIdEscaped(unittest.TestCase):
     + 「委托真的存在」，而不是查某个 helper 名。
 
     可利用性：**当前不可达**（已实测）。`a.id` 两条写入路径都产不出引号：
-      · scanner.py:49 `_scan_id` → `"scan-" + sha256[:10]`（纯十六进制）
+      · scanner.py `_scan_id` → `"scan-" + slug(name) + "-" + sha256[:6]`（字符集 [a-z0-9-]）
       · main.py:833 `re.sub(r"[^a-z0-9_-]", "-", ...)` 再洗一道
     ⇒ 这条是**纵深防御**：防的是将来某个写入路径放宽字符集。
     """

@@ -1,5 +1,14 @@
 [
   {
+    "id": "freehand",
+    "display": "Freehand",
+    "names": [
+      "freehand"
+    ],
+    "verify_re": "(?i)\\bfreehand\\b",
+    "desc": "微软 AgentOpt 系列的极简 harness（freehand-ai 0.1.5，uv tool 装于 /fs/1000/ftp/技术文档/tools/freehand）；只给模型一个 bash 工具，默认走 magpie :3425 group/collab-cheap"
+  },
+  {
     "id": "zcode",
     "display": "ZCode",
     "names": ["zcode"],

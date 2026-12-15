@@ -5,7 +5,9 @@
 2. systemd user units —— 运行中服务的 ExecStart/端口解析
 3. PATH 名单化 CLI   —— 已知编码 Agent 的可执行文件探测（仅安装清单，不注册成卡片）
 
-去重 ID = 'scan-' + SHA256(name|command|port)[:10]（上游"哈希去重"语义直译）。
+去重 ID = 'scan-' + slug(name) + '-' + SHA256(name|command|port)[:6]：slug 取自
+unit 名/容器名保可读，哈希后缀保唯一；旧纯哈希 ID 在登记时由 _stale_scan_ids
+按自然键（source+command）清掉，防新旧两张卡并存（2026-12-15）。
 内置清单已覆盖的端口与 CCR/FCC 网关家族强制排除，避免双头登记。
 """
 import hashlib
@@ -80,9 +82,31 @@ def _watchlist():
 PORT_IN_TEXT = re.compile(r"(?:--port[= ]+|[:=])(\d{4,5})(?![\d])")
 
 
+def _slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", str(s or "").lower()).strip("-")[:32] or "unknown"
+
+
 def _scan_id(name: str, command: str, port) -> str:
     h = hashlib.sha256(f"{name}|{command}|{port}".encode()).hexdigest()
-    return "scan-" + h[:10]
+    return f"scan-{_slug(name)}-{h[:6]}"
+
+
+def _stale_scan_ids(cand: dict, existing_rows) -> List[str]:
+    """ID 规则变更后清掉同自然键的旧行，防新旧两张卡并存。
+
+    自然键：同 source 下以 command 相同为准（docker 候选 command 为 None，
+    退化到 name+port）。调用方只在真正登记新 ID 前调用，本函数不删新 ID 自身。"""
+    out = []
+    for r in existing_rows:
+        if r["id"] == cand["id"] or r.get("source") != cand.get("source"):
+            continue
+        if cand.get("command"):
+            same = r.get("command") == cand["command"]
+        else:
+            same = r.get("name") == cand.get("name") and r.get("port") == cand.get("port")
+        if same:
+            out.append(r["id"])
+    return out
 
 
 # systemd 的 Description= 常写成整句（"Pi Web LAN relay (8084 -> 30141, replaces tailcat for
@@ -239,7 +263,7 @@ def run_scan(auto_register: bool = False, db=None) -> Dict:
         deduped.append(c)
     for c in deduped:                 # 每条候选都带四维（P0-5：纳管边界进契约）
         add_boundary(c)
-    result = {"found": deduped, "added": [], "skipped_existing": [],
+    result = {"found": deduped, "added": [], "skipped_existing": [], "pruned": [],
               "cli_installed": scan_cli_installed()}
     # 安装态扫描（v0.13.155）：auto_register 时直接登记，回包多两条口径 ——
     # cli_registered = 本轮新登记/更新的 agent id；cli_unknown = 有可执行文件但
@@ -252,11 +276,16 @@ def run_scan(auto_register: bool = False, db=None) -> Dict:
     if auto_register and db is not None:
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()
-        existing = {r["id"] for r in db.query("SELECT id FROM custom_agents")}
+        existing_rows = db.query(
+            "SELECT id,source,command,name,port FROM custom_agents")
+        existing = {r["id"] for r in existing_rows}
         for c in deduped:
             if c["id"] in existing:
                 result["skipped_existing"].append(c["id"])
                 continue
+            for sid in _stale_scan_ids(c, existing_rows):
+                db.execute("DELETE FROM custom_agents WHERE id=?", (sid,))
+                result["pruned"].append(sid)
             db.execute(
                 """INSERT INTO custom_agents(id,name,type,command,args,working_dir,
                      env,port,endpoint,description,source,created_at,updated_at)

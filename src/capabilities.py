@@ -189,6 +189,8 @@ UI_TUI_ONLY = {
     # 模型经本机 magpie :3425（magpie agy 接线，无需 Google 登录）。
     "agy",
     "claude", "omp", "jcode", "codex", "grok", "cursor",
+    # freehand（极简 harness：全部交互在终端内完成，无 Web 界面；签名见 agent_signatures.json）
+    "freehand",
     # hermes / kimi 曾在此（判「无 Web 界面」），2026-12-14 复核推翻：
     # hermes 有 `dashboard` Web 界面、kimi 有 `kimi web`，均已进 UI_RECIPES。
 }
@@ -202,7 +204,15 @@ WEB_HINTS = re.compile(
     r"(?<![\w-])(serve|web|webui|web-ui|dashboard|--port|--listen|--host|--addr)(?![\w-])",
     re.IGNORECASE)
 
-_STATES = ("ok", "tui_only", "missing_recipe", "probe_failed")
+#: ACP 适配器判据（与 agentscan.ACP_ADAPTER 同源同式，2026-12-15 补第二道闸）：
+#: id/命令名带 acp token，或 --help/自述以 ACP compatible/adapter/stdio 为对象
+#: —— 给 ACP 客户端的 stdio 服务端进程，不是可交互终端 Agent。两处正则由
+#: 同步测试钉住，改一处须改另一处。判例见 agent-knowledge/902。
+ACP_ADAPTER = re.compile(
+    r"(?i)(^|[-_/])acp([-_/]|$)|"
+    r"\bacp\b[^.]{0,30}\b(compatible|adapter|stdio)\b")
+
+_STATES = ("ok", "tui_only", "missing_recipe", "probe_failed", "acp_adapter")
 
 
 def recipe_for(agent_id: str) -> Optional[dict]:
@@ -289,6 +299,10 @@ def probe_web(cmd: str, timeout: float = 4.0) -> Tuple[str, str]:
     except OSError as e:
         return "probe_failed", f"`{cmd} --help` 起不来（{type(e).__name__}）"
     text = (cp.stdout or "") + "\n" + (cp.stderr or "")
+    if ACP_ADAPTER.search(cmd + "\n" + text):
+        return ("acp_adapter",
+                "ACP 协议适配器：给 ACP 客户端（Zed 等）的 stdio 服务端进程，"
+                "PTY 里无交互界面，不作终端 Agent 拉起（判例 agent-knowledge/902）")
     m = WEB_HINTS.search(text)
     if m:
         return ("missing_recipe",
@@ -310,6 +324,10 @@ def state_of(p: dict) -> Tuple[str, str]:
         return "ok", note
     if pid in UI_DECIDED:
         return UI_DECIDED[pid]
+    if ACP_ADAPTER.search(pid):
+        return ("acp_adapter",
+                "ACP 协议适配器：id 含 acp token，给 ACP 客户端的 stdio 服务端，"
+                "不是可交互终端 Agent（判例 agent-knowledge/902）")
     if pid in UI_TUI_ONLY:
         return "tui_only", "TUI 即原生界面（无 Web 界面）"
     if p.get("ui_state") in _STATES:          # 扫描登记时探测出来的结论

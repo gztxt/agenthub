@@ -65,13 +65,14 @@ class TestTable(unittest.TestCase):
         """v0.13.93：codebuddy 接入（原为 8 个，测试名 test_only_seven_agents）。
            2026-10-24：dsh 接入（终端前端是外置 TUI 插件，见判例 254）。
            2026-12-05：agy（Antigravity CLI）接入，仓库是 conversation_summaries.db。
+           2026-12-15：freehand 接入（仓库在 tools/freehand/home，见 TestFreehandStore）。
            加一张卡要同时动后端这张表**与**前端 TERM_HIST_AGENTS —— 漏一边的表现是
            「菜单里有这张卡、点开却没有历史下拉」（cursor 就是这个症状，
            因为前端白名单不含它 ⇒ 根本不发历史请求）。"""
         self.assertEqual(set(ss.SESSION_STORES),
                          {"grok", "claude", "qoder", "jcode", "hermes", "codex", "opencode",
                           "cursor", "codebuddy", "dsh", "omp", "pi", "prime-agent",
-                          "agy"})
+                          "agy", "freehand"})
 
     def test_hist_agents_front_back_same_set(self):
         """hub.js 的 TERM_HIST_AGENTS 与后端 SESSION_STORES 必须同集合——
@@ -86,6 +87,31 @@ class TestTable(unittest.TestCase):
         for a in ("shell", "qwenpaw", "ccr"):
             self.assertFalse(ss.supports(a))
 
+    def test_every_agent_declares_history_disposition(self):
+        """每个已知 agent 必须二选一：SESSION_STORES 有适配器（能列历史），或
+        NO_HISTORY_STORES 有显式声明（为什么没有）。第三种状态（静默落空）就是
+        prime-agent（2026-11-29）与 freehand（2026-12-15）「菜单有卡、历史空白」
+        反复复发的原因：加卡时只补了签名/界面，没人提醒还有历史这一面。
+        已知集合口径与 test_registry_capability_matrix 的 UI_TUI_ONLY 闸门同源：
+        静态画像 ∪ CLI_ALIASES ∪ 签名表（签名表里的排除项 fast-anything 除外——
+        它是【非 Agent·排除】签名，本就不出卡）。"""
+        from src import profiles, agentscan
+        ids = {p["id"] for p in profiles.PROFILES if p.get("kind") == "agent"}
+        ids |= set(profiles.CLI_ALIASES)
+        try:
+            ids |= {s["id"] for s in agentscan.signatures()}
+        except Exception:
+            pass
+        ids.discard("fast-anything")
+        missing = sorted(ids - set(ss.SESSION_STORES) - set(ss.NO_HISTORY_STORES))
+        self.assertFalse(missing,
+                         "已知 agent 未声明历史处置（补 SESSION_STORES 适配器，或加入 "
+                         "NO_HISTORY_STORES 并写原因）: %s" % missing)
+        stale = sorted(set(ss.NO_HISTORY_STORES) - ids - {"fast-anything"})
+        self.assertFalse(stale, "NO_HISTORY_STORES 里有已不存在的 agent（删声明）: %s" % stale)
+        overlap = sorted(set(ss.SESSION_STORES) & set(ss.NO_HISTORY_STORES))
+        self.assertFalse(overlap, "同时在两张表里（接入的从 NO_HISTORY_STORES 删）: %s" % overlap)
+
     def test_id_regexes(self):
         st = ss.SESSION_STORES
         self.assertTrue(st["jcode"]["id_re"].match("session_seedling_1790072132294_70768ccd3fd9f542"))
@@ -99,6 +125,10 @@ class TestTable(unittest.TestCase):
         self.assertTrue(st["cursor"]["id_re"].match("4a0d0eb5-8712-4d5a-bf0d-83215584ce28"))
         self.assertFalse(st["cursor"]["id_re"].match("4a0d0eb587124d5abf0d83215584ce28"))   # 无连字符 ⇒ 拒
         self.assertFalse(st["cursor"]["id_re"].match("4a0d0eb5-8712-4d5a-bf0d-83215584ce28; rm -rf /"))
+        # freehand：会话 id 是目录名 <YYYYMMDD>-<HHMMSS>-<6hex>（2026-12-15 实测 8/8 同形）。
+        self.assertTrue(st["freehand"]["id_re"].match("20261215-171548-d9aab7"))
+        self.assertFalse(st["freehand"]["id_re"].match("20261215-171548-d9aab7; rm -rf /"))
+        self.assertFalse(st["freehand"]["id_re"].match("../tools/freehand/home/sessions"))
         # v0.13.93 codebuddy：73/73 全是标准带连字符 UUID。
         # 2026-11-01 改判（L1 抓到）：CLI 允许 `--session-id` 自定义，实测 `cb-par-test`
         # 这类短名会落成 <id>.jsonl，只认 UUID 就「列得出来却点不动」⇒ 形状门放宽为
@@ -935,3 +965,102 @@ class TestResumeExists(unittest.TestCase):
             ss.resume_argv("grok", "00000000-0000-4000-8000-000000000000", CWD)
         with self.assertRaises(ValueError):
             ss.resume_argv("codex", "00000000-0000-4000-8000-000000000000", CWD)
+
+
+class TestFreehandStore(unittest.TestCase):
+    """freehand 会话仓库（L0 hermetic）：``tools/freehand/home/sessions/<id>/`` 目录平铺。
+
+    2026-12-15 用户报障「agents 菜单的 freehand 会话记录没有显示」。
+    根因与 prime-agent（2026-11-29）同型：签名表/UI 声明都齐（菜单出卡、终端能开），
+    但后端 SESSION_STORES 无 freehand ⇒ supports()=False ⇒ 历史端点返 400；
+    前端 TERM_HIST_AGENTS 也不含它 ⇒ 点 agent 行根本不发历史请求。
+    本类钉住接入后的口径：标题三级（session.title → messages 首条 → task.md）、
+    cwd 取 session.json、ts 取 created、骨架目录不列、续聊 argv 与形状门。
+    """
+
+    REC_PROJ = "/fs/1000/ftp/技术文档/agenthub"   # 非临时目录（同 TestPrimeStore 理由）
+    SID = "20261215-171548-d9aab7"
+    SID2 = "20261215-154843-1d514e"
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "sessions"
+        self.root.mkdir(parents=True)
+        self._orig = ss.FREEHAND_SESSIONS
+        ss.FREEHAND_SESSIONS = self.root
+        ss._CACHE.clear()
+
+    def tearDown(self):
+        ss.FREEHAND_SESSIONS = self._orig
+        ss._CACHE.clear()
+        self._tmp.cleanup()
+
+    def _write(self, sid, *, title=None, msg=None, task=None, cwd=None,
+               created="2026-12-15T17:15:48+0800", session=True):
+        """按实测格式落一个会话目录：session.json 必有（除非测骨架），messages/task 按需。"""
+        d = self.root / sid
+        d.mkdir(parents=True, exist_ok=True)
+        if session:
+            sess = {"id": sid, "cwd": cwd or self.REC_PROJ,
+                    "project": cwd or self.REC_PROJ, "created": created,
+                    "interactive": True}
+            if title:
+                sess["title"] = title
+            (d / "session.json").write_text(json.dumps(sess, ensure_ascii=False),
+                                            encoding="utf-8")
+        if msg is not None:
+            (d / "messages.json").write_text(
+                json.dumps([{"items": 0, "text": msg, "time": 0}], ensure_ascii=False),
+                encoding="utf-8")
+        if task is not None:
+            (d / "task.md").write_text(task, encoding="utf-8")
+        return d
+
+    def test_title_from_session_title(self):
+        self._write(self.SID, title="显式标题", msg="首条消息")
+        d = ss.list_history("freehand", "/fallback/画像目录", 8)
+        self.assertEqual(d["items"][0]["title"], "显式标题")
+
+    def test_title_falls_back_to_messages(self):
+        self._write(self.SID, msg="迁移NAS项目至技术文档")
+        d = ss.list_history("freehand", "/fallback/画像目录", 8)
+        self.assertEqual(d["items"][0]["title"], "迁移NAS项目至技术文档")
+
+    def test_title_falls_back_to_task_md(self):
+        self._write(self.SID, task="<context>\n<environment>\ncwd: /tmp/x\n</environment>\n</context>\n\n跑 exactly 这条命令\n")
+        d = ss.list_history("freehand", "/fallback/画像目录", 8)
+        self.assertEqual(d["items"][0]["title"], "跑 exactly 这条命令")
+
+    def test_cwd_and_ts_from_session_json(self):
+        self._write(self.SID, msg="x")
+        it = ss.list_history("freehand", "/fallback/画像目录", 8)["items"][0]
+        self.assertEqual(it["id"], self.SID)
+        self.assertEqual(it["cwd"], self.REC_PROJ)
+        self.assertEqual(it["ts"], ss._iso("2026-12-15T17:15:48+0800"))
+
+    def test_skeleton_dir_not_listed(self):
+        self._write(self.SID, session=False, msg="x")
+        self._write(self.SID2, msg="真会话")
+        d = ss.list_history("freehand", "/fallback/画像目录", 8)
+        self.assertEqual([i["id"] for i in d["items"]], [self.SID2])
+
+    def test_sorted_by_created_desc(self):
+        self._write(self.SID2, msg="旧", created="2026-12-15T15:48:43+0800")
+        self._write(self.SID, msg="新", created="2026-12-15T17:15:48+0800")
+        d = ss.list_history("freehand", "/fallback/画像目录", 8)
+        self.assertEqual([i["id"] for i in d["items"]], [self.SID, self.SID2])
+
+    def test_resume_argv_and_title_for(self):
+        self._write(self.SID, msg="续我")
+        self.assertEqual(ss.resume_argv("freehand", self.SID, "/fallback/画像目录"),
+                         ["freehand", "--resume", self.SID])
+        self.assertEqual(ss.title_for("freehand", self.SID), "续我")
+        # recorded 纯读盘值（不判目录存在性，与 session_cwd 的回退口径分层）
+        self.assertEqual(ss._session_cwd_recorded("freehand", self.SID), self.REC_PROJ)
+
+    def test_resume_rejects_bad_id(self):
+        self._write(self.SID, msg="x")
+        for bad in ("../etc/passwd", "20261215-171548-d9aab7; rm -rf /", "sheep"):
+            with self.assertRaises(ValueError):
+                ss.resume_argv("freehand", bad, "/fallback/画像目录")

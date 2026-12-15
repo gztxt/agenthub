@@ -17,7 +17,7 @@
 核对。任意未知二进制**永不执行** —— 扫描器没有「试一下它是啥」这种权限。
 
 **代价**：一次扫描 = 十来个目录的 readdir + 少量短命子进程；结果落 `custom_agents`
-（`kind='agent'`），带 10 分钟 TTL，由 discovery 在后台触发，不阻塞 `/api/agents`。
+（`kind='agent'`），带 60 秒 TTL（全量扫盘实测约 1.1s，后台线程跑），由 discovery 在后台触发，不阻塞 `/api/agents`。
 """
 from __future__ import annotations
 
@@ -278,7 +278,7 @@ def _caps_for(cmd: str, prober=None) -> dict:
     """登记时把「有没有 Web 原生界面」问一次，结论随条目落库。
 
     为什么不在读路径探：`/api/agents` 前端几秒轮询一次，而 `--help` 最坏 4s。
-    探测只在扫描（10 分钟 TTL）或 `POST /api/scan/run` 时跑，读路径纯查库。
+    探测只在扫描（60 秒 TTL）或 `POST /api/scan/run` 时跑，读路径纯查库。
     问不出来（超时/文件没了）如实记 `probe_failed`，**绝不默认成 TUI-only** ——
     默认成没界面，正是「新增 agent 又没有按钮」这个循环的起点。
     """
@@ -558,8 +558,8 @@ def backfill_caps(db, limit: int = 50) -> List[str]:
     return done
 
 
-def scan_if_due(db, ttl_s: float = 600.0) -> dict:
-    """TTL 节流版：discovery 每次轮询都会调它，实际扫盘 10 分钟最多一次。
+def scan_if_due(db, ttl_s: float = 60.0) -> dict:
+    """TTL 节流版：discovery 每次轮询都会调它，实际扫盘 60 秒最多一次（2026-12-15 由 600s 收紧：新装 agent 出卡延迟从 ≤10 分钟降到 ≤1 分钟；扫盘约 1.1s 在 discovery 后台线程跑，不上轮询热路径）。
 
     用户口径是「装了就该自己出现」，所以不能只靠按钮；但 `/api/agents` 前端几秒
     轮询一次，无节流会把 readdir 变成热路径。

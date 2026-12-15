@@ -32,6 +32,7 @@ OPENCODE_RE = re.compile(r"\Ases_[0-9a-zA-Z]{6,64}\Z")   # 实测 1.18.32：ses_
 # 不是 UUID ⇒ 只认 UUID 会「列得出来却点不动」。仍禁路径分隔符与 shell 元字符，
 # 且有实盘存在校验兜底（`_exists_on_disk`）。
 CB_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+FREEHAND_RE = re.compile(r"\A\d{8}-\d{6}-[0-9a-f]{6}\Z")   # freehand 会话目录名 <YYYYMMDD>-<HHMMSS>-<6 hex>（实测 8/8）
 OPENCODE_DB = HOME / ".local" / "share" / "opencode" / "opencode.db"
 # agy（Antigravity CLI，1.5.24）：列表侧是单一 SQLite（conversation_summaries），正文按会话
 # 落 conversations/<uuid>.db —— 本模块只读列表侧，续聊交给 agy 自己。
@@ -925,6 +926,85 @@ def _t_agy(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
              for r in rows][:limit]
     return items, ("" if items else "agy 暂无可续会话")
 
+# ── freehand（微软 FreeHand，freehand-ai 0.1.5，2026-12-15 接入）────────────────
+#: 会话仓库不在家目录：数据根是 技术文档/tools/freehand/home，入口 wrapper
+#: ~/.local/bin/freehand 自带 export FREEHAND_HOME，但 hub 进程环境里没有这个变量
+#: ⇒ 解析顺序「FREEHAND_HOME → 技术文档数据根 → ~/.freehand」。
+FREEHAND_SESSIONS = Path(os.getenv("FREEHAND_HOME",
+                                   "/fs/1000/ftp/技术文档/tools/freehand/home")) / "sessions"
+
+
+def _freehand_sessions_dir() -> Path:
+    if FREEHAND_SESSIONS.is_dir():
+        return FREEHAND_SESSIONS
+    return HOME / ".freehand" / "sessions"
+
+
+def _freehand_title(d: Path, sess: dict) -> str:
+    """freehand 标题三级（列表与直查共用，口径一致）：
+    ① session.json 的 title（交互会话收尾时回填，运行中/无头会话没有该字段）；
+    ② messages.json 首条用户文本（交互会话）；
+    ③ task.md 剥掉 <context> 注入块后的首行（无头 -p 会话）。
+    transcript.json 不用：其首条 user 是框架注入的 <context> 环境块，不是用户的话。"""
+    t = str(sess.get("title") or "").strip()
+    if t:
+        return t
+    mp = d / "messages.json"
+    if mp.is_file():
+        try:
+            msgs = _load(mp)
+            if isinstance(msgs, list) and msgs:
+                t = str(msgs[0].get("text") or "").strip()
+                if t:
+                    return t
+        except Exception:  # noqa: BLE001
+            pass
+    tp = d / "task.md"
+    if tp.is_file():
+        try:
+            raw = tp.read_text(encoding="utf-8", errors="ignore")[:4000]
+            raw = re.sub(r"<context>.*?</context>", " ", raw, flags=re.S)
+            for line in raw.splitlines():
+                if line.strip():
+                    return line.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    return ""
+
+
+def _t_freehand(cwd: str, limit: int, t0: float) -> Tuple[List[dict], str]:
+    """freehand 历史：``<YYYYMMDD>-<HHMMSS>-<hex6>`` 目录平铺，每目录一份 session.json。
+
+    骨架目录（没跑成、没写 session.json）不列；cwd 取 session.json 自带的；
+    ts 取 created（解析失败回落目录 mtime）。
+    """
+    base = _freehand_sessions_dir()
+    if not base.is_dir():
+        return [], "freehand 无会话目录"
+    items: List[dict] = []
+    dirs = sorted((d for d in base.iterdir()
+                   if d.is_dir() and FREEHAND_RE.match(d.name)),
+                  key=lambda d: d.stat().st_mtime, reverse=True)
+    for d in dirs:
+        sp = d / "session.json"
+        if not sp.is_file():
+            continue
+        try:
+            sess = _load(sp)
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(sess, dict):
+            continue
+        s_cwd = str(sess.get("cwd") or sess.get("project") or "")
+        ts = _iso(str(sess.get("created") or "")) or int(d.stat().st_mtime)
+        items.append({"agent": "freehand", "id": d.name,
+                      "title": mask_title(_freehand_title(d, sess)) or "未命名会话",
+                      "ts": int(ts), "msgs": None, "cwd": s_cwd or cwd})
+        if len(items) >= limit + 10:
+            break
+    items = items[:limit]
+    return items, ("" if items else "freehand 暂无可续会话")
+
 
 SESSION_STORES: Dict[str, dict] = {
     "grok":     {"kind": "grok_dir",       "id_re": UUID_RE,      "resume": ["grok", "--resume", "{id}"],             "fn": _t_grok},
@@ -971,7 +1051,36 @@ SESSION_STORES: Dict[str, dict] = {
     "agy": {"kind": "agy_sqlite", "id_re": UUID_RE,
             "resume": ["/home/gztxt/.local/bin/agy-magpie", "--conversation", "{id}"],
             "fn": _t_agy},
+    # freehand：裸名经 ~/.local/bin/freehand wrapper（自带 FREEHAND_HOME 导出），
+    # term.py 用 profiles.which() 解析；--resume 接会话目录名（--help 原文 `[--resume [SESSION]]`）。
+    "freehand": {"kind": "freehand_dir", "id_re": FREEHAND_RE,
+                 "resume": ["freehand", "--resume", "{id}"], "fn": _t_freehand},
 }
+
+#: 显式声明「没有历史会话仓库适配器」的 agent 卡（有终端入口、菜单出卡，但历史下拉永远空）。
+#: 存在的意义是让漏登记可判：tests 的完整性闸门要求每个已知 agent 二选一——
+#: 在 SESSION_STORES 里有适配器，或在此表声明原因。第三种状态（静默落空）正是
+#: prime-agent（2026-11-29）与 freehand（2026-12-15）「菜单有卡、点开历史空白」
+#: 反复复发的原因。接入某家的仓库时把它的条目从这里删掉并补适配器。
+NO_HISTORY_STORES: Dict[str, str] = {
+    "cloudcli": "会话在自有面板 auth.db，不走 hub 历史下拉",
+    "qwenpaw": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "picoclaw": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "nanobot": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "zcode": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "kimi": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "goose": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    # CLI_ALIASES 动态卡（aider/amp/cline/crush/gemini/muse/openclaw）：二进制被发现时
+    # 出卡，但同样没有历史适配器——2026-12-15 完整性闸门首跑即抓到这一批，逐个显式声明。
+    "aider": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "amp": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "cline": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "crush": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "gemini": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "muse": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+    "openclaw": "暂未登记会话仓库（显式声明；接入时删此行并补适配器）",
+}
+
 
 _CACHE: Dict[tuple, Tuple[float, dict]] = {}
 
@@ -1150,6 +1259,12 @@ def _store_path(agent_id: str, sid: str):
             return None
         f = AGY_DIR / "conversations" / f"{sid}.db"
         return f if f.is_file() else None
+    if agent_id == "freehand":
+        # id 是会话目录名，先过形状门（sid 会进 join）；目录在且写过 session.json 才算实盘。
+        if not FREEHAND_RE.match(sid or ""):
+            return None
+        d = _freehand_sessions_dir() / sid
+        return d if (d / "session.json").is_file() else None
     if agent_id == "prime-agent":
         # prime 的文件名就是裸 UUID；拼路径前先过形状门（sid 会进 join，不能含 /）。
         if not UUID_RE.match(sid or ""):
@@ -1226,6 +1341,12 @@ def _session_cwd_recorded(agent_id: str, sid: str) -> str:
         elif agent_id == "cursor":
             m = _cursor_meta(sid) or {}
             c = m.get("cwd") or ""      # 实测有 1 条 cwd 为空 ⇒ 走下面的 fallback
+        elif agent_id == "freehand" and f:
+            # session.json 的 cwd/project。必须取它：freehand --resume 在目录不符时
+            # 续到新会话而不是报错（与 prime 同坑），回落画像目录会静默续错工程。
+            sess = _load(f / "session.json")
+            if isinstance(sess, dict):
+                c = str(sess.get("cwd") or sess.get("project") or "")
         elif agent_id == "prime-agent" and f:
             # 首行 session 自带 cwd。必须取它：prime 的 --resume 在目录不符时直接拒，
             # 回落画像目录会让「跨工程会话」点了必失败。
@@ -1526,6 +1647,15 @@ def _title_of_session(agent: str, sid: Optional[str], cwd: Optional[str] = None)
         except Exception:  # noqa: BLE001
             return ""
         return mask_title((r["title"] or r["preview"] or "") if r else "")
+    if agent == "freehand":
+        # 与 _t_freehand 同口径（title → messages 首条 → task.md 首行）。
+        f = _store_path("freehand", sid)
+        if not f:
+            return ""
+        try:
+            return mask_title(_freehand_title(f, _load(f / "session.json")))
+        except Exception:  # noqa: BLE001
+            return ""
     if agent == "prime-agent":
         # 与 _t_prime 同口径：title 行 → 首句用户提问（prime 实测 7/7 无 title 行）。
         f = _store_path("prime-agent", sid)

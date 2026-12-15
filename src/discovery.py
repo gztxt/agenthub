@@ -170,7 +170,7 @@ class AgentDiscovery:
 
     async def discover_all(self) -> List[AgentInfo]:
         procs, units, dockers = await asyncio.to_thread(self._probe_env)
-        # 安装态扫描（v0.13.155）：10 分钟 TTL，命中即落库，下一行就能读到。
+        # 安装态扫描（v0.13.155）：60 秒 TTL（scan_if_due 节流，2026-12-15 由 600s 收紧），命中即落库，下一行就能读到。
         # 放线程里是为了让 `--version` 这类子进程不卡事件循环；失败静默 ——
         # 扫描挂了不影响既有画像出卡。
         await asyncio.to_thread(self._scan_refresh)

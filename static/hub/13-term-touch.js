@@ -95,8 +95,10 @@ function ttViewportRow(clientY) {
    自己拼就是第二份会漂的真相。
    派发目标必须是 `.xterm-scrollable-element`（xterm 的 wheel 监听在它身上；
    派到 #termEl 只会冒泡向上，根本到不了它）。
-   判据：只对 TERM_ALT_DIFF_AGENTS 且 app 实时声明了鼠标时走这条路；其余照旧走
-   scrollback（codex/claude/线性输出仍按原逻辑滚，行为零变化）。 */
+   判据（2026-12-16 放宽，原只对 TERM_ALT_DIFF_AGENTS）：**termMouseLive 就走这条路，
+   与桌面分层（02 termWheelNow）同口径**；不声明才走 scrollback。放宽理由：
+   claude/opencode/jcode 与 dsh/freehand 同为应用内自滚、buffer 一屏高，
+   名单（为「force 整屏重建」划的）不该兼管滚轮归属——旧闸门下它们触摸零上报。 */
 function ttWheelToApp(deltaYPx) {
   const cell = ttCellPx();
   const el = term && term.element &&
@@ -125,7 +127,7 @@ function ttScrollByPx(deltaYPx) {
   if (!term || !deltaYPx) return;
   const cell = ttCellPx();
   if (!cell) return;
-  if (termMouseLive && termAltAgent(termSidAgent) && ttWheelToApp(deltaYPx)) return;
+  if (termMouseLive && ttWheelToApp(deltaYPx)) return;   /* 2026-12-16: 与桌面同口径，不再挂名单 */
   try {
     const buf = term.buffer && term.buffer.active;
     const top = (buf && typeof buf.viewportY === 'number' && buf.viewportY >= 0) ? buf.viewportY : 0;

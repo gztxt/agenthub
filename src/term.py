@@ -355,6 +355,12 @@ class Session:
         self.url_buf = ""
         self.last_chunk = ""
         self.announced_urls: set = set()
+        # 会话级鼠标模式（2026-12-16）：服务端从 pty 输出源头追踪 DECSET ?h/?l，
+        # 新观看者连上时以 {"type":"term_mouse"} 带外下发。ring 只留 64KB ——
+        # 长会话里开机声明早被挤出尾巴，新设备又没有前端的 per-sid want 缓存，
+        # 只靠前端扫回放帧就补不回 live（滚轮/触摸双死）。服务端是这件事的源头。
+        self.mouse_modes: set = set()
+        self._mouse_tail: bytes = b""   # DECSET 跨读块的尾巴（与前端 termScanTail 同理）
         # v0.13.59 终端会话录制（PT-20260927-16，2026-10-08 重做接线）：
         # TERM_RECORD 缺省 0 ⇒ Recorder.__init__ 直接短路，active=False，
         # 下面三个调用点全是`if _rec.active` 的一次属性读 ⇒ 关闭态零开销、不建表写入。
@@ -482,6 +488,37 @@ _dying: Dict[int, "Session"] = {}
 # 不是随手取的：再大就会让按键回显可见地发黏，再小则合并不住 npm run build 这种
 # 持续高频吐字节的场景。
 TERM_COALESCE_MS = 5.0
+
+
+#: DECSET 鼠标模式全集（与前端 TERM_MOUSE_MODES 同一口径；服务端只认这批，
+#: 其余 ?h/?l（2004 粘贴、1049 备用屏…）不是滚轮分流的判据，不记）。
+_TERM_MOUSE_MODES = {"9", "1000", "1001", "1002", "1003", "1005", "1006", "1007", "1015", "1016"}
+_TERM_DECSET_RE = re.compile(rb"\x1b\[\?([0-9;]+)([hl])")
+
+
+def _scan_mouse_modes(sess, data: bytes) -> None:
+    """从 pty 输出块更新 sess.mouse_modes（会话级、跨观看者共享）。
+
+    带 64B 尾巴：DECSET 可能被 pty 读块从中间劈开（与前端 termScanTail 同理；
+    合并 DECSET 最长约 43B，64B 保证切点落在尾部时头部仍在窗里）。
+    纯函数式累加在 sess 上，不读别的字段 —— 测试可直调（Session.__new__ 造的
+    假 sess 也行，缺字段时就地补齐，这与 to_dict 的 getattr 兜底同口径）。
+    """
+    if not hasattr(sess, "mouse_modes"):
+        sess.mouse_modes = set()
+    if not hasattr(sess, "_mouse_tail"):
+        sess._mouse_tail = b""
+    chunk = sess._mouse_tail + data
+    if b"\x1b[?" in chunk:
+        for modes, hl in _TERM_DECSET_RE.findall(chunk):
+            for n in modes.decode("ascii").split(";"):
+                if n not in _TERM_MOUSE_MODES:
+                    continue
+                if hl == b"h":
+                    sess.mouse_modes.add(n)
+                else:
+                    sess.mouse_modes.discard(n)
+    sess._mouse_tail = chunk[-64:]
 
 
 class _OutputCoalescer:
@@ -1200,6 +1237,9 @@ def _attach_reader(sess: Session):
                 # 两者混成一个时钟才会把正在跑的任务判成空闲（见 __init__ 注释）。
                 sess.last_activity = time.time()
                 sess.ring.extend(data)
+                # 会话级鼠标态追踪（2026-12-16）：挂在读出源头与 ring 同处 ——
+                # 这里是唯一不被合并器截断/重排的点，新观看者连上时据此下发 term_mouse。
+                _scan_mouse_modes(sess, data)
                 # v0.13.59 录制：pty→客户端方向。挂在**读出源头**而非 pump/合并器出口——
                 # 那样录到的是「合并器攒过的帧」，而合并器会为省 WS 帧做截断/合并（见
                 # _OutputCoalescer），录下来的就不是真实回放内容了。ring.extend 同一处。
@@ -1366,6 +1406,16 @@ async def term_ws(ws: WebSocket, sid: str):
         except Exception:  # noqa: BLE001
             return          # 旁路功能绝不能拖垮终端主链路
 
+    # 会话级鼠标态先行（2026-12-16）：带外 JSON 帧，必须在回放字节之前发 ——
+    # 前端只暂存、回放解析完才落 want 表（顺序反了回放里的过期 DECSET 会覆盖它）。
+    # 只在非空时发：空 = 服务端也没见过声明，前端走它原有的扫描/缓存兜底，行为不变。
+    # 这帧不占前端的 replayFrame 判定（JSON 控制帧在回放判定之前被拦掉，见 03 分片）。
+    if sess.mouse_modes:
+        try:
+            await ws.send_text(json.dumps(
+                {"type": "term_mouse", "modes": sorted(sess.mouse_modes)}))
+        except Exception:  # noqa: BLE001
+            pass
     # 回放最近输出（重连不白屏）
     if sess.ring:
         try:

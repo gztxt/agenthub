@@ -585,11 +585,12 @@ function termDecodeFrame(raw) {
    ① 预筛 —— 绝大多数帧里没有 `\x1b[?`，不必动那条全局正则；
    ② 带尾巴 —— `\x1b[?1003h` 恰好跨帧时（旧实现两帧都匹配不上，
       结果实时 TUI 开了鼠标跟踪却没被记下来，滚轮上报被闸门吃掉），
-      把上一帧尾部 24 字符接在当前帧前面一起扫；同一条被扫到两次只是
-      重复赋同一个值，幂等。 */
+      把上一帧尾部 64 字符接在当前帧前面一起扫；同一条被扫到两次只是
+      重复赋同一个值，幂等。
+     64（2026-12-16，由 24 扩）：合并 DECSET 最长约 43B，24 的尾巴会切掉头部丢整条声明。 */
 function termScanMouseFrame(text) {
   const chunk = termScanTail + text;
-  termScanTail = text.slice(-24);
+  termScanTail = text.slice(-64);
   if (chunk.indexOf('\x1b[?') < 0) return;
   termScanMouseMode(chunk);
 }

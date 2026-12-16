@@ -2945,11 +2945,12 @@ function termDecodeFrame(raw) {
    ① 预筛 —— 绝大多数帧里没有 `\x1b[?`，不必动那条全局正则；
    ② 带尾巴 —— `\x1b[?1003h` 恰好跨帧时（旧实现两帧都匹配不上，
       结果实时 TUI 开了鼠标跟踪却没被记下来，滚轮上报被闸门吃掉），
-      把上一帧尾部 24 字符接在当前帧前面一起扫；同一条被扫到两次只是
-      重复赋同一个值，幂等。 */
+      把上一帧尾部 64 字符接在当前帧前面一起扫；同一条被扫到两次只是
+      重复赋同一个值，幂等。
+     64（2026-12-16，由 24 扩）：合并 DECSET 最长约 43B，24 的尾巴会切掉头部丢整条声明。 */
 function termScanMouseFrame(text) {
   const chunk = termScanTail + text;
-  termScanTail = text.slice(-24);
+  termScanTail = text.slice(-64);
   if (chunk.indexOf('\x1b[?') < 0) return;
   termScanMouseMode(chunk);
 }
@@ -4392,6 +4393,10 @@ function termConnect(sid, agent, opts) {
      只回显、不复位也不参与「当前是否需要鼠标」的判定——历史里的 TUI 开关是过期状态。
      见文件上方「鼠标上报闸门」与「回放查询闸门」注释。 */
   let replayFrame = true;
+  /* 服务端会话级鼠标态（term_mouse 控制帧）：只暂存、回放帧末尾才落 want 表
+    （立刻回装会被随后解析的回放字节覆盖）。用途：ring 64KB 挤掉开机声明 +
+    新设备无 want 缓存时，服务端从会话出生起的追踪是唯一真值（2026-12-16）。 */
+  let pendingMouse = [];
   ws.onmessage = ev => {
     if (termWs !== ws) return;
     const raw = typeof ev.data === 'string' ? ev.data : new Uint8Array(ev.data);
@@ -4410,6 +4415,11 @@ function termConnect(sid, agent, opts) {
         termLinkAnno(m.type === 'auth_url' ? 'auth' : 'page', m.url, !!m.auto);
         return;
       }
+       /* 服务端鼠标态只暂存（见 pendingMouse 声明处）；控制帧不占 replayFrame 判定。 */
+      if (m && m.type === 'term_mouse' && Array.isArray(m.modes)) {
+        pendingMouse = m.modes.map(String).filter(n => TERM_MOUSE_MODES.has(n));
+        return;
+      }
     }
     if (replayFrame) {
       replayFrame = false;
@@ -4425,7 +4435,16 @@ function termConnect(sid, agent, opts) {
            （bash 里跑完 vim 被 SIGKILL 没发 DECRST，回放会把跟踪态焊死在屏上），
            清掉即可，用户随后开 TUI 由实时帧正常接管。 */
       if (termSidAgent && termSidAgent !== 'shell') {
-        termScanMouseMode(termDecodeFrame(raw));
+        /* termScanMouseFrame（带尾巴）而非 termScanMouseMode：回放末尾劈断的 DECSET
+           要靠下一活帧补齐，尾巴须从回放帧起播种（2026-12-16）。 */
+        termScanMouseFrame(termDecodeFrame(raw));
+     /* 服务端鼠标态覆盖扫描结果（源头真值，见 pendingMouse 声明处）。 */
+        if (pendingMouse.length) {
+          termMouseWant.clear();
+          pendingMouse.forEach(n => termMouseWant.add(n));
+          termMouseLive = termMouseWant.size > 0;
+          pendingMouse = [];
+        }
         /* ring 尾巴已被增量帧挤掉时（长会话刷新），从 per-sid want 缓存接住。 */
         if (!termMouseWant.size) {
           termWantCacheGet(sid).forEach(n => termMouseWant.add(n));
@@ -7561,8 +7580,10 @@ function ttViewportRow(clientY) {
    自己拼就是第二份会漂的真相。
    派发目标必须是 `.xterm-scrollable-element`（xterm 的 wheel 监听在它身上；
    派到 #termEl 只会冒泡向上，根本到不了它）。
-   判据：只对 TERM_ALT_DIFF_AGENTS 且 app 实时声明了鼠标时走这条路；其余照旧走
-   scrollback（codex/claude/线性输出仍按原逻辑滚，行为零变化）。 */
+   判据（2026-12-16 放宽，原只对 TERM_ALT_DIFF_AGENTS）：**termMouseLive 就走这条路，
+   与桌面分层（02 termWheelNow）同口径**；不声明才走 scrollback。放宽理由：
+   claude/opencode/jcode 与 dsh/freehand 同为应用内自滚、buffer 一屏高，
+   名单（为「force 整屏重建」划的）不该兼管滚轮归属——旧闸门下它们触摸零上报。 */
 function ttWheelToApp(deltaYPx) {
   const cell = ttCellPx();
   const el = term && term.element &&
@@ -7591,7 +7612,7 @@ function ttScrollByPx(deltaYPx) {
   if (!term || !deltaYPx) return;
   const cell = ttCellPx();
   if (!cell) return;
-  if (termMouseLive && termAltAgent(termSidAgent) && ttWheelToApp(deltaYPx)) return;
+  if (termMouseLive && ttWheelToApp(deltaYPx)) return;   /* 2026-12-16: 与桌面同口径，不再挂名单 */
   try {
     const buf = term.buffer && term.buffer.active;
     const top = (buf && typeof buf.viewportY === 'number' && buf.viewportY >= 0) ? buf.viewportY : 0;

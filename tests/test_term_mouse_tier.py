@@ -99,10 +99,10 @@ class TestMouseTier(unittest.TestCase):
             self.s03,
             r"code === 4404 \|\| code === 4410\) \{[^}]*termWantCachePut\(termSid, null\);\s*termMouseWantReset\(\);",
             "会话结束必须清 want+缓存（防死轮）")
-        self.assertRegex(
-            self.s03,
-            r"termSidAgent && termSidAgent !== 'shell'[\s\S]{0,600}termScanMouseMode\(termDecodeFrame\(raw\)\)",
-            "非 shell 画像才信任回放帧（TUI 就是 pty 本体，尾巴即现势）")
+        self.assertRegex(self.s03,
+            r"termSidAgent && termSidAgent !== 'shell'[\s\S]{0,600}termScanMouseFrame\(termDecodeFrame\(raw\)\)",
+            "非 shell 画像才信任回放帧（TUI 就是 pty 本体，尾巴即现势）；"
+            "2026-12-16 起走带尾巴的 termScanMouseFrame（回放尾跨帧 DECSET 要靠它接头）")
         self.assertRegex(self.s03, r"\}\s*else \{\s*term\.write\(TERM_MOUSE_OFF\)",
                          "shell 画像维持 v0.8.1 口径：回放里的过期开关不算数")
         self.assertIn("termSidAgent !== 'shell'", self.s02, "want 缓存只写非 shell 会话")
@@ -118,12 +118,56 @@ class TestMouseTier(unittest.TestCase):
         self.assertIn("function ttWheelToApp", s13, "整屏 TUI 的触摸转滚轮分支丢了")
         i = s13.index("function ttScrollByPx")
         body = s13[i:i + 900]
-        self.assertRegex(body, r"termMouseLive\s*&&\s*termAltAgent\(\s*termSidAgent\s*\)"
-                              r"\s*&&\s*ttWheelToApp\(", "分流条件不完整：必须限定整屏 TUI 且 app 要鼠标")
+        # 2026-12-16 放宽（用户报障：加载历史会话续聊后手机上滑不动）：
+        # claude/opencode/jcode 与 dsh/freehand 同为「应用内自滚、无 scrollback」，
+        # 旧闸门 `termMouseLive && termAltAgent(sid)` 只放名单两家 ⇒ 名单外的
+        # 全屏 TUI 触摸恒走 scrollToLine(0) 空操作。桌面分层（R1）的口径本就是
+        # 「live 即归 app」，触摸必须逐字同口径；TERM_ALT_DIFF_AGENTS 只管
+        # 「要不要 force 整屏重建」，不该再兼管滚轮归属。
+        self.assertRegex(body, r"termMouseLive\s*&&\s*ttWheelToApp\(",
+                         "触摸分流必须与桌面同口径：live（app 声明过鼠标）即转滚轮上报")
+        self.assertNotIn("termAltAgent", body,
+                         "ttScrollByPx 不许再挂 TERM_ALT_DIFF_AGENTS 名单（2026-12-16 已放宽）")
         self.assertIn("xterm-scrollable-element", s13,
                       "分发目标必须是 xterm 的滚动容器；派到 #termEl 只会冒泡向上，到不了监听器")
         self.assertIn("new WheelEvent(", s13, "必须合成真实滚轮事件，让 xterm 自己编码 SGR")
         self.assertNotIn("\\x1b[<64", s13, "不许手拼 SGR 滚轮上报（坐标系/编码会漂）")
+
+    def test_R7_scan_tail_and_server_mouse_source(self):
+        """2026-12-16 全状态补漏（长会话/新设备下 live 补不回 ⇒ 滚轮触摸双死）：
+          ① 前端扫描尾巴 64（合并 DECSET 最长约 43B，旧 24 会把头部切掉丢整条声明）；
+          ② 服务端 term.py 从会话出生起追踪 DECSET（_scan_mouse_modes 挂读源头），
+             连接时在回放字节之前下发 term_mouse 控制帧，前端回放末尾才落 want 表。
+             只在前端形状上锁；追踪函数的行为在 R8 直接调用验证。
+        """
+        self.assertIn("text.slice(-64)", self.s02, "前端扫描尾巴必须是 64（DECSET 跨帧接头）")
+        term_py = (REPO / "src/term.py").read_text(encoding="utf-8")
+        self.assertIn("def _scan_mouse_modes", term_py, "服务端鼠标态追踪函数丢了")
+        self.assertIn("_scan_mouse_modes(sess, data)", term_py,
+                      "追踪必须挂在 pump 读源头（与 ring.extend 同处，不许挂合并器出口）")
+        self.assertLess(term_py.index('"type": "term_mouse"'),
+                        term_py.index("回放最近输出（重连不白屏）"),
+                        "term_mouse 控制帧必须在回放字节之前下发（前端只暂存、回放后落表）")
+        self.assertIn("m.type === 'term_mouse'", self.s03, "前端必须接 term_mouse 控制帧")
+        self.assertRegex(self.s03, r"pendingMouse\.length[\s\S]{0,300}termMouseWant\.add",
+                         "回放末尾必须把服务端鼠标态落进 want 表")
+
+    def test_R8_server_tracker_behavior(self):
+        """服务端追踪函数行为（直接调用，不起 pty）：h 加 / l 删 / 跨块劈开靠尾巴接 /
+        非鼠标模式（2004/1049）不进表。缺字段的假 sess 就地补齐（与 to_dict 兜底同口径）。"""
+        sys.path.insert(0, str(REPO / "src"))
+        import term as term_mod  # noqa: E402
+
+        class S:
+            pass
+
+        s = S()
+        term_mod._scan_mouse_modes(s, b"\x1b[?1000;1002;1003;1006h\x1b[?2004h\x1b[?1049h")
+        self.assertEqual(s.mouse_modes, {"1000", "1002", "1003", "1006"})
+        term_mod._scan_mouse_modes(s, b"\x1b[?100")          # 劈开在块尾
+        term_mod._scan_mouse_modes(s, b"3l")                  # 下一块补齐才算数
+        self.assertNotIn("1003", s.mouse_modes)
+        self.assertIn("1000", s.mouse_modes)
 
     def test_R5_red_baseline_is_caught(self):
         old = _git(PRE_TIER_SHA, "static/hub/03-agents-cards.js")

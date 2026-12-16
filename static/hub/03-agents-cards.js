@@ -1375,6 +1375,10 @@ function termConnect(sid, agent, opts) {
      只回显、不复位也不参与「当前是否需要鼠标」的判定——历史里的 TUI 开关是过期状态。
      见文件上方「鼠标上报闸门」与「回放查询闸门」注释。 */
   let replayFrame = true;
+  /* 服务端会话级鼠标态（term_mouse 控制帧）：只暂存、回放帧末尾才落 want 表
+    （立刻回装会被随后解析的回放字节覆盖）。用途：ring 64KB 挤掉开机声明 +
+    新设备无 want 缓存时，服务端从会话出生起的追踪是唯一真值（2026-12-16）。 */
+  let pendingMouse = [];
   ws.onmessage = ev => {
     if (termWs !== ws) return;
     const raw = typeof ev.data === 'string' ? ev.data : new Uint8Array(ev.data);
@@ -1393,6 +1397,11 @@ function termConnect(sid, agent, opts) {
         termLinkAnno(m.type === 'auth_url' ? 'auth' : 'page', m.url, !!m.auto);
         return;
       }
+       /* 服务端鼠标态只暂存（见 pendingMouse 声明处）；控制帧不占 replayFrame 判定。 */
+      if (m && m.type === 'term_mouse' && Array.isArray(m.modes)) {
+        pendingMouse = m.modes.map(String).filter(n => TERM_MOUSE_MODES.has(n));
+        return;
+      }
     }
     if (replayFrame) {
       replayFrame = false;
@@ -1408,7 +1417,16 @@ function termConnect(sid, agent, opts) {
            （bash 里跑完 vim 被 SIGKILL 没发 DECRST，回放会把跟踪态焊死在屏上），
            清掉即可，用户随后开 TUI 由实时帧正常接管。 */
       if (termSidAgent && termSidAgent !== 'shell') {
-        termScanMouseMode(termDecodeFrame(raw));
+        /* termScanMouseFrame（带尾巴）而非 termScanMouseMode：回放末尾劈断的 DECSET
+           要靠下一活帧补齐，尾巴须从回放帧起播种（2026-12-16）。 */
+        termScanMouseFrame(termDecodeFrame(raw));
+     /* 服务端鼠标态覆盖扫描结果（源头真值，见 pendingMouse 声明处）。 */
+        if (pendingMouse.length) {
+          termMouseWant.clear();
+          pendingMouse.forEach(n => termMouseWant.add(n));
+          termMouseLive = termMouseWant.size > 0;
+          pendingMouse = [];
+        }
         /* ring 尾巴已被增量帧挤掉时（长会话刷新），从 per-sid want 缓存接住。 */
         if (!termMouseWant.size) {
           termWantCacheGet(sid).forEach(n => termMouseWant.add(n));

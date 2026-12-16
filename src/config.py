@@ -18,7 +18,7 @@ env_path = Path(__file__).parent.parent / ".env"
 #: 只有本模块反着来 ⇒ **同一个进程里端口能覆盖、数据目录不能**，是纯粹的配置层不一致。
 #:
 #: 为什么是**白名单**而不是改成 `override=False`：`.env` 存着全部凭据
-#: （`CCR_AUTH_TOKEN`/`HOOK_AUTH_TOKEN`…，已被 .gitignore 排除；TERM_TOKEN/HUB_PASSCODE 已于 2026-11-07 废弃）。
+#: （`HUB_GATEWAY_TOKEN`/`HOOK_AUTH_TOKEN`…，已被 .gitignore 排除；TERM_TOKEN/HUB_PASSCODE 已于 2026-11-07 废弃）。
 #: 一刀改成非覆盖 ⇒ 任何「不起 systemd 就裸跑」的场景都会丢凭据，
 #: 从「隔离不了」变成「全挂」。故只放行**下面这几个不含凭据的隔离旋钮**，
 #: 其余键继续由 `.env` 兜底，**生产行为逐字不变**。
@@ -77,24 +77,24 @@ class Config:
         self.authz_enforce = (_env_override.get("HUB_AUTHZ_ENFORCE")
                               or os.getenv("HUB_AUTHZ_ENFORCE", "0"))
         
-        # Agent 端点（2026-11-17：CCR 下线，网关位由 magpie :3425 接替）
-        self.ccr_url = os.getenv("CLAUDE_CCR_URL", "http://127.0.0.1:3425")
+        # Agent 端点（2026-11-17：旧网关下线，网关位由 magpie :3425 接替）
+        self.gateway_url = os.getenv("HUB_GATEWAY_URL", "http://127.0.0.1:3425")
         self.pi_url = os.getenv("PI_WEB_URL", "http://127.0.0.1:30141")
         self.jcode_url = os.getenv("JCODE_URL", "http://127.0.0.1:3425")
         self.tdaI_url = os.getenv("TDAI_URL", "http://127.0.0.1:8420")
         
         # 认证
-        self.ccr_auth = os.getenv("CCR_AUTH_TOKEN", "")
+        self.gateway_token = os.getenv("HUB_GATEWAY_TOKEN", "")
         self.pi_api_key = os.getenv("PI_API_KEY", "")
-        # CCR OpenAI 口(/v1/chat/completions)的 Bearer key：
-        # 优先 CCR_OPENAI_KEY → jcode provider-ccr.env（实测唯一验证可用链）→ CCR_AUTH_TOKEN
-        self.ccr_openai_key = self._resolve_ccr_openai_key()
+        # 网关 OpenAI 口(/v1/chat/completions)的 Bearer key：
+        # 优先 HUB_GATEWAY_OPENAI_KEY → jcode provider-ccr.env（实测唯一验证可用链）→ HUB_GATEWAY_TOKEN
+        self.gateway_openai_key = self._resolve_gateway_openai_key()
 
-        # 对话模型（CCR/jcode 直连时的默认 model，留空由网关路由）
+        # 对话模型（网关/jcode 直连时的默认 model，留空由网关路由）
         self.claude_model = os.getenv("CLAUDE_CHAT_MODEL", "")
         self.jcode_model = os.getenv("JCODE_CHAT_MODEL", "")
 
-        # Manager Agent LLM 网关（magpie :3425；原 CCR :3456 已下线）
+        # Manager Agent LLM 网关（magpie :3425）
         # 默认值为 magpie 在册模型，真值由 .env override。
         self.manager_llm_base = os.getenv("MANAGER_LLM_BASE_URL", "http://127.0.0.1:3425/v1")
         self.manager_llm_key = os.getenv("MANAGER_LLM_API_KEY", "")
@@ -129,8 +129,8 @@ class Config:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.log_dir.mkdir(parents=True, exist_ok=True)
     
-    def _resolve_ccr_openai_key(self) -> str:
-        env_key = os.getenv("CCR_OPENAI_KEY", "")
+    def _resolve_gateway_openai_key(self) -> str:
+        env_key = os.getenv("HUB_GATEWAY_OPENAI_KEY", "")
         if env_key:
             return env_key
         import re
@@ -142,7 +142,7 @@ class Config:
                     return m.group(1)
             except OSError:
                 pass
-        return self.ccr_auth
+        return self.gateway_token
 
     @property
     def db_path(self) -> Path:

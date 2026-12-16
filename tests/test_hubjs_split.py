@@ -10,7 +10,7 @@
 
 T5 全量 ESM 化后两条都继续有效：`DECL_RE` 认 `export function` / `export const` 前缀，
 `IMPORT_RE` 自动开始产出依赖边；轨道 A 仍守着作为**长期兼容契约**保留的
-`/static/hub.js` 聚合产物（见 docs/REFLEX-FRONTEND-EVAL-20261112.md §6）。
+`/static/hub.js` 聚合产物。
 
 反假绿纪律（照 tests/test_ls_guard.py 的 R5）：轨道 B 在现状「0 条 import」下，
 依赖边判据的循环体不执行，属**条件不变量**而非空转 —— 另有 4 条非空判据在跑

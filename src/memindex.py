@@ -6,9 +6,7 @@
 
 本模块把慢源的语料投影进一个 FTS5 trigram 索引，让它们从「必然超时」变成毫秒级。
 
-设计书：`docs/superpowers/specs/2026-10-02-memindex-a4-design.md`。
-
-四条硬约束（违反任一即为缺陷，改动前先读设计书对应节）：
+四条硬约束（违反任一即为缺陷）：
 1. **枚举必须走 os.scandir + realpath**：`~/.codex/sessions` 是**根符号链接**，GNU `find`/`du`
    默认 `-P` 不跟随根软链 ⇒ 实测 `find` 只看到 1 个文件、`du` 报 0，而 `rg`/`os.walk` 看到 273。
    同理**绝不能用 `du`/`find` 估容量**。

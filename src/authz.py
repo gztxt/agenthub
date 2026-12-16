@@ -10,7 +10,7 @@
   · 本模块**当前不参与鉴权**。`write_gate` 仍是唯一闸门，行为零变化。
     接 enforce 是 P0-2，届时先干跑再切。
 
-scope 边界（与 docs/HUB-AUTHZ-INVENTORY-20261109.md 一致）：
+scope 边界：
   hub.task.write      起/停/重排任务（能拉起 agent）
   hub.agent.write     agent 注册、对话、pty、UI 进程、会话改名
   hub.memory.write    L1/L2/L3 与归档

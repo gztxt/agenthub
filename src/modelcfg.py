@@ -86,8 +86,8 @@ def _ccr_api_key() -> str:
     ⚠ 2026-10-27 修：旧实现只读 `~/.claude-code-router/config.json`，而本机 CCR 已迁
     到 `config.sqlite`，该文件不存在 ⇒ 恒返回 ""。表现是「grok 的块里 api_key 被写成
     空串」——写入成功、调用 401。现按 config.py 的同一条解析链取值（与网关客户端同源，
-    不新增凭据）：CCR_OPENAI_KEY → ~/.config/jcode/provider-ccr.env → CCR_AUTH_TOKEN。"""
-    env_key = os.getenv("CCR_OPENAI_KEY", "")
+    不新增凭据）：HUB_GATEWAY_OPENAI_KEY → ~/.config/jcode/provider-ccr.env → HUB_GATEWAY_TOKEN。"""
+    env_key = os.getenv("HUB_GATEWAY_OPENAI_KEY", "")
     if env_key:
         return env_key
     p = _home() / ".config" / "jcode" / "provider-ccr.env"
@@ -97,8 +97,8 @@ def _ccr_api_key() -> str:
             return m.group(1)
     except OSError:
         pass
-    if os.getenv("CCR_AUTH_TOKEN"):
-        return os.getenv("CCR_AUTH_TOKEN", "")
+    if os.getenv("HUB_GATEWAY_TOKEN"):
+        return os.getenv("HUB_GATEWAY_TOKEN", "")
     try:
         d = json.loads((_home() / ".claude-code-router" / "config.json").read_text(encoding="utf-8"))
         return str(d.get("APIKEY") or "")
@@ -117,8 +117,8 @@ CATALOG_TTL_S = float(os.getenv("HUB_MODEL_CATALOG_TTL", "60"))
 
 
 def _ccr_base() -> str:
-    # 2026-11-17：CCR 下线，网关位由 magpie :3425 接替
-    return os.getenv("CLAUDE_CCR_URL", "http://127.0.0.1:3425").rstrip("/")
+    # 2026-11-17：旧网关下线，网关位由 magpie :3425 接替
+    return os.getenv("HUB_GATEWAY_URL", "http://127.0.0.1:3425").rstrip("/")
 
 
 #: CCR config.sqlite 路径（readonly，与 memfed 同模式）。
@@ -569,7 +569,7 @@ def ccr_router_view() -> dict:
     try:
         import urllib.request
         req = urllib.request.Request(base + "/v1/models",
-                                     headers={"Authorization": "Bearer " + os.getenv("CCR_AUTH_TOKEN", "")})
+                                     headers={"Authorization": "Bearer " + os.getenv("HUB_GATEWAY_TOKEN", "")})
         with urllib.request.urlopen(req, timeout=2) as resp:
             d = json.loads(resp.read().decode("utf-8"))
         n = len(d.get("data") or [])

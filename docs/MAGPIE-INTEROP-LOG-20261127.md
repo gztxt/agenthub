@@ -47,7 +47,7 @@
 
 **根因（全链路）**
 `.env` 有两个网关 base，约定不同：
-`CLAUDE_CCR_URL=http://127.0.0.1:3425`（裸主机）、
+`HUB_GATEWAY_URL=http://127.0.0.1:3425`（裸主机）、
 `MANAGER_LLM_BASE_URL=http://127.0.0.1:3425/v1`（已含 /v1）。
 4 个消费方里 2 个已各自归一（`llm.messages_url()` 2026-11-20、`gwprobe.models_url()`），
 另 2 个硬拼 `/v1/...` ⇒ `/v1/v1/...` = 404。

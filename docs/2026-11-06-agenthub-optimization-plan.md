@@ -111,7 +111,7 @@ AssertionError: 'TMPDIR' unexpectedly found in {...}
 ```
 
 第二条的 `{...}` 是**完整子进程环境**，实测含 11 个以上凭据键（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、
-`MANAGER_LLM_API_KEY`、`OPENROUTER_API_KEY`、`PARALLEL_API_KEY`、`WIGOLO_LLM_API_KEY`、`CCR_AUTH_TOKEN`、
+`MANAGER_LLM_API_KEY`、`OPENROUTER_API_KEY`、`PARALLEL_API_KEY`、`WIGOLO_LLM_API_KEY`、`HUB_GATEWAY_TOKEN`、
 `TERM_TOKEN`、`HUB_SUPERADMIN_PW`、`HUB_PASSCODE`、`CLAUDE_CODE_MESSAGING_TOKEN`），值为明文。
 **本文件不复制任何值**；`[t2] §9/§11` 已记录同类泄漏出现在 `logs/test-all.log` 与 `f5ab16d2f5-t2-l0-hermetic.log`，**勿外传**。
 

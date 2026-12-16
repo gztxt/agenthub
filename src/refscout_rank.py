@@ -1,6 +1,6 @@
 """查询构造与打分（**纯函数**：输入字符串/字典，输出分数）。
 
-由 `src/refscout.py` 按 `docs/SPLIT-PLAN-20261031.md` §3.1 机械切出（纯搬运，无行为变更）。
+由 `src/refscout.py` 按拆分计划 §3.1 机械切出（纯搬运，无行为变更）。
 
 **跨模块引用一律走模块属性**（`_rc_rank._enrich(...)` 而非 `from refscout_rank import _enrich`）：
 名字绑定是拷贝，给某个模块打补丁时拷贝不会跟着变 —— 2026-10-31 实测踩过（5 条红）。
@@ -165,7 +165,7 @@ def alias_groups(keywords: List[str]) -> List[Tuple[List[str], List[str]]]:
     （health / uptime / monitoring / status page）差异极大，按词元算覆盖度会把
     「只说中一半」的正确仓判成不相关。
 
-    **同义词只给部分学分（`SYN_CREDIT`）**：实测（`docs/REFERENCE-RADAR-QX-20261021.md`）
+    **同义词只给部分学分（`SYN_CREDIT`）**：实测：
     给同义词满学分时，`cron` 会被 `scheduler`/`scheduling` 命中，日历类与 k8s 直接
     占住 top5。扩展项本来就比原词弱，学分必须体现这一点。
     """

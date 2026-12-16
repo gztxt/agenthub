@@ -314,7 +314,7 @@ VERSION = "0.13.249"
 
 # v0.13.230（2026-11-30）：产物校验支持「子仓根」相对路径（实测 run f5ab16d2f5 的 t6）——
 #   ① 病根：派发 cwd = 工作区根 `/fs/1000/ftp/技术文档`，而任务/执行者把
-#      `docs/optimization-draft.md` 当**仓根**相对路径写进 `技术文档/agenthub/docs/`
+#      `docs/<草稿>.md` 当**仓根**相对路径写进 `技术文档/agenthub/docs/`
 #      （文件真实存在 34KB）⇒ 旧实现只认根下一条路径 ⇒ `missing` + repairable
 #      ⇒ 重试升档 + 下游 blocked，这是第三类假红；
 #   ② 修法：根下不在 ⇒ 在工作区根的直接子目录里找同一相对路径（上限 200 个、只 stat
@@ -623,7 +623,7 @@ VERSION = "0.13.249"
 #      灌回页面），7 条断言全绿；红况必须复现「chatInput 打不开 / body 能打开」。
 
 # v0.13.185（2026-10-31）：四件基础设施小改，来源是对《AgentHub 全面升级方案.docx》的
-#   逐条实测复核（`docs/UPGRADE-PLAN-REVIEW-20261031.md`）。其中两项文档说"完全缺失"、
+#   逐条实测复核（旧《AgentHub 全面升级方案》复核）。其中两项文档说"完全缺失"、
 #   实测**已存在**（⌘K 命令面板、toast + boxBusy 三态），故本轮是扩展不是新建。
 #   ① 命令面板三类目（页面/实体/动作）+ ↑↓ 选择；页面按 `#page-<id>` 运行时过滤
 #      （静态清单会指向已删页，而 go() 对未知页静默退回 classroom ⇒ "点了没反应"）。
@@ -2060,7 +2060,7 @@ async def startup():
     sa = selfattest.boot()   # 记下启动那一刻的 sha，供 /health 判 code_stale
     log.info(f"[Agent Hub] 启动完成 v{VERSION} sha={sa['git_sha_boot'] or '?'}，"
              f"监听 {config.host}:{config.port}")
-    log.info(f"[Agent Hub] CCR: {config.ccr_url} | pi: {config.pi_url} | "
+    log.info(f"[Agent Hub] 网关: {config.gateway_url} | pi: {config.pi_url} | "
              f"jcode: {config.jcode_url} | TDAI: {config.tdaI_url}")
     log.info(f"[Agent Hub] LLM（记忆 L2 重建 / DAG 拆解）: {config.manager_llm_base} "
              f"model={config.manager_llm_model}")

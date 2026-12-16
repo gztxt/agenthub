@@ -1,8 +1,6 @@
 """P3 v1 归一化事件契约（供 headless / 直连适配层使用，不碰 pty 终端链路）。
 
-设计依据：docs/P3-EVENT-CONTRACT-DESIGN-20261109.md §3.1 / §5 / §6。
-
-边界（与设计逐条对齐）：
+边界（与 2026-11-09 事件契约逐条对齐）：
   · 只 6 类业务事件 + error，不做 t3code 的 14 类全集，不做 fork/rollback；
   · envelope 单一定义，v 直接取 P4 的 meta.PROTOCOL_VERSION（§5.10：冲突以 P4 为准）；
   · seq 由 EventEmitter 单调递增，turn_id 标识一轮；

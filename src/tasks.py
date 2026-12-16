@@ -7,7 +7,7 @@
 - 上下文传递：上游 output 注入下游 prompt（临时记忆区语义，限长防爆炸）
 - Leader 拆解：LLM 产出受校验的 JSON DAG（环检测/引用检测/数量与深度限制）
 
-2026-10-31 片3 文件级拆分（`docs/SPLIT-PLAN-20261031.md` §3.3）后的分层：
+2026-10-31 片3 文件级拆分后的分层：
 `tasks_tiers`（纯逻辑/配置）← `tasks_runner`（执行/验证/结算）← `tasks_dag`（拆解）
 ← `tasks_replan`（重拆）← **本文件（run CRUD + 路由）**。本文件只剩 run 生命周期与
 HTTP 出口；`tasks.X` 一律是门面重导出，改实现请去对应层。

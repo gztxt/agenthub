@@ -6,7 +6,7 @@
   语义 200（已发中断）/ 404（没有活动运行）/ 409（有运行但 provider 不支持中断）。
 - 鉴权：沿用 main.py 的全局 write_gate（POST 一律走它），本模块不另造闸门。
 
-设计边界（docs/P3-EVENT-CONTRACT-DESIGN-20261109.md §5）：
+设计边界：
   · 不把 JSON 事件写进 term 字节流，不解析 ANSI；
   · 不新建事件溯源表 / outbox；会话落盘仍用 chat_sessions/chat_messages；
   · 不实现 steer / fork / rollback（steer 未支持时只能回 unsupported_steer）。

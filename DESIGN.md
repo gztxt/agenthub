@@ -19,8 +19,8 @@
          │     │     │               │
     ┌────▼──┐ ┌▼────▼──┐ ┌─────────▼───┐
     │Claude │ │  pi    │ │   jcode     │
-    │(CCR:3 │ │(:30141)│ │  (:3457)    │
-    │ 456)  │ │        │ │             │
+    │(:3425)│ │(:30141)│ │  (:3457)    │
+    │       │ │        │ │             │
     └───────┘ └────────┘ └─────────────┘
               │
          ┌────▼────┐
@@ -45,15 +45,15 @@
 
 ### 1. Agent Discovery（自动发现）
 - 扫描已知 Agent 配置（~/.claude, ~/.pi, ~/.jcode）
-- 检测端口占用（:3456, :30141, :3457, :8420）
+- 检测端口占用（:3425, :30141, :3457, :8420）
 - 自动生成 Agent Registry（SQLite）
 
 ### 2. Agent Adapters（适配器）
 | Agent | 协议 | 认证 | 端点 |
 |-------|------|------|------|
-| Claude | CCR OpenAI 兼容 | x-ccr-core-auth | :3456/v1/chat/completions |
+| Claude | OpenAI 兼容（magpie） | Bearer | :3425/v1/chat/completions |
 | pi | HTTP REST | Bearer Token | :30141/api/* |
-| jcode | OpenAI 兼容 | x-ccr-core-auth | :3457/v1/chat/completions |
+| jcode | OpenAI 兼容（magpie） | Bearer | :3425/v1/chat/completions |
 | TDAI | REST | 无 | :8420/* |
 
 ### 3. Unified Chat（统一对话）
@@ -96,7 +96,7 @@
 │   ├── registry.py               # Agent 注册表（SQLite）
 │   ├── adapters/                 # 唯一的子包：Agent 协议适配器
 │   │   ├── base.py               # 抽象基类
-│   │   ├── openai_compat.py      # claude/jcode → CCR:3456（OpenAI 兼容口径）
+│   │   ├── openai_compat.py      # claude/jcode → magpie :3425（OpenAI 兼容口径）
 │   │   └── ...                   # pi / TDAI 等
 │   ├── term.py                   # 嵌入式终端：PTY、WS、TTL 回收、尺寸所有权
 │   ├── memory.py / memfed.py / memstats.py / kb.py   # 记忆三层 + 联邦检索
@@ -256,7 +256,7 @@ POST   /telemetry/events/{source}
 - [ ] 简单 Web UI（HTML + JS）
 
 ### Phase 2（适配器层）- 3小时
-- [ ] Claude/CCR Adapter
+- [ ] Claude/magpie Adapter
 - [ ] pi Adapter
 - [ ] jcode Adapter
 - [ ] 统一对话接口

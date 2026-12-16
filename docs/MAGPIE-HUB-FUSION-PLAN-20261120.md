@@ -116,6 +116,11 @@ flowchart LR
 - P3 的终端录像 702 MiB 归档未执行（需维护窗口）。
 - P4 的 magpie 侧桥未做；按用户 2026-11-20 追加重定义，改为 **AgentHub 前端映射 magpie**，不修改 magpie 代码。前端已实现，待重启验证。
 
+> **✅ 2026-12-16 用户裁定收口（核实后结项）**：
+> - **P2**：旧路由保留兼容，已带 `Deprecation` / `Link` 响应头（`src/main.py:1108-1121` `_RETIRED_PREFIXES`），前端不再消费；不改成 410。
+> - **P3**：`term_recordings` 已由 retention 7 天清理接管（`src/retention.py:103`；`/health.retention` 有 `last_ok_at`），当前 1,078,210 行 / 536 MB（原 702 MiB 规模已回落）。
+> - **P4**：按 2026-11-20 改判为前端映射；随后用户令删除 magpie 统一页（`templates/index.html:2872`），页面已删，本项无剩余动作。
+
 ---
 
 ## 1. 取证基线

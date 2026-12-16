@@ -4,7 +4,7 @@
 
 本机有**两个**网关 base 环境变量，写法约定不同：
 
-    CLAUDE_CCR_URL=http://127.0.0.1:3425        # 裸主机（modelcfg 一族按裸主机拼 /v1/...）
+    HUB_GATEWAY_URL=http://127.0.0.1:3425        # 裸主机（modelcfg 一族按裸主机拼 /v1/...）
     MANAGER_LLM_BASE_URL=http://127.0.0.1:3425/v1  # 已含 /v1（hub LLM / judge 用）
 
 任何一处「base + "/v1/xxx"」只要拿到的是后者，就拼成 `/v1/v1/xxx` ⇒ 网关 404。

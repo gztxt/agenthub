@@ -33,7 +33,7 @@
 --------
 优先级：环境变量 `TDAI_API_KEY`/`TDAI_SERVICE_ID`/`TDAI_URL` → `~/.pi/agent/memory-tencentdb.json`
 的 `server.{apiKey,serviceId,endpoint}` → 默认 127.0.0.1:8420。
-（读第三方配置文件这一手照抄 `config.py:55-68` 的 `_resolve_ccr_openai_key` 既有范式。）
+（读第三方配置文件这一手照抄 `config.py:55-68` 的 `_resolve_gateway_openai_key` 既有范式。）
 **apiKey 只在请求头里存在，绝不进日志、绝不进异常 message、绝不出现在本模块任何返回值里。**
 """
 from __future__ import annotations

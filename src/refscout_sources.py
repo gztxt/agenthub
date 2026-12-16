@@ -1,6 +1,6 @@
 """情报来源：自有 GitHub 仓（含 fork）的同步与列表。只碰 GitHub API 与 ghsettings。
 
-由 `src/refscout.py` 按 `docs/SPLIT-PLAN-20261031.md` §3.1 机械切出（纯搬运，无行为变更）。
+由 `src/refscout.py` 按拆分计划 §3.1 机械切出（纯搬运，无行为变更）。
 
 **跨模块引用一律走模块属性**（`_rc_rank._enrich(...)` 而非 `from refscout_rank import _enrich`）：
 名字绑定是拷贝，给某个模块打补丁时拷贝不会跟着变 —— 2026-10-31 实测踩过（5 条红）。

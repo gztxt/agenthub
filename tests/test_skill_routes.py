@@ -1,8 +1,5 @@
 """D1 闸门：22 路发现点（+条件 local 路）+ 排除清单 + state 四态 + glob 路。
 
-设计书：docs/superpowers/specs/2026-10-03-skill-center-auto-invoke-design.md §4
-计划：docs/superpowers/plans/2026-10-03-skill-center-auto-invoke.md Task 1
-
 分层（tests/README.md）：
 - L0 纯逻辑：路由表内容、排除清单形状、glob 展开、多根部分失败、_scan_one 的 reason 三态、
   **dedup 机制**（在 tempfile 里造软链重叠，不拿宿主形态当断言）

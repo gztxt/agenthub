@@ -6,7 +6,7 @@
 许可证闸门的情报卡。只产出建议与固定引用（`repo@sha`），**不克隆、不改项目、
 不自动加依赖**。
 
-【P0 实测结论，直接写进实现】判例见 `docs/REFERENCE-RADAR-P0-20261021.md`：
+【P0 实测结论，直接写进实现】：
 1. 主检索臂必须收窄到 `in:name,description,topics`。带 `in:readme` 时
    `websocket pty` 的 top1 是 9.6 万星清单 —— 词面命中不等于功能命中。
 2. 「最新」与「最相关」是两个轴：按 `updated` 排序的 top3 全是 0~1 star 作业仓。

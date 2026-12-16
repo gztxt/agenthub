@@ -64,6 +64,10 @@ class _Base(unittest.TestCase):
                    " VALUES('s1','srv','stdio','echo','[]','{}',NULL,1,'','t','t')")
         self._saved = (mcpgw._session_for, mcpgw._check_rate)
         self._saved_mode = mcpgw.MCP_ACL_MODE
+        # T-16 第二阶段（2026-12-16）生产 .env 已 = enforce；用例基线仍按第一阶段
+        # shadow 钉（否则 import 顺序不同会让同一批用例在 shadow/enforce 间漂）。
+        # enforce 用例在用例内自己切。
+        mcpgw.MCP_ACL_MODE = "shadow"
         mcpgw._check_rate = lambda *a, **k: None
 
         async def session_for(server):
@@ -165,9 +169,14 @@ class TestGlobalShadowInventory(_Base):
     """T-16 第一阶段：全局 `MCP_ACL_MODE=shadow` 只盘点、不改决定。"""
 
     def test_default_mode_is_shadow(self):
+        """环境未设/空/乱填 ⇒ shadow（T-16 生产翻 enforce 走 .env，不改代码默认）。
+
+        不再断言模块级 `mcpgw.MCP_ACL_MODE`：它取 import 时刻的 `os.getenv`，
+        而 `.env` 由 config 在之后 load_dotenv（import 顺序不同值不同）——
+        生产翻的是 .env 那个键，归一化函数的默认仍是 shadow。
+        """
         import os
         from unittest.mock import patch
-        self.assertEqual("shadow", mcpgw.MCP_ACL_MODE)
         env = {k: v for k, v in os.environ.items() if k != "MCP_ACL_MODE"}
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual("shadow", mcpgw._acl_global_mode())
@@ -232,6 +241,33 @@ class TestGlobalShadowInventory(_Base):
         # 已有 allow 规则命中时 enforce 不误伤
         self._rule(allow=True, effect="enforce")
         self.assertTrue(mcpgw._acl_check("a1", "s1", "any_tool")["allowed"])
+
+    def test_enforce_zero_hit_denies_with_event(self):
+        """T-16 第二阶段：enforce 下零命中 ⇒ 403 且落 `mcp_acl_enforce` 事件。"""
+        from fastapi import HTTPException
+        mcpgw.MCP_ACL_MODE = "enforce"
+        body = mcpgw.CallIn(agent_id="a1", server="s1", tool="any_tool", args={})
+        with self.assertRaises(HTTPException) as cm:
+            asyncio.run(mcpgw.mcp_call(body))
+        self.assertEqual(403, cm.exception.status_code)
+        rows = db.query("SELECT * FROM profile_events WHERE source='mcp_acl_enforce'")
+        self.assertEqual(1, len(rows))
+        self.assertEqual("denied", rows[0]["status"])
+        d = json.loads(rows[0]["detail"])
+        self.assertEqual("s1", d["server_id"])
+        self.assertEqual("a1", d["agent_id"])
+        self.assertEqual("any_tool", d["tool"])
+        self.assertFalse(d["rule_hit"])
+        self.assertEqual("enforce", d["acl_mode"])
+
+    def test_enforce_rule_hit_still_allowed_no_deny_event(self):
+        """已有规则命中的 server（现网 ekko 形态）在 enforce 下不被误伤、不落拒绝事件。"""
+        mcpgw.MCP_ACL_MODE = "enforce"
+        self._rule(allow=True, effect="enforce")
+        out = self._call()
+        self.assertTrue(out["ok"])
+        self.assertEqual(
+            [], db.query("SELECT * FROM profile_events WHERE source='mcp_acl_enforce'"))
 
     def test_cloud_metadata_hard_reject_unaffected(self):
         from fastapi import HTTPException

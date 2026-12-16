@@ -107,7 +107,7 @@ def _resolve(rel: str, root: Path):
     """相对路径 → (命中的绝对路径, 同名额)。
 
     为什么需要第二层（2026-11-30 实测 run `f5ab16d2f5` 的 t6）：派发 cwd 是工作区根
-    `/fs/1000/ftp/技术文档`，而任务与执行者把 `docs/optimization-draft.md` 当**仓根**
+    `/fs/1000/ftp/技术文档`，而任务与执行者把 `docs/<草稿>.md` 当**仓根**
     相对路径写进了 `技术文档/agenthub/docs/`（文件真实存在 34KB）。旧实现只认根下一条
     路径 ⇒ 判 `missing` + repairable ⇒ 重试升档 + 下游 blocked，**又一次假红**。
 

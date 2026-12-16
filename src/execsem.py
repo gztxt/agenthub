@@ -39,6 +39,9 @@ SOURCES: Tuple[str, ...] = (
     "cron_run",       # cronjobs：定时作业
     "mcp_call",       # mcpgw：MCP 工具调用
     "mcp_acl_shadow", # P2 C2：影子 ACL 规则「本应拒绝」的记录（不拦，但必须可查）
+    # T-16 第二阶段（2026-12-16 翻 enforce）：零命中默认拒绝**真的拦了**的留证。
+    # 不并进 mcp_acl_shadow：那是「本会拒但放行」（degraded），这里是「已拒」（blocked）。
+    "mcp_acl_enforce",
     # PT-20261110-01：源抓取与自动安装。为什么不并进 mcp_call：那是**一次工具调用**
     # 的成败，这里是「目录同步/装上了一个 server」的配置动作，混进去会让工具成功率
     # 被运维动作污染。
@@ -108,6 +111,7 @@ STATUS_MAP: Dict[str, Dict[str, str]] = {
     "mcp_source": {"success": "ok", "fail": "failed"},
     # P2 C2：影子规则只观测不拦 ⇒ 命中即「有异常但未阻断」= degraded（不是 failed）。
     "mcp_acl_shadow": {"would_deny": "degraded"},
+    "mcp_acl_enforce": {"denied": "blocked"},
     "rest": {"success": "ok", "fail": "failed", "degraded": "degraded"},
     "ctx_manifest": {"ok": "ok", "degraded": "degraded"},
     # resilience：`ok` + `classification` 的八类错误（见 src/resilience.ERROR_KINDS）

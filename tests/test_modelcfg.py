@@ -1301,10 +1301,10 @@ class MLiveProbe(_HomeFixture):
 
         orig = _u.urlopen
         _u.urlopen = _fake
-        # 环境里的 CCR_OPENAI_KEY / CCR_AUTH_TOKEN 优先级高于文件（开发机常有），
+        # 环境里的 HUB_GATEWAY_OPENAI_KEY / HUB_GATEWAY_TOKEN 优先级高于文件（开发机常有），
         # 留着会让断言读到真 key ⇒ 这里临时摘掉，专测「文件回落链」。
         saved = {k: os.environ.pop(k, None)
-                 for k in ("CCR_OPENAI_KEY", "CCR_AUTH_TOKEN")}
+                 for k in ("HUB_GATEWAY_OPENAI_KEY", "HUB_GATEWAY_TOKEN")}
         try:
             probe = modelcfg_verify._live_probe("alibaba/qwen3.8-max")
         finally:
@@ -1571,14 +1571,14 @@ class MCodebuddy(_HomeFixture):
 
     def setUp(self):
         super().setUp()
-        self._old_key = os.environ.get("CCR_OPENAI_KEY")
-        os.environ["CCR_OPENAI_KEY"] = "key-fixture-ccr"
+        self._old_key = os.environ.get("HUB_GATEWAY_OPENAI_KEY")
+        os.environ["HUB_GATEWAY_OPENAI_KEY"] = "key-fixture-ccr"
 
     def tearDown(self):
         if self._old_key is None:
-            os.environ.pop("CCR_OPENAI_KEY", None)
+            os.environ.pop("HUB_GATEWAY_OPENAI_KEY", None)
         else:
-            os.environ["CCR_OPENAI_KEY"] = self._old_key
+            os.environ["HUB_GATEWAY_OPENAI_KEY"] = self._old_key
         super().tearDown()
 
     def _models(self):
@@ -1696,15 +1696,15 @@ class MCodebuddyEffective(_HomeFixture):
 
     def setUp(self):
         super().setUp()
-        self._old_key = os.environ.get("CCR_OPENAI_KEY")
-        os.environ["CCR_OPENAI_KEY"] = "key-fixture-ccr"
+        self._old_key = os.environ.get("HUB_GATEWAY_OPENAI_KEY")
+        os.environ["HUB_GATEWAY_OPENAI_KEY"] = "key-fixture-ccr"
         self._write(".workbuddy/models.json", "[]")
 
     def tearDown(self):
         if self._old_key is None:
-            os.environ.pop("CCR_OPENAI_KEY", None)
+            os.environ.pop("HUB_GATEWAY_OPENAI_KEY", None)
         else:
-            os.environ["CCR_OPENAI_KEY"] = self._old_key
+            os.environ["HUB_GATEWAY_OPENAI_KEY"] = self._old_key
         super().tearDown()
 
     def test_effective_state_reports_terminal_channel(self):

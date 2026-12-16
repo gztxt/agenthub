@@ -484,7 +484,7 @@ _sessions: Dict[str, Session] = {}
 _dying: Dict[int, "Session"] = {}
 
 
-# 输出合并窗口（毫秒）。5ms 是 paseo 实测值（上游 docs/terminal-performance.md:5-16；摘引见本仓 docs/PASEO-FUSION-PLAN-20260929.md），
+# 输出合并窗口（毫秒）。5ms 是 paseo 实测值（上游 docs/terminal-performance.md:5-16），
 # 不是随手取的：再大就会让按键回显可见地发黏，再小则合并不住 npm run build 这种
 # 持续高频吐字节的场景。
 TERM_COALESCE_MS = 5.0

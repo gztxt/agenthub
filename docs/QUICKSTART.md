@@ -55,7 +55,7 @@ curl -s http://127.0.0.1:3102/health
 | `TERM_TOKEN` | **已废弃（2026-11-07 C 档）**：终端鉴权改走登录会话 Cookie / HTTP Basic，此项保留仅为兼容历史 .env | 勿用 |
 | `HUB_PASSCODE` | **已废弃（2026-11-07 C 档）**：设置写端点改由登录闸门保护，此项保留仅为兼容历史 .env | 勿用 |
 | `HOOK_AUTH_TOKEN` | 遥测写入口令；**空=仅回环可写** | 对外接入则必须 |
-| `CLAUDE_CCR_URL` / `JCODE_URL` / `PI_WEB_URL` / `TDAI_URL` | 各下游端点（自定义部署时改） | 视环境 |
+| `HUB_GATEWAY_URL` / `JCODE_URL` / `PI_WEB_URL` / `TDAI_URL` | 各下游端点（自定义部署时改） | 视环境 |
 | `TERM_RECORD` | `1` 开终端录制（会写 `term_recordings` 表，见 §5 容量） | 可选 |
 
 **凭据口径**（2026-11-07 C 档后，`src/writeauth.py` 登录闸门覆盖全部写端点）：
@@ -109,5 +109,5 @@ systemctl --user status agenthub.service
 ## 7. 这个仓的外部依赖（都不是「装完即用」）
 
 - 被管理的 agent CLI：本机各自装、各自鉴权。
-- 网关：本机用 CCR（OpenAI 兼容口 :3456）供 claude/jcode 走对话；自定义部署需改 `CLAUDE_CCR_URL`。
+- 网关：本机用 magpie（OpenAI 兼容口 :3425）供 claude/jcode 走对话；自定义部署需改 `HUB_GATEWAY_URL`。
 - 记忆后端：TDAI（:8420）可选；不配也能跑（记忆中心降级）。

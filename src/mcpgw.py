@@ -332,8 +332,20 @@ def _acl_check(agent_id: Optional[str], server_id: str, tool: str) -> dict:
                 "acl_mode": mode, "mode": mode, "rule_hit": rule_hit,
                 "would_deny": False, "global_would_deny": False}
     if allowed:
-        # 第二阶段预留：显式 enforce 才翻转零命中；默认 shadow 永不进此支。
+        # 第二阶段（T-16，2026-12-16 用户裁定起生产 .env = enforce）：零命中翻 403。
+        # 拒前先落一条 `mcp_acl_enforce` 事件（验收要求「被拒且事件可见」；
+        # 记账不得吃掉真正的 403）。
         if mode == "enforce" and not rule_hit:
+            try:
+                db.log_profile_event(
+                    "mcp_acl_enforce", f"{server_id}/{tool}", "denied", None,
+                    detail={"agent_id": aid, "server_id": server_id,
+                            "server": server_id, "tool": tool,
+                            "rule_hit": False, "would_deny": True,
+                            "acl_mode": mode, "reason": reason,
+                            "actual": "deny（enforce 零命中默认拒绝）"})
+            except Exception:  # noqa: BLE001  审计记账不得吃掉 403
+                pass
             raise HTTPException(
                 403, f"ACL 拒绝 {aid} 调用 {server_id}/{tool}：{reason}"
                      "；MCP_ACL_MODE=enforce 无规则命中默认拒绝")

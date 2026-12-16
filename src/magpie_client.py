@@ -37,7 +37,7 @@ log = logging.getLogger("magpie_client")
 
 #: 网关 base（裸主机）。与 modelcfg 同源，零新增配置。
 def _base() -> str:
-    return os.getenv("CLAUDE_CCR_URL", "http://127.0.0.1:3425").rstrip("/")
+    return os.getenv("HUB_GATEWAY_URL", "http://127.0.0.1:3425").rstrip("/")
 
 
 MODELS_TTL_S = float(os.getenv("MAGPIE_MODELS_TTL", "60"))

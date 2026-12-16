@@ -25,7 +25,7 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 - **Agent**（`agent`）：pi / claude / codex / jcode / grok / opencode / cloudcli / qwenpaw …
   四种入口 = 原生会话(embed) / 终端(term) / 对话(chat) / ↗UI。CLI 型走 hub 自建 pty
   （`src/term.py`：WebSocket + 本地化 xterm.js，argv 不经客户端、无 shell，命令取自画像）
-- **网关**（`gateway`）：CCR 唯一在役（FCC 已退役，列此仅为防误判）
+- **网关**（`gateway`）：magpie（:3425）唯一在役
 - **服务 / 记忆 / 工具**：只给快捷方式，无对话按钮
 
 四层能力：**画像驱动检测**（`src/profiles.py`，/proc + systemd + docker 三路判定）、
@@ -64,7 +64,7 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 | **测试与闸门** | 92 两类测试假绿与派生检出判据失效｜101 e2e 试点的三个假绿与「API 先读」｜151 L0 依赖未跟踪文件该归 host_only｜152 ground truth 落进被测可读树 ⇒ 正对照恒真｜179 `setdefault` 撞 `override=True`：空操作伪装成夹具｜180 我报的隐患不存在（重复踩别人已修的坑）|
 | **终端与 pty** | 75 惯性尾巴被逐帧取整吞掉｜83 鼠标跟踪卡死与看门狗｜85/90 备用屏跨会话污染｜91 选不中/复制不动（鼠标回装清选区）｜96 OSC11 应答被pty 回显 |
 | **前端与界面判据** | 39 窄屏抽屉白遮挡与**分档偏好不变量**｜40 窄屏浮层残留与**浮层唯一性三条**｜100 flex 间距两个隐蔽来源｜153 换树未证明停稳 ⇒ 静态资源全 404 而 `/` 仍 200｜155 项目页 agent 下拉空框（同步渲染撞异步数据源）|
-| **模型路由与网关** | 45 同 key 双网关冗余判定与 FCC 退役｜48 CCR 模型清单可观测化｜61 各 agent 模型统一设置口径｜69 模型设置持久化的三条调用通道与配置漂移｜161 pi provider 重名分叉｜177 HiRoute 融合报告的六处捏造（**外部评估不可轻信**的样本）|
+| **模型路由与网关** | 45 同 key 双网关冗余判定与 FCC 退役｜48 网关模型清单可观测化｜61 各 agent 模型统一设置口径｜69 模型设置持久化的三条调用通道与配置漂移｜161 pi provider 重名分叉｜177 HiRoute 融合报告的六处捏造（**外部评估不可轻信**的样本）|
 | **记忆与检索** | 58 联邦化六批改造收口｜163 AMR 评估：格式契约 ≠ 检索系统｜172 D18 经验库接入记忆联邦 |
 | **任务与闭环** | 167 P0-2 成本度量（静默 0 即谎报）｜168 P0-4 证据分层（把「判不了」做成一等公民）｜170 P0-3 任务状态机｜171 P0-1 轨迹→数据集→经验库闭环｜174 经验抽取自动化与首次真实评估 |
 | **部署与运行** | 41 自证层改内容指纹与四类静默失效｜72跨文件系统迁移（worktree 指针要改两处）｜94 单元改名：漏改不报错只静默变空｜160 停稳闸只认 inactive 而 SIGTERM 143 落 failed｜173 xray 无单元无自启致16h 空窗 |
@@ -85,7 +85,7 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 | nathangtg/agent-hub @5bdc972（MIT） | **赛道不同**（上游＝让 LLM 调工具的企业编排平台／本机＝管本机 CLI 的控制台），重叠 <15%。只取 2 个零依赖横切设施：熔断器 + 限流退避 ⇒ 落`src/resilience.py` | `技术文档/nathangtg-agent-hub_融合评估报告.md`（本机工作区） |
 | aliyun/ai-agent-handbook @e97f890d（Apache-2.0） | **文档站、代码层为零**（0 个 `.py`）⇒ 不能按组件融合，只能「方法论对标 + 知识通道」 | [`docs/AI-AGENT-HANDBOOK-融合评估-20261014.md`](docs/AI-AGENT-HANDBOOK-融合评估-20261014.md) |
 | AgentMemoryRepo/agentmemoryrepo（MIT） | **能融合但是格式层**，不是替换：它刻意不做检索层（SPEC 仅 1940 字节）⇒ 与本机 FTS/LIKE+TDAI 语义+RRF 不同层 | [`docs/AGENT-MEMORY-REPO-评估-20261013.md`](docs/AGENT-MEMORY-REPO-评估-20261013.md) |
-| higress-group/HiRoute | **报告结论不可采信、不实施**：该报告对 hub 架构大面积凭空捏造，且 HiRoute 是替换网关的本地网关（接法在 CCR 层，与本仓无关） | `agent-knowledge/177`（本机工作区） |
+| higress-group/HiRoute | **报告结论不可采信、不实施**：该报告对 hub 架构大面积凭空捏造，且 HiRoute 是替换网关的本地网关（接法在网关层，与本仓无关） | `agent-knowledge/177`（本机工作区） |
 
 > **一条元教训**（见 `agent-knowledge/177`）：LLM 生成的「本项目评估报告」可能整篇虚构本仓的类名与文件路径。
 > 采纳任何外部评估前，先grep 验证它提到的每个符号**确实存在**。
@@ -110,7 +110,7 @@ POST /api/term/sessions  {agent_id, session_id?}   带 session_id 即续聊该�
 
 ## 配置（.env）
 
-- `CCR_OPENAI_KEY` 留空时自动读 `~/.config/jcode/provider-ccr.env`（3456 OpenAI 口实测唯一有效链）
+- `HUB_GATEWAY_OPENAI_KEY` 留空时自动读 `~/.config/jcode/provider-ccr.env`（magpie OpenAI 口 :3425）
 - `MANAGER_LLM_BASE_URL=http://127.0.0.1:8082`（FCC，Anthropic /v1/messages）+ `MANAGER_LLM_API_KEY` + `MANAGER_LLM_MODEL`
 - `HOOK_AUTH_TOKEN` 留空=仅回环可写；对外接入必须设置
 

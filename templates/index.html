@@ -2127,7 +2127,7 @@
                         <!-- 对话工具栏（参考 pi/qwenpaw：模型 + 工作目录 + 会话 + 工具） -->
                         <div class="bar" id="chatToolbar" style="gap:6px;padding:6px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap">
                             <b id="chatEntName" class="ent-name" title="当前实体"></b>
-                            <select id="chatModel" style="max-width:220px" title="对话模型（CCR /v1/models 动态）">
+                            <select id="chatModel" style="max-width:220px" title="对话模型（网关 /v1/models 动态）">
                                 <option value="">加载模型中…</option>
                             </select>
                             <button class="btn ghost sm" id="chatModelRefresh" title="重新拉取模型列表" onclick="loadChatModels(true)"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
@@ -2363,7 +2363,7 @@
                         <div class="sp-sub">联邦检索</div>
                         <div class="hint" id="memFedHint" style="margin-bottom:8px">本地 L1 + TDAI 权威库 + 9 路外部源 · RRF 融合</div>
                         <div class="toolbar">
-                            <input id="memFedQ" placeholder="跨全部记忆源检索（如：端口 / 备份 / CCR）…" onkeydown="if(event.key==='Enter')memFedSearch()">
+                            <input id="memFedQ" placeholder="跨全部记忆源检索（如：端口 / 备份 / 网关）…" onkeydown="if(event.key==='Enter')memFedSearch()">
                             <button class="btn sm" onclick="memFedSearch()">检索</button>
                         </div>
                         <div class="toolbar">
@@ -3338,7 +3338,7 @@
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="kbQ" placeholder="检索知识库（如：CCR / 备份 / 端口）…" oninput="kbQDebounced()" onkeydown="if(event.key==='Enter')kbSearch()">
+                            <input id="kbQ" placeholder="检索知识库（如：网关 / 备份 / 端口）…" oninput="kbQDebounced()" onkeydown="if(event.key==='Enter')kbSearch()">
                             <button class="btn sm" onclick="kbSearch()">检索</button>
                         </div>
                         <div class="toolbar">
@@ -3598,7 +3598,7 @@
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>模型调用计量</h3>
-                        <div class="sp-r"><span class="hint">只读 · 数据来源 CCR usage_events（全 agent）</span></div>
+                        <div class="sp-r"><span class="hint">只读 · 数据来源网关 usage 账本（全 agent）</span></div>
                     </div>
                     <div class="sp-bd">
                         <div class="hint" style="margin-bottom:10px">
@@ -3896,7 +3896,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=4260163d';
+      var HUB_SRC = '/static/hub.js?v=0bfe601a';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

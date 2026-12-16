@@ -22,6 +22,21 @@
 > insufficient = 1 项（T-16 翻 deny，`acl_shadow_report()` 实测 `total_records=0`，缺盘点样本，
 > 盲翻会断现网唯一 MCP server）／fail = 0 项／不做 = 2 项（T-31 `auth_url` 非死代码、T-42 无收益）。
 > 验收口径：L0 hermetic 4927/0/0 validity=pass，L1 host 79/0 validity=pass，收集器 5007=5007。
+> **v1.9 覆盖（2026-12-16 用户裁定）**：T-16 由 insufficient → **pass** ⇒ 三态改为 pass 30 / insufficient 0 / 不做 2（详见下方 v1.9 横幅）。
+
+> **v1.9（2026-12-16 用户裁定 · T-16 翻 enforce）**：用户令「交互式问答裁定未完成的任务，然后按建议直接执行」。
+> T-16 由 insufficient → **pass**：`.env` 备份 `.env.bak-20261216_205523-T16-mcp-acl-enforce` 后加
+> `MCP_ACL_MODE=enforce`（下次重启生效）；`src/mcpgw.py:335` enforce 零命中 403 前落 `mcp_acl_enforce`
+> 审计事件（`execsem.SOURCES` / `STATUS_MAP` 同步登记，`denied→blocked`）。
+> 翻转安全性实测：`mcp_servers` 现网只有 `ekko-studio-use`，`mcp_acl` 已有 4 条覆盖规则
+> （manager/hub-self allow、`*` deny，全部 effect=enforce）⇒ 命中规则者行为不变；enforce 只拦
+> 「无任何规则覆盖的新 server」。
+> 测试：`tests/test_mcp_acl_shadow_l0.py` 补 2 例 enforce 用例（403+事件 / 命中规则不误伤），
+> 并修掉对模块级 `MCP_ACL_MODE` 的 import 顺序依赖（生产 `.env`=enforce 后，config 先 import 时
+> 模块变量变成 enforce，会让 shadow 基线用例假红/随机红）。
+> 闸门：`test_mcp_acl_shadow_l0.py` + `test_execsem_p2_c3_l0.py` 31 passed；config-first import 顺序 48 passed。
+> 同次裁定另四条：PT-20261018-09 / PT-20260923-09 结项；PT-20260927-11 保持默认关结项；
+> MAGPIE 融合计划「未完成/需后续」三条核实后收口；PT-20261103-01 / PT-20260923-10 维持待验（未勾）。
 
 > **v1.7（2026-12-14 收尾批，v0.13.248）**：用户令「检索未完成任务，继续执行所有任务」。逐项核对残留面后：
 > **T-30 第二段**（04-terminal-ws.js 3,723 → 323 行；新增 21-chat/22-skill/23-kb/24-collab 四分片，旧行零丢失；
@@ -271,6 +286,7 @@
 - 动作：第一阶段 shadow 全量盘点（记录「无规则命中却放行」清单）；第二阶段翻转默认 deny，并生成现网规则的建议基线（从 shadow 日志派生 `*` 基线行供人审）；私网放行维持但加显式开关审计
 - 文件面：`src/mcpgw.py`、`src/mcpregistry.py`（仅登记侧提示）
 - 验收：翻转前 shadow 报告；翻转后新 server 无 ACL ⇒ 调用被拒且事件可见；现有在用 server 不断（基线行在）
+- **状态（2026-12-16 用户裁定 = pass）**：`.env` 加 `MCP_ACL_MODE=enforce`（备份 `.env.bak-20261216_205523-T16-mcp-acl-enforce`）；`mcpgw.py:335` 零命中 403 前落 `mcp_acl_enforce` 事件；测试补 2 例。下次重启生效。
 
 ### 5.3 P1 · 记忆/技能/安全面补强（与 5.2 并行，文件面不重叠）
 

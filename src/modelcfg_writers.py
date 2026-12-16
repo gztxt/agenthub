@@ -31,7 +31,7 @@ def _api_key() -> str:
 def _ccr_base() -> str:
     """惰性取 CCR 网关口（定义在 modelcfg.py）。
 
-    为什么不在本模块直接读 env：网关口有多个来源（CLAUDE_CCR_URL / 默认 3456），
+    为什么不在本模块直接读 env：网关口有多个来源（HUB_GATEWAY_URL / 默认 3425），
     真源在 modelcfg.py；复制一份必然漂移。惰性 import 防循环依赖。
     """
     import modelcfg as _mc

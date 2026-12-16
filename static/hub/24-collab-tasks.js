@@ -7,8 +7,8 @@
    四框 = 目标 / Agent / 模型 / 未完成轮次。三条设计判据（都来自实物运维）：
    ① **预览与执行分开**：预览走 `dry_run=true`（不落库不花钱），执行才真派活。
       原来一个按钮直接开跑，选错模型或选错轮次就是一轮 token 打水漂。
-   ② **模型框跟着 Agent 走**：钉死模型只对模型域是 CCR 的 Agent 生效；未选 Agent 时
-      模型框只有「自动」一项，并明写原因（塞 CCR ID 给 codebuddy 必报 unknown model）。
+   ② **模型框跟着 Agent 走**：钉死模型只对模型域在网关上的 Agent 生效；未选 Agent 时
+      模型框只有「自动」一项，并明写原因（塞网关模型 ID 给 codebuddy 必报 unknown model）。
    ③ **轮次是预算不是开关**：档位由后端 `ROUND_CHOICES` 下发（唯一真值），默认 1 =
       不自动重拆；前端不写死 [1,2,3,5]，否则后端调上限时前端还挂着旧档。 */
 
@@ -49,7 +49,7 @@ async function fillTaskModelSelect() {
     var d = await api('/api/models?agent_id=' + encodeURIComponent(agent));
     var list = (d && d.models) || [];
     if (!list.length) {
-      var msg = (d && d.error) ? ('模型清单取不到：' + d.error) : '该 Agent 没有可列模型（模型域不在 CCR）';
+      var msg = (d && d.error) ? ('模型清单取不到：' + d.error) : '该 Agent 没有可列模型（模型域不在网关）';
       var h = $('taskPreview');
       if (h) h.textContent = msg + '。钉死模型对它不生效，请用「自动」。';
       return;

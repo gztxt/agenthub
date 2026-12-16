@@ -16,19 +16,18 @@ _adapters: Dict[str, object] = {}
 
 
 def build_adapters(config) -> Dict[str, object]:
-    """按 config 构建全部适配器。CCR/jcode 共用 OpenAI 兼容协议 3456 口
-    （3457 实测仅 CCR 运行时健康口，不接受 chat 流量）。只调用，不改 CCR。"""
+    """按 config 构建全部适配器。claude/jcode 共用 OpenAI 兼容网关（magpie :3425）。只调用，不改网关。"""
     _adapters.clear()
     _adapters["claude"] = OpenAICompatAdapter(
-        config, "claude", base_url=config.ccr_url,
-        auth_token=config.ccr_openai_key, auth_style="bearer",
+        config, "claude", base_url=config.gateway_url,
+        auth_token=config.gateway_openai_key, auth_style="bearer",
         default_model=getattr(config, "claude_model", "") or "qwen3.8-flash",
-        display_name="Claude Code (CCR)")
+        display_name="Claude Code (magpie)")
     _adapters["jcode"] = OpenAICompatAdapter(
         config, "jcode", base_url=config.jcode_url,
-        auth_token=config.ccr_openai_key, auth_style="bearer",
+        auth_token=config.gateway_openai_key, auth_style="bearer",
         default_model=getattr(config, "jcode_model", "") or "qwen3.8-flash",
-        display_name="JCode (CCR)")
+        display_name="JCode (magpie)")
     # CLI 执行者：无条件注册，**可用性由 `available()` 在取池时判定** ——
     # 运行期新装/二进制被移走都要如实反映，不能靠启动时快照。
     for aid in CLI_SPECS:

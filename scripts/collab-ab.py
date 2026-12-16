@@ -11,11 +11,11 @@
   python3 scripts/collab-ab.py --goal-file work/goal.txt --pairs 20 --agent claude-code
   python3 scripts/collab-ab.py --goal "..." --dry-run          # 只预览两臂计划与预估，不落库
 
-凭据取 agenthub/.env 的 HUB_SUPERADMIN_PW（HTTP Basic，同 scripts/hub-basic.sh，不落 argv）。
+凭据取 agenthub/.env 的 HUB_SUPERADMIN_PW，经 `/api/users/login` 换会话 Cookie
+（T-24 后 Basic 默认只读，写端点需会话/令牌 scope）。不落 argv、不打印密码。
 结果 JSON 写 work/collab-ab/<时间戳>.json（不落 /tmp）。
 """
 import argparse
-import base64
 import json
 import pathlib
 import statistics
@@ -30,26 +30,43 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DONE_STATUSES = {"success", "failed", "blocked", "cancelled", "submitted"}
 
 
-def _basic_header(env_path: pathlib.Path = None) -> str:
-    """从 .env 读 HUB_SUPERADMIN_PW → Basic 头；缺密码直接报错。"""
+def _read_password(env_path: pathlib.Path = None) -> str:
     env_path = env_path or (ROOT / ".env")
-    pw = ""
     try:
         for line in env_path.read_text(encoding="utf-8").splitlines():
             if line.startswith("HUB_SUPERADMIN_PW="):
-                pw = line.split("=", 1)[1].strip().strip('"').strip("'")
-                break
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
     except OSError:
         pass
+    return ""
+
+
+def _login_header(base: str, env_path: pathlib.Path = None, timeout=30) -> str:
+    """登录拿会话 Cookie，返回可用作鉴权的 `Cookie: ...` 头。"""
+    pw = _read_password(env_path)
     if not pw:
-        raise SystemExit("缺 HUB_SUPERADMIN_PW（读 %s 失败）" % env_path)
-    user = "gztxt"
-    return "Basic " + base64.b64encode(("%s:%s" % (user, pw)).encode()).decode()
+        raise SystemExit("缺 HUB_SUPERADMIN_PW（读 .env 失败）")
+    body = json.dumps({"username": "gztxt", "password": pw}).encode("utf-8")
+    req = urllib.request.Request(
+        base.rstrip("/") + "/api/users/login", data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            cookies = r.headers.get_all("Set-Cookie") or []
+    except urllib.error.HTTPError as e:
+        raise SystemExit("登录失败 HTTP %s：%s" % (e.code, e.read().decode("utf-8", "ignore")[:200]))
+    pairs = [c.split(";", 1)[0] for c in cookies if "=" in c]
+    if not pairs:
+        raise SystemExit("登录成功但响应没有 Set-Cookie")
+    return "Cookie: " + "; ".join(pairs)
 
 
 def _req(base: str, method: str, path: str, auth: str, body=None, timeout=60):
     data = None
-    headers = {"Authorization": auth, "Accept": "application/json"}
+    headers = {"Accept": "application/json"}
+    if auth:
+        k, v = auth.split(": ", 1)
+        headers[k] = v
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -154,7 +171,7 @@ def main(argv=None):
         args.goal = pathlib.Path(args.goal_file).read_text(encoding="utf-8").strip()
     if not (args.goal or "").strip():
         ap.error("目标为空")
-    auth = _basic_header()
+    auth = _login_header(args.base)
 
     if args.dry_run:
         for mode, label in (("single", "单 Agent"), ("auto", "协同拆解")):

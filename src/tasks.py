@@ -1323,6 +1323,7 @@ async def run_summary(run_id: str):
     return {"ok": True, "run_id": run_id, "goal": rows[0].get("goal"),
             "budget": budget, "spent": spent,
             "state": state, "wall_ms": wall_ms, "active_ms": spent_ms,
+            "active_basis": "sum(tasks.spent_ms)，含重试与并行，可大于墙钟",
             "run": run, "total": total,
             "counts": counts,
             "progress": {"done": done, "total": total,

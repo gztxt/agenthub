@@ -211,9 +211,23 @@ def ensure(run_id: str, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[str
     """读：有归档就用归档，没有就现算并补写（存量 run 的第一次访问会落库）。"""
     got = stored(run_id)
     if got:
+        text = got.get("summary_text") or ""
+        kind = got.get("summary_kind") or ""
+        # 2026-12-17 收尾：存量归档只有正文、没有类型。若正文其实是一个产物路径，
+        # 首次访问时把它物化成「路径 + 正文开头」，不要再把路径当结论展示。
+        if not kind and text.strip():
+            mat = _artifact_text(text)
+            if mat:
+                try:
+                    db.execute("UPDATE task_runs SET summary_text=?,summary_kind=?"
+                               " WHERE run_id=?", (mat, "artifact_pointer", run_id))
+                except Exception:  # noqa: BLE001 — 升级失败就按原值返回
+                    pass
+                else:
+                    text, kind = mat, "artifact_pointer"
         return {"summary_task_id": got.get("summary_task_id") or "",
-                "summary_text": got.get("summary_text") or "",
+                "summary_text": text,
                 "summary_at": got.get("summary_at") or "",
-                "summary_kind": got.get("summary_kind") or "synthesis",
+                "summary_kind": kind or "synthesis",
                 "persisted": True}
     return persist(run_id, rows)

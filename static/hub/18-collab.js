@@ -623,7 +623,7 @@ function cbRenderRunMetrics(sum, detail) {
     + cbBar(total ? done / total : 0, done && done >= total ? 'ok' : '') + '</div>'
     + '<div class="cb-rm"><div class="cb-rm-h"><span>状态</span><b>'
     + cbEsc(sum.state || '-') + '</b></div>'
-    + '<div class="hint">墙钟 ' + cbDur(sum.wall_ms) + ' · 有效 ' + cbDur(sum.active_ms)
+    + '<div class="hint">墙钟 ' + cbDur(sum.wall_ms) + ' · Σ任务 ' + cbDur(sum.active_ms)
     + ((sum.run && sum.run.stop_reason) ? ' · ' + cbEsc(sum.run.stop_reason) : '') + '</div></div>'
     + '<div class="cb-rm"><div class="cb-rm-h"><span>已花 tokens</span><b>' + cbNum(usedTok) + '</b></div>'
     + (bTok
@@ -661,8 +661,8 @@ function cbRenderResult(sum, detail) {
     + ((tk.estimated_tasks || tk.unknown_tasks) ? '）' : '') + '</span></div>'
     + '<div class="cb-metric"><b>$' + (c.usd || 0) + '</b><span>credits ' + (c.credits || 0)
     + (c.unmatched ? ' · 未回填 ' + c.unmatched : '') + '</span></div>'
-    + '<div class="cb-metric"><b>' + cbDur(sum.wall_ms) + '</b><span>墙钟（有效 '
-    + cbDur(sum.active_ms) + '）</span></div>'
+    + '<div class="cb-metric"><b>' + cbDur(sum.wall_ms) + '</b><span>墙钟（Σ任务 '
+    + cbDur(sum.active_ms) + '，含重试/并行）</span></div>'
     + '</div>';
   html += '<div class="cb-result-hero"><div class="cb-result-h">结论'
     + (kindLabel ? ' <span class="cb-badge">' + cbEsc(kindLabel) + '</span>' : '')

@@ -2,7 +2,7 @@
 
 **来源**：用户令「分析协同模块执行过的任务 → 对比联网资料与现有代码 → 修复和优化」，
 并裁定执行 A（P0 止血）+ B（P1 质量）、`files` 拆 `reads/writes`、run 墙钟默认 2 小时。
-完整取证与对标见 `docs/COLLAB-AB-20261217.md`，L0 闸门 `tests/test_collab_ab_l0.py`（24 例）。
+完整取证与对标见 `docs/COLLAB-AB-20261217.md`，L0 闸门 `tests/test_collab_ab_l0.py`（26 例）。
 
 ### 一、实测出来的五个根因
 
@@ -44,8 +44,18 @@ pytest -q <核心 7 个文件>                     156 passed
 
 全量 L0：`ran=5006 / skipped=0 / failures=0 / errors=0`，`validity=pass`，
 收集器对账 `5086 = 5086`（225.9s）。前端 `scripts/build_hubjs.sh` 重建
-（`static/hub.js` 14,015 行，md5 `a47d762f`）。**生产未重启**：需空闲后
-`scripts/hub-restart.sh --reason "协同 A/B 批"`。
+（`static/hub.js` 14,015 行，md5 `5643b223`）。生产已于 2026-12-17 01:31 重启到
+v0.13.250（pid 278002）；收尾补丁（旧摘要升级 + Σ任务标签）需再重启一次。
+
+### 三·补 重启后收尾（2026-12-17 01:31 重启核验）
+
+- **旧摘要升级**：存量 `summary_kind` 为空且正文是产物路径的归档，首次访问时物化为
+  `artifact_pointer`（路径 + 正文开头）并落库，不再把路径标成「结论」。
+- **墙钟标签**：`active_ms` 明确为 `sum(tasks.spent_ms)`（含重试/并行，**可大于墙钟**），
+  前端文案改「Σ任务」，避免把并行任务时间之和读成不可能的数。
+- **重启后实测**：新列全在（tasks.reads/writes、task_runs.deadline_at/parked_at/summary_kind）；
+  `tokens_source` 36/36 回填（exact 22 / estimated 14）；`/summary` 返回 `state/wall_ms/active_ms/summary_kind`。
+- 闸门：`tests/test_collab_ab_l0.py` 26 例。
 
 ### 四、回滚
 

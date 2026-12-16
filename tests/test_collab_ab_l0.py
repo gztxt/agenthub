@@ -267,6 +267,39 @@ class TestSummaryKind(unittest.TestCase):
         self.assertIsNone(rs._artifact_text("line1\nline2"))
 
 
+class TestLegacySummaryUpgrade(_DbCase):
+    """B3 收尾：存量归档只有正文、没有类型时，路径型正文首次访问即物化。"""
+
+    def test_path_summary_is_materialized_on_access(self):
+        runner.ensure_run_columns()
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False,
+                                         encoding="utf-8") as fh:
+            fh.write("旧产物正文-XYZ")
+            p = fh.name
+        try:
+            db.execute(
+                "INSERT INTO task_runs(run_id,round,goal,origin,auto_rounds,created_at,"
+                "summary_text,summary_task_id) VALUES('rlegacy',1,'g','api',0,?,?,?)",
+                (tiers._now(), p, "t9"))
+            out = rs.ensure("rlegacy")
+            self.assertEqual("artifact_pointer", out["summary_kind"])
+            self.assertIn("旧产物正文-XYZ", out["summary_text"])
+            row = db.query("SELECT summary_kind FROM task_runs WHERE run_id='rlegacy'")[0]
+            self.assertEqual("artifact_pointer", row["summary_kind"], "升级必须落库")
+        finally:
+            os.unlink(p)
+
+    def test_plain_text_legacy_summary_is_not_rewritten(self):
+        runner.ensure_run_columns()
+        db.execute(
+            "INSERT INTO task_runs(run_id,round,goal,origin,auto_rounds,created_at,"
+            "summary_text,summary_task_id) VALUES('rplain',1,'g','api',0,?,?,?)",
+            (tiers._now(), "这是一段正常结论，不是路径", "t9"))
+        out = rs.ensure("rplain")
+        self.assertEqual("synthesis", out["summary_kind"])
+        self.assertEqual("这是一段正常结论，不是路径", out["summary_text"])
+
+
 class TestFrontendContract(unittest.TestCase):
     def test_plan_editor_has_reads_and_writes(self):
         src = (_REPO / "static" / "hub" / "18-collab.js").read_text(encoding="utf-8")

@@ -176,7 +176,10 @@ class TestNormFiles(unittest.TestCase):
 
 class TestLeaderPromptContract(unittest.TestCase):
     def test_files_is_required_field(self):
-        self.assertIn('"files"', tasks_dag.LEADER_PROMPT)
+        # 2026-12-17（B2）：Leader 契约改为 reads/writes（files 只作兼容别名）。
+        self.assertIn('"reads"', tasks_dag.LEADER_PROMPT)
+        self.assertIn('"writes"', tasks_dag.LEADER_PROMPT)
+        self.assertIn("`files` 仍接受", tasks_dag.LEADER_PROMPT)
 
     def test_overlap_rule_present(self):
         """规则必须成文：只说「加了字段」不足以让 Leader 写出可判的 files。"""

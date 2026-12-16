@@ -68,20 +68,16 @@ def _digest_successes(rows: List[Dict[str, Any]], max_chars: int = 12000) -> str
     return text
 
 
-def pick_synthesis(rows: List[Dict[str, Any]]) -> Tuple[str, str]:
-    """挑「结论出口」并返回 `(task_id, text)`。
+def pick_synthesis_ex(rows: List[Dict[str, Any]]) -> Tuple[str, str, str]:
+    """同 `pick_synthesis`，额外返回**结论类型**（2026-12-17 协同 B3）。
 
-    优先顺序（只在**这一处**定义，前后端都读它的结果）：
-      ① `role='synthesize'` 或 id 以 `t_sum` 开头（`ensure_synthesis` 落的汇总节点）
-         —— 只有 success/submitted 且正文非空才算结论；
-      ② **唯一叶子且 deps 非空**（Leader 自己写的聚合节点，实测 run f5ab16d2f5 的 t7）；
-      ③ 若汇总/聚合节点存在但失败 ⇒ 返回所有已完成 leaf 的确定性摘录（带「未经二次综合」
-         标记），不把某个 worker 的输出冒充最终结论；
-      ④ 最后一个 success 的任务（至少不让历史里出现空白）。
-    无可用 ⇒ `("", "")`。
+    为什么需要类型：旧实现把「最后一个 success 的 worker 回包」也当结论写进历史，
+    而 worker 经常只回一个产物路径（实测 e705c69fc0 的 summary_text 仅 49 字符，
+    就是一个 .md 路径）。类型落库后，前端可以标「结论 / 摘录 / 仅产物指针 / 兵底」，
+    不再把路径当结论展示。
     """
     if not rows:
-        return "", ""
+        return "", "", "none"
     synthish: List[Dict[str, Any]] = []
     for r in rows:
         tid = str(r.get("task_id") or "")
@@ -96,16 +92,59 @@ def pick_synthesis(rows: List[Dict[str, Any]]) -> Tuple[str, str]:
             synthish.append(leaves[0])
     for r in synthish:
         if str(r.get("status") or "") in ("success", "submitted") and _text(r).strip():
-            return str(r.get("task_id") or ""), _text(r)
+            return str(r.get("task_id") or ""), _text(r), "synthesis"
     if synthish:
         digest = _digest_successes(rows)
         if digest:
-            return str(synthish[0].get("task_id") or ""), digest
+            return str(synthish[0].get("task_id") or ""), digest, "digest"
     ok = [r for r in rows if str(r.get("status") or "") == "success"]
     if ok:
         last = sorted(ok, key=lambda r: str(r.get("finished_at") or r.get("updated_at") or ""))[-1]
-        return str(last["task_id"]), _text(last)
-    return "", ""
+        return str(last["task_id"]), _text(last), "fallback"
+    return "", "", "none"
+
+
+def pick_synthesis(rows: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """挑「结论出口」并返回 `(task_id, text)`。
+
+    优先顺序（只在**这一处**定义，前后端都读它的结果）：
+      ① `role='synthesize'` 或 id 以 `t_sum` 开头（`ensure_synthesis` 落的汇总节点）
+         —— 只有 success/submitted 且正文非空才算结论；
+      ② **唯一叶子且 deps 非空**（Leader 自己写的聚合节点，实测 run f5ab16d2f5 的 t7）；
+      ③ 若汇总/聚合节点存在但失败 ⇒ 返回所有已完成 leaf 的确定性摘录（带「未经二次综合」
+         标记），不把某个 worker 的输出冒充最终结论；
+      ④ 最后一个 success 的任务（至少不让历史里出现空白）。
+    无可用 ⇒ `("", "")`。类型请看 `pick_synthesis_ex`。
+    """
+    tid, text, _kind = pick_synthesis_ex(rows)
+    return tid, text
+
+
+def _artifact_text(text: str) -> Optional[str]:
+    """如果结论正文其实只是一个存在的文件路径，把它们变成「路径 + 正文开头」。
+
+    2026-12-17（B3）：实测 e705c69fc0 的归档正文就是一个 .md 路径（49 字符）。
+    只认「单行、无空格、≤300 字符、能 stat 到文件」的形态 —— 宁可漏判，不把
+    一段正常结论误当路径截断。
+    """
+    s = str(text or "").strip().strip("`'\"“”‘’")
+    if not s or "\n" in s or len(s) > 300 or " " in s:
+        return None
+    try:
+        from adapters.cli_agent import DEFAULT_CWD
+        base = DEFAULT_CWD
+    except Exception:  # noqa: BLE001
+        base = ""
+    import os
+    target = s if os.path.isabs(s) else os.path.join(base, s)
+    if not os.path.isfile(target):
+        return None
+    try:
+        with open(target, "r", encoding="utf-8", errors="replace") as fh:
+            head = fh.read(2000)
+    except OSError:
+        return None
+    return "产物：%s\n\n%s" % (s, head)
 
 
 def _now() -> str:
@@ -116,8 +155,8 @@ def _now() -> str:
 def stored(run_id: str) -> Optional[Dict[str, Any]]:
     """读已归档的摘要；没有（存量 run / 未收敛）⇒ None。"""
     try:
-        rows = db.query("SELECT summary_text,summary_task_id,summary_at FROM task_runs"
-                        " WHERE run_id=?", (run_id,))
+        rows = db.query("SELECT summary_text,summary_task_id,summary_at,summary_kind"
+                        " FROM task_runs WHERE run_id=?", (run_id,))
     except Exception:  # noqa: BLE001 — 列未补（老库）：当没有，由调用方现算
         return None
     if not rows:
@@ -142,22 +181,27 @@ def persist(run_id: str, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[st
         if rows is None:
             rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at, task_id",
                             (run_id,))
-        tid, text = pick_synthesis(rows or [])
+        tid, text, kind = pick_synthesis_ex(rows or [])
+        if text:
+            # 类型先按出口判定；若正文其实是产物路径，则拿正文并改类型。
+            got = _artifact_text(text)
+            if got:
+                text, kind = got, "artifact_pointer"
         full_len = len(text)
         if full_len > MAX_CHARS:
             text = text[:MAX_CHARS] + "\n…（已截断，原文 %d 字符）" % full_len
         if not text.strip():
             # 没有结论 ⇒ 不盖 summary_at（空归档会把这条 run 永久锁在空摘要上，见 stored()）。
             # 顺带把旧实现留下的「有时间戳、正文为空」的行清成未归档，交给下次收敛/访问重算。
-            db.execute("UPDATE task_runs SET summary_text='',summary_task_id=?,summary_at=NULL"
-                       " WHERE run_id=?", (tid, run_id))
+            db.execute("UPDATE task_runs SET summary_text='',summary_task_id=?,summary_at=NULL,"
+                       "summary_kind=NULL WHERE run_id=?", (tid, run_id))
             return {"summary_task_id": tid, "summary_text": "", "summary_at": "",
-                    "persisted": False, "reason": "empty"}
+                    "summary_kind": "none", "persisted": False, "reason": "empty"}
         at = _now()
-        db.execute("UPDATE task_runs SET summary_text=?,summary_task_id=?,summary_at=?"
-                   " WHERE run_id=?", (text, tid, at, run_id))
+        db.execute("UPDATE task_runs SET summary_text=?,summary_task_id=?,summary_at=?,"
+                   "summary_kind=? WHERE run_id=?", (text, tid, at, kind, run_id))
         return {"summary_task_id": tid, "summary_text": text, "summary_at": at,
-                "persisted": True}
+                "summary_kind": kind, "persisted": True}
     except Exception as e:  # noqa: BLE001
         return {"summary_task_id": "", "summary_text": "", "summary_at": "",
                 "persisted": False, "error": "%s: %s" % (type(e).__name__, e)}
@@ -169,5 +213,7 @@ def ensure(run_id: str, rows: Optional[List[Dict[str, Any]]] = None) -> Dict[str
     if got:
         return {"summary_task_id": got.get("summary_task_id") or "",
                 "summary_text": got.get("summary_text") or "",
-                "summary_at": got.get("summary_at") or "", "persisted": True}
+                "summary_at": got.get("summary_at") or "",
+                "summary_kind": got.get("summary_kind") or "synthesis",
+                "persisted": True}
     return persist(run_id, rows)

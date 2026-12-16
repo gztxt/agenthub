@@ -130,7 +130,24 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.249"
+VERSION = "0.13.250"
+# ── v0.13.250（2026-12-17）协同 A/B 批：把「声明了但没接线」的护栏接上 ────────────
+# 根因一（心跳死代码）：`_execute_run` 引用了**未定义**的模块级 `_hb_prev`，整段被
+#   `except Exception: pass` 吞掉 ⇒ TASK_HEARTBEAT_STALL_S 自 T-10 起从未生效，
+#   `last_progress_at` 也永远停在派发时刻。改为 run 内局部状态，首采样只建基线，
+#   异常限流记日志；并用 AST 用例钉住「不得再出现未定义全局名」。
+# 根因二（预算没落库）：前端预算与 v3 重试余量闸都读 `task_run_budgets`，而生产代码
+#   从未调用 `set_run_budget`（实测该表 0 行）⇒ 预算完全没生效。现在 `_create_run`
+#   同批落 run 级预算，任务级上限保留。
+# 根因三（交付口径分叉）：调度把 `submitted` 当已交付，拼 prompt 时只取 `success`
+#   ⇒ 判官拦下的上游会被下游空手消费。两个口径统一，并给未复核块加显式标记。
+# 根因四（计划凭空造路径）：12/36 条任务因 notion 的 package.json/pyproject.toml 等不存
+#   在路径被人工结项。拆解时注入仓库快照，并把 `files` 拆成 `reads`/`writes`：
+#   reads 缺失阻断、writes 父目录只提示；严格验收只看 writes/deliverable。
+# 根因五（run 无截止）：实测 15 天 waiting / 14h52m 墙钟。新增 deadline 与 parked_at，
+#   默认 TASK_RUN_DEADLINE_S=7200、TASK_RUN_PARKED_MAX_S=3600，超时写 stop_reason。
+# 其余：摘要落 summary_kind（不再把产物路径当结论）、token 三态回填与历史分位估算、
+#   判官 off_topic 带 why、/accept 禁止自报 by=auto、结果页轮询 + 去 flash 子串 KPI。
 # ── v0.13.249（2026-12-14）静默失效收口：opencode 原生界面 + 测试环境串味 ────────────
 # 根因一（在役静默失效）：opencode 升 v2.5.0 后卡片起法仍写 `opencode web` ⇒ 点「启动原生界面」
 #   必报 `Unrecognized flag: --hostname`（`web` 不是子命令，整条当顶层参数）。ac6f847 只把

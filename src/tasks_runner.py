@@ -261,6 +261,17 @@ def ensure_run_columns() -> list:
             added.append(col)
         except Exception:  # noqa: BLE001 — 并发重复列
             pass
+    # 2026-12-17（协同 A5）：run 级截止与等待计时。
+    #   deadline_at = 本轮「允许执行」的墙钟截止（挂起时清空，恢复时重新给额）；
+    #   parked_at   = 进入等待态的时刻（超时收尸用，避免无限期挂着等人）。
+    for col in ("deadline_at", "parked_at", "summary_kind"):
+        if col in have:
+            continue
+        try:
+            db.execute("ALTER TABLE task_runs ADD COLUMN %s TEXT" % col)
+            added.append(col)
+        except Exception:  # noqa: BLE001 — 并发重复列
+            pass
     if path is not None:
         _RUN_COLS_READY.add(path)
     return added
@@ -319,6 +330,10 @@ _TASK_COLUMNS_EXTRA = (
     ("checkpoint", "TEXT"),
     ("model_class", "TEXT"),
     ("max_minutes", "INTEGER"),
+    # 2026-12-17（协同 B2）：输入/产物分开。`files` 仍保留（兼容与文件重叠闸门），
+    # 但严格验收只看 writes/deliverable；reads 缺失不再把写类任务判死。
+    ("reads", "TEXT"),
+    ("writes", "TEXT"),
 )
 
 
@@ -717,8 +732,86 @@ def runs_needing_runner() -> list:
     return live_out
 
 
+def _arm_deadline(run_id: str) -> None:
+    """给 run 装一个墙钟截止（已装则不重装）。
+
+    2026-12-17（协同 A5）：只在「开始/恢复执行」时装。挂起时清空、恢复时重给，
+    这样等人/等审批的时间不计入执行预算（否则 2 小时一到就把合法等待杀了）。
+    """
+    if _tiers.RUN_DEADLINE_S <= 0:
+        return
+    try:
+        ensure_run_columns()
+        rows = db.query("SELECT deadline_at FROM task_runs WHERE run_id=?", (run_id,))
+        if not rows or str(rows[0].get("deadline_at") or "").strip():
+            return
+        db.execute("UPDATE task_runs SET deadline_at=?,parked_at=NULL WHERE run_id=?",
+                   (_tiers.deadline_from(_tiers._now()), run_id))
+    except Exception as e:  # noqa: BLE001 — 截止是护栏，写不进去不得带倒拉起
+        log.warning("[deadline] run=%s 装截止失败：%s: %s", run_id, type(e).__name__, e)
+
+
+def _run_deadline_passed(run_id: str) -> bool:
+    """当前 run 是否已过执行截止。读不到 ⇒ False（判不了不杀）。"""
+    try:
+        rows = db.query("SELECT deadline_at FROM task_runs WHERE run_id=?", (run_id,))
+    except Exception:  # noqa: BLE001
+        return False
+    if not rows:
+        return False
+    return _tiers.deadline_passed(rows[0].get("deadline_at"))
+
+
+def _fail_open_run(run_id: str, reason: str, stop_reason: str) -> int:
+    """把一条 run 的未终态任务收尸为 failed，并落显式 stop_reason。返回改动行数。
+
+    只用于「run 级不可继续」的两种情况：执行截止、等待超时。任务级失败仍走
+    `set_task_status`；这里是多行无单任务 frm 可校验的运维收尸，故意直写（同
+    `_execute_run` 的阻塞收尸），T-07 shadow 只会计 mismatch 不拦。
+    """
+    now = _tiers._now()
+    # 已全终态的 run **不动**：它可能只是 runner 死在收尾前（任务都成功），
+    # 这种情况下写 stop_reason=deadline 会把「成功」误标成超时。
+    try:
+        open_n = int(db.query(
+            "SELECT COUNT(*) c FROM tasks WHERE run_id=?"
+            " AND status NOT IN ('success','failed','blocked','cancelled')",
+            (run_id,))[0]["c"] or 0)
+    except Exception:  # noqa: BLE001
+        open_n = 1
+    if not open_n:
+        try:
+            db.execute("UPDATE task_runs SET desired_state='done',deadline_at=NULL,"
+                       "parked_at=NULL WHERE run_id=?", (run_id,))
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    try:
+        n = db.execute(
+            "UPDATE tasks SET status='failed',error=?,finished_at=?,updated_at=?"
+            " WHERE run_id=? AND status NOT IN ('success','failed','blocked','cancelled')",
+            (reason[:500], now, now, run_id))
+    except Exception as e:  # noqa: BLE001
+        log.warning("[deadline] run=%s 收尸失败：%s: %s", run_id, type(e).__name__, e)
+        return 0
+    try:
+        db.execute("UPDATE task_runs SET desired_state='done',stop_reason=?,"
+                   "deadline_at=NULL,parked_at=NULL WHERE run_id=?", (stop_reason, run_id))
+        db.log_profile_event("task_run", "runner", stop_reason, 0, trace_id=run_id,
+                             detail={"run": run_id, "reason": reason[:200], "failed": n})
+    except Exception:  # noqa: BLE001 — 留痕失败不得带倒收尸
+        pass
+    try:
+        import run_summary as _rs
+        _rs.persist(run_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return n
+
+
 def _start_runner(run_id: str):
     _set_desired(run_id, "running")
+    _arm_deadline(run_id)
     old = _runners.get(run_id)
     if old and not old.done():
         return  # 已在跑
@@ -815,14 +908,35 @@ async def _prepare_prompt(run_id: str, row: dict) -> str:
 
     2026-10-31 从 `_run_task`（277 行）拆出，纯拼装、不写库，便于单测。
     """
-    ups = db.query("SELECT task_id,output FROM tasks WHERE run_id=? AND status='success'",
-                   (run_id,))
-    upstream = {u["task_id"]: u["output"] or "" for u in ups}
+    # 2026-12-17（协同 A3）：调度把 `submitted` 当已交付（DEP_OK_STATUSES），但这里
+    # 只取 `success` ⇒ 判官拦成待复核的上游会被下游**空手**消费（实测 t7/t8 产物 23KB，
+    # 下游却拿不到）。两端口径必须一致；待复核的内容必须带显式标记，不能让下游
+    # 误以为是已被接受的结论。
+    # `SELECT *` 而不是点名列：L0 夹具/老库不一定有 deliverable 等扩展列，
+    # 点名会在缺列时直接抛（实测 test_task_restart_recovery 两条用例）。
+    ups = db.query("SELECT * FROM tasks WHERE run_id=?"
+                   " AND status IN ('success','submitted')", (run_id,))
+    # 2026-12-17（协同 A3）：调度把 `submitted` 当已交付（DEP_OK_STATUSES），但这里
+    # 只取 `success` ⇒ 判官拦成待复核的上游会被下游**空手**消费（实测 t7/t8 产物 23KB，
+    # 下游却拿不到）。两端口径必须一致；待复核的内容必须带显式标记，不能让下游
+    # 误以为是已被接受的结论。
+    upstream = {u["task_id"]: u for u in ups}
     prompt = row.get("action") or row["prompt"]
     dep_outputs = []
     for d in json.loads(row["deps"] or "[]"):
-        if d in upstream:
-            dep_outputs.append(_tiers.format_upstream(d, upstream[d]))
+        u = upstream.get(d)
+        if not u:
+            continue
+        block = _tiers.format_upstream(d, u.get("output") or "")
+        if str(u.get("status") or "") == "submitted":
+            why = str(u.get("verify_reason") or "待复核").strip()[:160]
+            block = ("⚠ 上游 %s 尚未被接受（%s），以下内容仅供参考、不得当作已验收结论：\n"
+                     % (d, why)) + block
+        # 文件式交接（Anthropic 实践）：文本会被 6000 字总预算截断，完整产物路径
+        # 必须单独给出，下游才能回去读原文。
+        if str(u.get("deliverable") or "").strip():
+            block += "\n（上游产物文件：%s）" % u["deliverable"]
+        dep_outputs.append(block)
     if dep_outputs:
         # 2026-12-16（协同 v3）：多个上游按**总预算**压缩（默认 6000 字符），
         # 超预算保留头尾并带显式省略标记，避免汇总/下游重复吞下全部上游全文。
@@ -856,6 +970,19 @@ async def _prepare_prompt(run_id: str, row: dict) -> str:
             json.dumps(accept, ensure_ascii=False) if not isinstance(accept, str) else accept)
     if row.get("deliverable"):
         prompt += "\n\n产物路径：%s" % row["deliverable"]
+    # 2026-12-17（B2）：输入/产物分开告知，避免执行者把只读输入当产物去“修改”。
+    try:
+        _reads = json.loads(row.get("reads") or "[]")
+    except (TypeError, ValueError):
+        _reads = []
+    try:
+        _writes = json.loads(row.get("writes") or "[]")
+    except (TypeError, ValueError):
+        _writes = []
+    if _reads:
+        prompt += "\n\n必须先读（输入，不要修改）：%s" % ", ".join(str(x) for x in _reads)
+    if _writes:
+        prompt += "\n\n本任务产物（需创建/修改）：%s" % ", ".join(str(x) for x in _writes)
     if row.get("rollback"):
         prompt += "\n失败回退：%s" % row["rollback"]
     if row.get("checkpoint"):
@@ -1242,7 +1369,8 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
                     except (ValueError, TypeError):
                         since_ts = None
                 av = await asyncio.to_thread(
-                    _artv.check, row.get("files"),
+                    _artv.check, (row.get("writes") if row.get("writes") is not None
+                                  else row.get("files")),
                     cwd=_artifact_cwd(), since=since_ts, prompt=row.get("prompt"))
                 if av.get("status") == _artv.STATUS_FAIL:
                     verdict = av
@@ -1559,9 +1687,26 @@ async def _execute_run(run_id: str):
         pass
     sem = asyncio.Semaphore(_tiers.MAX_CONCURRENCY)
     live: Dict[str, asyncio.Task] = {}
-    # task_id -> (上轮 cpu_ticks, 采样时刻, 上轮 io_bytes)，心跳判据用（T-10 起三元组）
+    # task_id -> (上轮 cpu_ticks, 采样时刻, 上轮 io_bytes)，心跳判据用（T-10 起三元组）。
+    # 2026-12-17（协同 A1）：原先这里引用了一个**从未定义**的模块级心跳变量，
+    # 整个 try 块被 `except Exception: pass` 吞掉 ⇒ 心跳检测自 T-10 起就是死代码，
+    # `last_progress_at` 也永远停在派发时刻。改成 run 内局部状态，作用域与生命周期
+    # 都跟 live 对齐；异常改为限流记日志，不再静默。
+    hb_prev: Dict[str, tuple] = {}
+    hb_err_logged = False
     try:
         while True:
+            # 2026-12-17（协同 A5）：执行截止在**派发之前**判。放循环顶而不是只在
+            # sweep 里判：sweep 是 30s 心跳，期间还能再派 1~2 个新任务出去。
+            if _run_deadline_passed(run_id):
+                # 先取消在跑的协程：不取消的话，收尸后它们仍可能写 success，
+                # 且子进程无人回收（与 `_enforce_run_deadlines` 的 runner.cancel 同效）。
+                for _task in live.values():
+                    _task.cancel()
+                live.clear()
+                _fail_open_run(run_id, "run 执行超时（TASK_RUN_DEADLINE_S=%ds），未终态任务中止"
+                               % _tiers.RUN_DEADLINE_S, "deadline")
+                return
             rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at", (run_id,))
             status = {r["task_id"]: r["status"] for r in rows}
             # ── 上游恢复 ⇒ 被阻塞的下游自动复活（2026-11-30）────────────────
@@ -1611,6 +1756,9 @@ async def _execute_run(run_id: str):
                 # 账本写入与 hub 记账有秒级错位，由后台线程等几秒再读，绝不阻塞收尾。
                 try:
                     _set_desired(run_id, "done")
+                    # 2026-12-17（A5）：收敛即撤截止；已跑完的 run 不再被 sweep 二次收尸。
+                    db.execute("UPDATE task_runs SET deadline_at=NULL,parked_at=NULL"
+                               " WHERE run_id=?", (run_id,))
                     # 2026-11-30：结论正文随收敛一起归档（失败不阻收尾）。
                     import run_summary as _rs
                     _rs.persist(run_id, rows)
@@ -1661,6 +1809,10 @@ async def _execute_run(run_id: str):
                                           ("last_progress_at=?", (_tiers._now(),)),
                                           ("last_cpu_ticks=NULL", ()),
                                           ("updated_at=?", (_tiers._now(),))])
+
+                    # 重新派发同一 task 时清掉旧采样（上一次进程的 ticks 与本轮无关，
+                    # 留着会让「增长」判据拿两个不同进程的数比较）。
+                    hb_prev.pop(r["task_id"], None)
 
                     async def guarded(row=r):
                         # provider 窗口等待放在 run 级 sem **之外**：等的是外部额度，
@@ -1714,21 +1866,27 @@ async def _execute_run(run_id: str):
                             # 采不到子进程（未 spawn / 在等 sem / 已退出）⇒ 不判 stall。
                             # 要不然 semaphore 排队 >120s 的任务会被误杀（它根本没跑）。
                             continue
-                        db.execute("UPDATE tasks SET last_progress_at=COALESCE(last_progress_at,?),"
-                                   "last_cpu_ticks=?,updated_at=? WHERE run_id=? AND task_id=?",
-                                   (_tiers._now(), ticks, _tiers._now(), run_id, tid))
-                        prev = _hb_prev.get(tid)
+                        now_iso = _tiers._now()
+                        prev = hb_prev.get(tid)
                         # T-10 双信号：CPU ticks **或** IO 字节任一增长都算有进度。
                         # 长 IO（写大文件/大量磁盘交互）CPU 可能长期不动，只看 ticks 会误杀。
                         ticks_grew = (prev is not None and prev[0] is not None
                                       and ticks is not None and ticks > prev[0])
                         io_grew = (prev is not None and prev[2] is not None
                                    and io_bytes is not None and io_bytes > prev[2])
+                        hb_prev[tid] = (ticks, now_ts, io_bytes)
+                        if prev is None:
+                            # 首次采到子进程：把「进程出现」当作一次进度，重置计时。
+                            # 不重置的话，在 sem 里排了 5 分钟才 spawn 的任务会在第二个
+                            # 采样周期就被判 120s 停滞（silent_s 从派发时刻算）。
+                            db.execute("UPDATE tasks SET last_progress_at=?,last_cpu_ticks=?,"
+                                       "updated_at=? WHERE run_id=? AND task_id=?",
+                                       (now_iso, ticks, now_iso, run_id, tid))
+                            continue
                         if ticks_grew or io_grew:
                             db.execute("UPDATE tasks SET last_progress_at=?,last_cpu_ticks=?,"
                                        "updated_at=? WHERE run_id=? AND task_id=?",
-                                       (_tiers._now(), ticks, _tiers._now(), run_id, tid))
-                        _hb_prev[tid] = (ticks, now_ts, io_bytes)
+                                       (now_iso, ticks, now_iso, run_id, tid))
                         row_hb = next((x for x in rows if x["task_id"] == tid), None)
                         if not row_hb:
                             continue
@@ -1745,7 +1903,7 @@ async def _execute_run(run_id: str):
                         # 记 retry 事件（attempt/escalate_to 入账），下轮重新派发。
                         atask.cancel()
                         live.pop(tid, None)
-                        _hb_prev.pop(tid, None)
+                        hb_prev.pop(tid, None)
                         row_hb = db.query("SELECT * FROM tasks WHERE run_id=? AND task_id=?",
                                           (run_id, tid))
                         row_hb = row_hb[0] if row_hb else None
@@ -1760,8 +1918,13 @@ async def _execute_run(run_id: str):
                             kind="heartbeat_stall",
                             detail={"silent_s": int(silent_s), "cpu_ticks": ticks,
                                     "io_bytes": io_bytes})
-                except Exception:  # noqa: BLE001 — 心跳采样失败不得带倒调度主循环
-                    pass
+                except Exception as e:  # noqa: BLE001 — 心跳采样失败不得带倒调度主循环
+                    # 2026-12-17：这里原先是 `pass`。A1 的根因（引用未定义变量）就是被它
+                    # 藏了整整 5 天。改成每个 run 只记一次，既不带倒调度，也不再静默。
+                    if not hb_err_logged:
+                        hb_err_logged = True
+                        log.warning("[heartbeat] run=%s 采样失败（本 run 只记一次）：%s: %s",
+                                    run_id, type(e).__name__, e)
             if not live:
                 parked = [t for t, s in status.items() if s in _tiers.PARKED_STATUSES]
                 awaiting = [t for t, s in status.items() if s in _tiers.SUBMITTED_STATUSES]
@@ -1774,9 +1937,12 @@ async def _execute_run(run_id: str):
                     # 以前把它也算挂起 ⇒ 一次 off_topic 误判让整条 run 静默停摆，
                     # 重启也不续（desired_state=waiting 不在恢复面内）。
                     try:
-                        db.execute("UPDATE task_runs SET desired_state='waiting'"
+                        # A5：挂起时撤执行截止、记 parked_at（等待超时收尸的起点）。
+                        db.execute("UPDATE task_runs SET desired_state='waiting',"
+                                   " parked_at=?,deadline_at=NULL"
                                    " WHERE run_id=? AND COALESCE(desired_state,'')"
-                                   " NOT IN ('paused','cancelled','done')", (run_id,))
+                                   " NOT IN ('paused','cancelled','done')",
+                                   (_tiers._now(), run_id))
                     except Exception:  # noqa: BLE001
                         pass
                     return
@@ -1796,6 +1962,7 @@ async def _execute_run(run_id: str):
             done = [tid for tid, t in live.items() if t.done()]
             for tid in done:
                 live.pop(tid)
+                hb_prev.pop(tid, None)
             await asyncio.sleep(_tiers.LOOP_SLEEP_S)
     except asyncio.CancelledError:
         for t in live.values():
@@ -2162,9 +2329,80 @@ def sweep_orphan_processes(*, live=None, active_runs=None, identity_of=None,
         log.warning("[orphan-sweep] 清扫失败：%s", result["error"])
     return result
 
+def _enforce_run_deadlines() -> int:
+    """周期执行 run 级截止 / 等待超时收尸。返回处理的 run 数。
+
+    2026-12-17（协同 A5）。两个入口共用 `_fail_open_run`：
+      · `desired_state='running'` 且 `deadline_at` 已过 ⇒ stop_reason=deadline；
+      · `desired_state='waiting'` 且 `parked_at` 超过 RUN_PARKED_MAX_S ⇒ parked_timeout。
+    两个阈值都可置 0 关闭（保持旧行为：不杀）。
+    """
+    try:
+        ensure_run_columns()
+    except Exception:  # noqa: BLE001
+        return 0
+    handled = 0
+    now = _tiers._now()
+    try:
+        rows = db.query("SELECT run_id FROM task_runs WHERE desired_state='running'"
+                        " AND deadline_at IS NOT NULL AND deadline_at<=?", (now,))
+    except Exception:  # noqa: BLE001
+        rows = []
+    for r in rows:
+        rid = r["run_id"]
+        t = _runners.get(rid)
+        if t is not None and not t.done():
+            t.cancel()
+            _runners.pop(rid, None)
+        _fail_open_run(rid, "run 执行超时（TASK_RUN_DEADLINE_S=%ds），未终态任务中止"
+                       % _tiers.RUN_DEADLINE_S, "deadline")
+        handled += 1
+    if _tiers.RUN_PARKED_MAX_S > 0:
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(seconds=_tiers.RUN_PARKED_MAX_S)).isoformat()
+        try:
+            wait = db.query("SELECT run_id FROM task_runs WHERE desired_state='waiting'"
+                            " AND parked_at IS NOT NULL AND parked_at<=?", (cutoff,))
+        except Exception:  # noqa: BLE001
+            wait = []
+        for r in wait:
+            rid = r["run_id"]
+            _fail_open_run(rid, "等待外部输入超时（TASK_RUN_PARKED_MAX_S=%ds），已收尸"
+                           % _tiers.RUN_PARKED_MAX_S, "parked_timeout")
+            handled += 1
+    return handled
+
+
+def backfill_token_sources(limit: int = 500) -> int:
+    """把存量行的 `tokens_source` 按 `tokens_estimated` 回填（幂等，只补 NULL）。
+
+    2026-12-17（B4）：实测 36 行全为 NULL，`/stats` 只能靠 tokens_estimated 组合回退；
+    两套判据长期并存必漂移。这里只做一次机械回填（不改金额、不改状态）。
+    """
+    try:
+        rows = db.query("SELECT run_id,task_id,COALESCE(tokens_estimated,0) est"
+                        " FROM tasks WHERE tokens_source IS NULL LIMIT ?", (int(limit),))
+    except Exception:  # noqa: BLE001
+        return 0
+    n = 0
+    for r in rows:
+        src = "estimated" if int(r.get("est") or 0) else "exact"
+        try:
+            n += db.execute("UPDATE tasks SET tokens_source=? WHERE run_id=? AND task_id=?"
+                            " AND tokens_source IS NULL", (src, r["run_id"], r["task_id"]))
+        except Exception:  # noqa: BLE001
+            continue
+    return n
+
+
 async def sweep_stale_tasks():
     """服务启动恢复 + 周期兜底：打断的 running 拉回 pending，running 超时→failed。"""
     recover_interrupted_tasks()
+    # 2026-12-17（B4）：存量行的 token 三态一次性回填（只补 NULL，幂等）。
+    try:
+        backfill_token_sources()
+    except Exception:  # noqa: BLE001
+        pass
     while True:
         await asyncio.sleep(30)
         try:
@@ -2192,6 +2430,12 @@ async def sweep_stale_tasks():
             # §7-②：等待态自愈（过期唤醒 / 到顶失败）——挂在这里是为了共用这个已有的心跳，
             # 不为等待态另起一个 loop。
             resume_expired_waits()
+            # 2026-12-17（A5）：run 级截止 / 等待超时。先自愈再收尸：刚好在边界上的
+            # 等待态应该有机会被唤醒一次，而不是直接判死。
+            try:
+                _enforce_run_deadlines()
+            except Exception:  # noqa: BLE001 — 护栏失败不得带倒心跳循环
+                pass
             # T-11B：孤儿进程周期清扫挂在同一 30s 心跳（不另起 loop）；
             # 函数自带护栏/上限/不抛错，这里照旧 try 兜底。
             try:

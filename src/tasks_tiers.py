@@ -12,7 +12,7 @@ import asyncio
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import db
@@ -248,6 +248,45 @@ def _now() -> str:
 #: 到期限未等来输入 ⇒ 自动重新排队（自愈）；唤醒次数到顶 ⇒ 如实 failed（不再永久悬空）。
 WAIT_RESUME_S = int(os.getenv("TASK_WAIT_RESUME_S", "300"))
 MAX_WAKES = int(os.getenv("TASK_MAX_WAKES", "3"))
+
+#: run 级墙钟截止（秒）。2026-12-17（协同 A5）：实测 f5ab16d2f5 墙钟 14h52m、
+#: 任务耗时之和仅 35m；acfcc06995 在 waiting 上挂了 15 天。没有 run 级截止，
+#: 「中途不跑了」只能靠人发现。默认 2 小时；<=0 关闭（只靠任务级超时）。
+#: 注意它只计「允许执行」的时间：进入等待态（parked）时清空，恢复后重新给额。
+RUN_DEADLINE_S = int(os.getenv("TASK_RUN_DEADLINE_S", "7200"))
+#: 等待态最长挂多久（秒）。超过 ⇒ 把未终态任务收尸为 failed，不再无限期占位。
+RUN_PARKED_MAX_S = int(os.getenv("TASK_RUN_PARKED_MAX_S", "3600"))
+
+
+def deadline_from(now_iso: str, seconds: Optional[int] = None) -> str:
+    """从一个 ISO 时间点推截止时刻（纯函数，可测）。seconds<=0 ⇒ 返回 ""（不设限）。"""
+    sec = RUN_DEADLINE_S if seconds is None else int(seconds)
+    if sec <= 0:
+        return ""
+    try:
+        base = datetime.fromisoformat(str(now_iso))
+    except (TypeError, ValueError):
+        base = datetime.now(timezone.utc)
+    return (base + timedelta(seconds=sec)).isoformat()
+
+
+def deadline_passed(deadline_at: Any, now_iso: Optional[str] = None) -> bool:
+    """截止是否已到。空值/脏值 ⇒ False（判不了就不杀，与全仓同口径）。纯函数。"""
+    if not str(deadline_at or "").strip():
+        return False
+    try:
+        dl = datetime.fromisoformat(str(deadline_at))
+    except (TypeError, ValueError):
+        return False
+    try:
+        now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        now = datetime.now(timezone.utc)
+    if dl.tzinfo is None:
+        dl = dl.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now >= dl
 
 
 def budget_exceeded(row: dict, spent_ms: Optional[int], spent_tokens: int = 0) -> Optional[str]:

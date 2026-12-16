@@ -101,6 +101,9 @@ _TASK_COLUMNS = (
     # 靠它把并行的同文件子任务强制串行；空数组 = 纯推理/检索类（不含文件读写）。
     # 之所以落库而不是只存在内存里：复盘要能回答「这次为什么串行」而不必重跑拆解。
     ("files", "TEXT"),
+    # 2026-12-17（B2）：输入/产物分开（旧 `files` 保留兼容）。严格验收只看 writes。
+    ("reads", "TEXT"),
+    ("writes", "TEXT"),
     # §7-①：让「正在验」可被外部读到并**可度量**（旧实现是同一协程内的瞬时态）
     ("verify_started_at", "TEXT"),
     ("verify_ms", "INTEGER"),
@@ -753,7 +756,9 @@ async def list_runs(limit: int = Query(default=20, ge=1, le=100),
     if ids:
         ph = ",".join("?" * len(ids))
         try:
-            for s in db.query("SELECT run_id,summary_text,summary_task_id,summary_at"
+            # 2026-12-17（B3）：summary_kind 是新列；老库先幂等补列，否则整段被 except 降级成无摘要。
+            _runner.ensure_run_columns()
+            for s in db.query("SELECT run_id,summary_text,summary_task_id,summary_at,summary_kind"
                               " FROM task_runs WHERE run_id IN (%s)" % ph, tuple(ids)):
                 sums[s["run_id"]] = s
         except Exception:  # noqa: BLE001 — 列未补（老库）：不给摘要也不报错
@@ -764,6 +769,7 @@ async def list_runs(limit: int = Query(default=20, ge=1, le=100),
         r["summary"] = txt[:280]
         r["summary_task_id"] = s.get("summary_task_id") or ""
         r["summary_at"] = s.get("summary_at") or ""
+        r["summary_kind"] = s.get("summary_kind") or ""
     return {"runs": rows, "total": total, "limit": limit, "offset": offset,
             "has_more": offset + len(rows) < total,
             "filters": {"q": q, "state": state, "agent": agent, "model": model, "days": days}}
@@ -1207,6 +1213,14 @@ async def run_summary(run_id: str):
     credits = cost_usd = 0.0
     exact = approx = unmatched = 0
     flash_n = 0
+    # 2026-12-17（B6/T-15 遗留）：旧实现按模型名含 "flash" 子串计数，改名模型就失真，
+    # 且与「档位成员关系」口径相矛盾。改为按 tiercfg 的档位成员判定；读不到档位表
+    # ⇒ 只认 tier='t1'（不编造比例）。
+    try:
+        import tiercfg as _tierlib
+        _cheap_models = set(_tierlib.parse_tiers().get("t1") or [])
+    except Exception:  # noqa: BLE001 — 档位表读不到：退回只认 tier
+        _cheap_models = set()
     tok_exact = tok_est = tok_est_n = tok_unknown_n = 0
     # 2026-11-30：优先读**归档**（run 收敛时落库）；存量 run 首次访问时补写。
     try:
@@ -1232,7 +1246,7 @@ async def run_summary(run_id: str):
         except (TypeError, ValueError):
             pass
         m = str(r.get("model") or r.get("model_planned") or "")
-        if "flash" in m.lower():
+        if str(r.get("tier") or "") == "t1" or (m and m in _cheap_models):
             flash_n += 1
         src = str(r.get("tokens_source") or "")
         if src == "unknown":
@@ -1287,8 +1301,28 @@ async def run_summary(run_id: str):
                               if budget and budget.get("tokens") else None),
              "ms_ratio": (round(spent_ms / budget["ms"], 3)
                           if budget and budget.get("ms") else None)}
+    # 2026-12-17（B6）：run 级状态与墙钟。`_RUN_AGG_SQL` / `_RUN_STATE_SQL` 是唯一定义处，
+    # 这里复用它们算单条，不再在 Python 里写第二套判据。
+    state, wall_ms = None, None
+    try:
+        srow = db.query("WITH a AS (%s) SELECT %s state,a.created_at,a.finished_at"
+                        " FROM a WHERE a.run_id=?" % (_RUN_AGG_SQL, _RUN_STATE_SQL),
+                        (run_id,))
+        if srow:
+            state = srow[0]["state"]
+            from datetime import datetime as _dt, timezone as _tz
+            try:
+                c0 = _dt.fromisoformat(str(srow[0]["created_at"]))
+                c1 = (_dt.fromisoformat(str(srow[0]["finished_at"]))
+                      if srow[0]["finished_at"] else _dt.now(_tz.utc))
+                wall_ms = int((c1 - c0).total_seconds() * 1000)
+            except (TypeError, ValueError):
+                wall_ms = None
+    except Exception:  # noqa: BLE001 — 聚合失败不得带倒摘要
+        pass
     return {"ok": True, "run_id": run_id, "goal": rows[0].get("goal"),
             "budget": budget, "spent": spent,
+            "state": state, "wall_ms": wall_ms, "active_ms": spent_ms,
             "run": run, "total": total,
             "counts": counts,
             "progress": {"done": done, "total": total,
@@ -1305,6 +1339,7 @@ async def run_summary(run_id: str):
                       "ratio": round(flash_n / total, 3) if total else None},
             "failures": failures, "evidence": evidence,
             "synthesize_task_id": synth_id, "summary_text": synth_text,
+            "summary_kind": _arch.get("summary_kind") or "",
             "summary_at": _arch.get("summary_at") or "",
             "max_rounds": (run.get("max_rounds") or _tiers.MAX_ROUNDS),
             "rounds_ceiling": _tiers.ROUNDS_CEILING}
@@ -1388,8 +1423,12 @@ async def accept_run(run_id: str, body: AcceptIn = AcceptIn()):
     now = _tiers._now()
     who = (body.by or "user")[:64]
     proof = (body.proof or "").strip()
-    # `auto` = 系统自动接受（verifier + 主链判定已过），不向它索取人工举证。
-    if who != "auto" and not proof:
+    # 2026-12-17（协同 A4）：`by` 是**请求体**字段 ⇒ 调用方可以自报 "auto" 绕过举证。
+    # auto 是系统自动验收的保留词（只由 runner 写），不得从 API 入口注入；
+    # 人工接受一律举证。这是 11-28 「9 条无指针 success」的直接入口。
+    if who.strip().lower() == "auto":
+        raise HTTPException(400, "by=auto 仅限系统内部自动验收；人工接受请提供 by 与 proof")
+    if not proof:
         raise HTTPException(400, "人工接受必须提供 proof（产物指针：文件路径 / URL / 台账条目）；"
                                  "没有产物指针的结项不计入 success")
     sql = ("UPDATE tasks SET status='success',accepted_at=?,accepted_by=?,accept_proof=?,"

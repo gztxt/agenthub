@@ -242,8 +242,10 @@ class TestEnsureTaskColumnsRealDB(_TmpDB):
         added = r.ensure_task_columns()
         declared = [c for c, _ in r._TASK_COLUMNS_EXTRA]
         # 2026-12-16：tokens_estimated / tokens_source 已进 tasks._TASK_COLUMNS（stats 读它们），
-        # setUp 的 ensure_schema 先补了这两列。
-        expected = [c for c in declared if c not in ("tokens_estimated", "tokens_source")]
+        # 2026-12-17：reads/writes 同样已进 tasks._TASK_COLUMNS（B2 契约）——两者都由
+        # setUp 的 ensure_schema 先补，因此不在本用例的「首次 ALTER」预期里。
+        expected = [c for c in declared
+                    if c not in ("tokens_estimated", "tokens_source", "reads", "writes")]
         self.assertEqual(sorted(added), sorted(expected))
         cols = {x["name"] for x in db.query("PRAGMA table_info(tasks)")}
         for c in declared:

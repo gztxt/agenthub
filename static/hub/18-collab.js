@@ -407,6 +407,11 @@ function cbRenderPlan(d) {
   } else {
     host.innerHTML = tasks.map(function (t) {
       var accept = t.accept ? JSON.stringify(t.accept) : '';
+      // 旧计划只有 files：按语义回推成 reads/writes 展示（有 deliverable ⇒ 其余为读）。
+      var reads = Array.isArray(t.reads) ? t.reads
+        : (t.files || []).filter(function (f) { return f !== t.deliverable; });
+      var writes = Array.isArray(t.writes) ? t.writes
+        : (t.deliverable ? [t.deliverable] : []);
       return '<article class="cb-card" data-tid="' + cbEsc(t.id) + '">'
         + '<div class="cb-card-hd">'
         + '<span class="cb-badge">' + cbEsc(t.id) + '</span>'
@@ -421,7 +426,8 @@ function cbRenderPlan(d) {
         + '<label>模型类<select data-field="model_class">' + cbModelClassOptions(t.model_class) + '</select></label>'
         + '<label>角色<select data-field="role">' + cbRoleOptions(t.role) + '</select></label>'
         + '<label>依赖（逗号）<input data-field="deps" value="' + cbEsc((t.deps || []).join(',')) + '"></label>'
-        + '<label>文件（逗号）<input data-field="files" value="' + cbEsc((t.files || []).join(',')) + '"></label>'
+        + '<label>输入 reads（必须存在，逗号）<input data-field="reads" value="' + cbEsc(reads.join(',')) + '"></label>'
+        + '<label>产物 writes（逗号）<input data-field="writes" value="' + cbEsc(writes.join(',')) + '"></label>'
         + '<label>产物路径<input data-field="deliverable" value="' + cbEsc(t.deliverable || '') + '"></label>'
         + '<label>最多分钟<input data-field="max_minutes" type="number" min="0" max="120" value="' + cbEsc(t.max_minutes || 0) + '"></label>'
         + '</div>'
@@ -471,8 +477,14 @@ function cbBindPlanEdit() {
     var t = findTask(el); if (!t) return;
     var f = el.getAttribute('data-field');
     var v = el.value;
-    if (f === 'deps' || f === 'files') {
+    if (f === 'deps' || f === 'reads' || f === 'writes') {
       t[f] = v.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      if (f === 'reads' || f === 'writes') {
+        // 兼容列：后端仍用 files 做文件重叠闸门，前端改完保持同步。
+        t.files = (t.writes || []).concat((t.reads || []).filter(function (x) {
+          return (t.writes || []).indexOf(x) < 0;
+        }));
+      }
     } else if (f === 'max_minutes') {
       t[f] = parseInt(v || '0', 10) || 0;
     } else if (f === 'accept') {
@@ -542,12 +554,38 @@ async function cbConfirm() {
 }
 
 /* ── 结果页 / 运行指标 ───────────────────────────────── */
-async function cbLoadRunSummary(runId) {
-  if (!runId) return;
+var cbSummaryTimer = null;
+var cbSummaryRun = null;
+var cbSummaryBusy = false;
+function cbDur(ms) {
+  var n = Number(ms || 0);
+  if (!n) return '—';
+  if (n < 1000) return n + 'ms';
+  var s = Math.round(n / 1000);
+  if (s < 60) return s + 's';
+  var m = Math.floor(s / 60);
+  if (m < 60) return m + 'm' + (s % 60 ? (s % 60) + 's' : '');
+  return Math.floor(m / 60) + 'h' + (m % 60) + 'm';
+}
+function cbScheduleSummary(runId, state) {
+  if (cbSummaryTimer) { clearTimeout(cbSummaryTimer); cbSummaryTimer = null; }
+  cbSummaryRun = runId;
+  var terminal = { success: 1, failed: 1, partial: 1, cancelled: 1 };
+  if (!runId || terminal[state]) return;
+  // 2026-12-17（B6）：结果页以前只拉一次快照，run 在跑时用户看到的是旧数据。
+  // 只在非终态轮询，终态立即停；用户切走（cbSummaryRun 变化）后旧定时器自然作废。
+  cbSummaryTimer = setTimeout(function () {
+    cbSummaryTimer = null;
+    if (cbSummaryRun === runId) cbLoadRunSummary(runId, true);
+  }, 5000);
+}
+async function cbLoadRunSummary(runId, quiet) {
+  if (!runId || cbSummaryBusy) return;
+  cbSummaryBusy = true;
   var st = cbStateInit();
   st.run = runId;
   var host = $('cbResultBody');
-  if (host && !st.summary) host.innerHTML = '<div class="hint" style="padding:14px">读取中…</div>';
+  if (host && !st.summary && !quiet) host.innerHTML = '<div class="hint" style="padding:14px">读取中…</div>';
   var hint = $('cbResultHint');
   if (hint) hint.textContent = 'run ' + runId + ' 的结论与逐任务证据';
   try {
@@ -558,8 +596,12 @@ async function cbLoadRunSummary(runId) {
     st.summary = pair[0];
     cbRenderResult(pair[0], pair[1]);
     cbRenderRunMetrics(pair[0], pair[1]);
+    cbScheduleSummary(runId, pair[0].state);
   } catch (e) {
-    if (host) host.innerHTML = '<div class="hint" style="padding:14px">读取失败：' + cbEsc(e.message) + '</div>';
+    if (host && !quiet) host.innerHTML = '<div class="hint" style="padding:14px">读取失败：' + cbEsc(e.message) + '</div>';
+    cbScheduleSummary(runId, null);
+  } finally {
+    cbSummaryBusy = false;
   }
 }
 function cbBar(ratio, tone) {
@@ -579,6 +621,10 @@ function cbRenderRunMetrics(sum, detail) {
   var bTok = budget && budget.tokens ? Number(budget.tokens) : 0;
   var html = '<div class="cb-rm"><div class="cb-rm-h"><span>任务进度</span><b>' + done + ' / ' + total + '</b></div>'
     + cbBar(total ? done / total : 0, done && done >= total ? 'ok' : '') + '</div>'
+    + '<div class="cb-rm"><div class="cb-rm-h"><span>状态</span><b>'
+    + cbEsc(sum.state || '-') + '</b></div>'
+    + '<div class="hint">墙钟 ' + cbDur(sum.wall_ms) + ' · 有效 ' + cbDur(sum.active_ms)
+    + ((sum.run && sum.run.stop_reason) ? ' · ' + cbEsc(sum.run.stop_reason) : '') + '</div></div>'
     + '<div class="cb-rm"><div class="cb-rm-h"><span>已花 tokens</span><b>' + cbNum(usedTok) + '</b></div>'
     + (bTok
       ? cbBar(usedTok / bTok, usedTok >= bTok ? 'bad' : (usedTok / bTok > 0.8 ? 'warn' : 'ok'))
@@ -603,7 +649,9 @@ function cbRenderResult(sum, detail) {
     || tasks.find(function (t) { return t.id && t.id.indexOf('t_sum') === 0; })
     || tasks.find(function (t) { return t.role === 'synthesize'; });
   var synthText = sum.summary_text || (synth && (synth.output || synth.error)) || '';
-  var s = sum.success || {}, c = sum.cost || {}, f = sum.flash || {}, tk = sum.tokens || {};
+  var s = sum.success || {}, c = sum.cost || {}, tk = sum.tokens || {};
+  var kindLabel = ({ synthesis: '结论', digest: '摘录（未二次综合）',
+    artifact_pointer: '产物指针 + 正文开头', fallback: '末条成功产物' })[sum.summary_kind] || '';
   var html = '<div class="cb-metrics">'
     + '<div class="cb-metric ' + ((s.n || 0) && (s.n || 0) === (sum.total || 0) ? 'ok' : '') + '"><b>'
     + (s.n || 0) + '/' + (sum.total || 0) + '</b><span>成功 / 总任务</span></div>'
@@ -613,9 +661,11 @@ function cbRenderResult(sum, detail) {
     + ((tk.estimated_tasks || tk.unknown_tasks) ? '）' : '') + '</span></div>'
     + '<div class="cb-metric"><b>$' + (c.usd || 0) + '</b><span>credits ' + (c.credits || 0)
     + (c.unmatched ? ' · 未回填 ' + c.unmatched : '') + '</span></div>'
-    + '<div class="cb-metric"><b>' + (f.ratio == null ? '?' : Math.round(f.ratio * 100) + '%') + '</b><span>flash 实测占比</span></div>'
+    + '<div class="cb-metric"><b>' + cbDur(sum.wall_ms) + '</b><span>墙钟（有效 '
+    + cbDur(sum.active_ms) + '）</span></div>'
     + '</div>';
   html += '<div class="cb-result-hero"><div class="cb-result-h">结论'
+    + (kindLabel ? ' <span class="cb-badge">' + cbEsc(kindLabel) + '</span>' : '')
     + (synthId ? ' <span class="hint">(' + cbEsc(synthId) + ')</span>' : '') + '</div>'
     + '<div class="cb-result-pre">' + cbEsc(synthText || '（还没有结论产物；run 可能仍在运行）') + '</div></div>';
   if ((sum.failures || []).length) {
@@ -626,7 +676,7 @@ function cbRenderResult(sum, detail) {
   }
   html += '<div class="cb-result-h">逐任务证据</div>';
   html += '<table class="cb-evidence"><thead><tr><th>任务</th><th>状态</th><th>执行者</th><th>模型</th>'
-    + '<th>产物</th><th>验收</th><th>tokens</th><th>原因</th><th></th></tr></thead><tbody>';
+    + '<th>产物</th><th>验收</th><th>tokens</th><th>耗时</th><th>原因</th><th></th></tr></thead><tbody>';
   (sum.evidence || []).forEach(function (e) {
     var retry = (e.status === 'failed' || e.status === 'blocked')
       ? '<button class="btn ghost sm" data-cb-retry="' + cbEsc(e.task_id) + '" data-cb-run="' + cbEsc(sum.run_id) + '">继续执行</button>'
@@ -639,6 +689,7 @@ function cbRenderResult(sum, detail) {
       + '<td>' + cbEsc(e.deliverable) + '</td>'
       + '<td>' + cbEsc((e.accept || '').slice(0, 80)) + '</td>'
       + '<td>' + cbEsc(tok) + '</td>'
+      + '<td>' + cbEsc(cbDur(e.duration_ms)) + '</td>'
       + '<td>' + cbEsc((e.verify_reason || '').slice(0, 140)) + '</td>'
       + '<td>' + retry + '</td></tr>';
   });

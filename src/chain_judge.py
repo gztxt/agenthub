@@ -66,6 +66,10 @@ import remote_judge
 #: `local_judge.status().calls=0`、`data/agents.db` 的 `tasks.judge_json` 全为 NULL。
 #: 要启用须显式 `CHAIN_JUDGE=shadow|1` 并重启 hub；enforce 前先读判例 250 §4（四个
 #: 落点里模型零决策权，质量不是瓶颈）——shadow 档正是补那条质量对照的安全路径。
+# 2026-12-17（B5 文档对齐）：代码默认仍是 off（`CHAIN_JUDGE=0`），但**生产部署不是默认值**：
+# `deploy/agenthub.service` 与生产 user unit 都显式 `Environment=CHAIN_JUDGE=1`（enforce）。
+# 所以排查时以 `/health` 的 `judge.mode` 为准，不要据“默认 0”推断生产没在判。
+# 要回到影子档（只算不拦）必须显式改 unit 为 shadow 并重启。
 _RAW_MODE = os.getenv("CHAIN_JUDGE", "0").strip().lower()
 MODE = ("shadow" if _RAW_MODE == "shadow"
         else ("off" if _RAW_MODE in ("0", "false", "off", "no") else "enforce"))
@@ -216,13 +220,17 @@ def _classify_once(prompt: str, body: str, timeout_s: Optional[float],
     used = model or MODEL
     if not txt or txt.strip().upper().startswith("NONE"):
         local_judge.record(True, ms, kind="chain")
+        # 2026-12-17（B5）：`off_topic` 以前与「模型没摘到证据」混为一谈且 why 为空，
+        # 复盘时无法区分「产物真无关」与「判官只会回 NONE」。现在显式落原因。
         return {"ok": True, "label": "off_topic", "evidence": None,
-                "ms": ms, "model": used, "why": "", "skipped": False}
+                "ms": ms, "model": used, "evidence_chars": 0,
+                "why": "模型未从产物中摘到可核对原文（输出 NONE）", "skipped": False}
     ev = txt.strip().strip("`\"'“”‘’")
     if _norm(ev) and _norm(ev) in _norm(body):
         local_judge.record(True, ms, kind="chain")
         return {"ok": True, "label": "completed", "evidence": ev[:300],
-                "ms": ms, "model": used, "why": "", "skipped": False}
+                "ms": ms, "model": used, "evidence_chars": len(ev),
+                "why": "", "skipped": False}
     # 摘出来的句子产物里没有 ⇒ 幻觉，不能据此判定（也不许当成 off_topic 去拦人）
     local_judge.record(False, ms, "evidence_not_in_output", kind="chain")
     return _fail("摘录不在产物里（疑似幻觉），本次不判", ms=ms)
@@ -306,8 +314,9 @@ def accept_decision(auto_accept: bool, judge: Dict[str, Any],
     if not off:
         return {"accept": False, "status": "submitted", "review": False, "reason": None}
     return {"accept": False, "status": "submitted", "review": True,
-            "reason": ("judge off_topic（证据：未摘到任何与任务相关的原文）："
-                       "产物与任务要求无关，待人工复核——verifier 结构判据已通过")}
+            "reason": ("judge off_topic（%s）：产物与任务要求无关或未摘到可核对证据，"
+                       "待人工复核——verifier 结构判据已通过"
+                       % (str(judge.get("why") or "未给出原因")[:120]))}
 
 
 def promote_within_bucket(rows: List[Dict[str, Any]], index: int) -> bool:

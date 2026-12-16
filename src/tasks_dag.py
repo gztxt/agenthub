@@ -10,6 +10,7 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -77,15 +78,21 @@ class DecomposeIn(BaseModel):
 
 
 LEADER_PROMPT = """你是任务编排器。把用户目标拆解为子任务 DAG，只输出 JSON 数组（不要围栏、不要解释）。
-每项格式: {"id":"t1","task":"中文指令（自包含，可独立执行）","agent_id":"执行Agent","difficulty":2,"deps":[],"files":["src/a.py"]}
+每项格式: {"id":"t1","task":"中文指令（自包含，可独立执行）","agent_id":"执行Agent","difficulty":2,"deps":[],"reads":["src/a.py"],"writes":["work/collab/out.md"]}
 规则：
 - agent_id 只能从这里选：{agents}（选最合适的；不确定用 {default}）
 - **要读文件 / 跑命令 / 改代码**的子任务，必须选带工具环的执行 Agent（claude-code、codex、dsh、pi、codebuddy、grok、hermes、omp、cursor）；claude/jcode 是纯文本端点，做不了这类活，选它必编造
 - difficulty 取 1/2/3：1 = 单点取证或机械核对；2 = 要读多份材料后归纳；3 = 要取舍/设计/跨模块推理
 - model **一般省略**：省略后由 difficulty 决定起始档位（t1 便宜 / t2 中 / t3 强，失败会自动升档）。
   只有你确实要用某个特定模型时才填，且必须从 {models} 里选
-- **`files` 必填**：该子任务会**读或写**的文件路径（相对仓库根，最多 8 个）；纯推理/检索类写 []
-- **文件重叠 ⇒ 必须串行**：两个子任务 `files` 有交集时，**不许都是 `deps: []`**——
+- **`reads` / `writes` 必填（可为空数组）**：
+  · `reads` = 开工前**必须已经存在**的输入路径（要读的源码/文档/配置）；
+  · `writes` = 本任务**创建或修改**的产物路径（报告/补丁/生成文件）；
+  · 相对仓库根，各最多 8 个；纯推理/检索类两项都写 []。
+- **不要凭空造路径**：`reads` 里的每个路径必须在仓库里真实存在（机器会在启动前预检并阻断）；
+  要新建的文件只能放 `writes`，**绝不放进 `reads`**。不确定仓库里有什么时，读“仓库现状”块，不要猜。
+- 兼容：旧字段 `files` 仍接受（按 reads∪writes 解释），新计划请用 reads/writes。
+- **文件重叠 ⇒ 必须串行**：两个子任务 `writes` 有交集时，**不许都是 `deps: []`**——
   要么合并成一个任务，要么给后一个写上前一个的 id。并行改同一文件会互相覆盖，
   实测后果是「同一份代码里并存两套实现，改一处另一处照旧生效」
 - 子任务数 ≤ {maxn}；无依赖的兄弟任务会被并行执行，有依赖写 deps
@@ -384,6 +391,154 @@ def _norm_files(v: Any) -> List[str]:
     return out
 
 
+#: 2026-12-17（协同 B1）：计划期的仓库布局快照与路径预检。
+#:
+#: 事故依据：e705c69fc0/143d8aa483 共 12 条任务被人工结项，原因全是 Leader 凭空
+#: 假设了 `backend/pyproject.toml`、`frontend/package.json`、`axios`、`server/package.json`
+#: 这些**本仓不存在**的路径；acfcc06995 的 t1 还因为引用不存在的 docs 文件跑满 600s。
+#: 所以拆解期必须把「仓库真实长什么样」喂给 Leader，并在落库前机械预检路径。
+_REPO_ROOT_CACHE: Dict[str, tuple] = {}
+#: 任务原文出现这些词 ⇒ 该路径属于“可选输入”，缺失只提示不阻断。
+_OPTIONAL_PATH_RE = re.compile(r"若存在|如存在|如果存在|可选|optional|if\s+exists", re.I)
+
+
+def _repo_root() -> str:
+    try:
+        from adapters.cli_agent import DEFAULT_CWD
+        return str(DEFAULT_CWD)
+    except Exception:  # noqa: BLE001
+        return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def repo_snapshot(root: Optional[str] = None, max_chars: int = 2200,
+                  goal: str = "") -> str:
+    """生成一份**可验证的**仓库布局快照（只读，不跑 LLM）。
+
+    2026-12-17（B1）：执行者的 cwd 是 `DEFAULT_CWD`（工作区根），计划里的路径也相对它。
+    只列根目录不够（用户目标常是根下某个项目）；所以：先列根，再在目标里出现某个
+    顶层目录名时，额外列该项目的 src/static/templates/tests/docs，并**带项目前缀**
+    （模型据此写 `agenthub/src/x.py` 而不是想当然的 `src/x.py`）。
+    缓存键含根目录 mtime + 目标项目，避免每次拆解都扫盘；扫描失败返空串。
+    """
+    base = root or _repo_root()
+    try:
+        mtime = os.stat(base).st_mtime
+    except OSError:
+        return ""
+    try:
+        entries = sorted(os.scandir(base), key=lambda e: (not e.is_dir(), e.name.lower()))
+        dirs = [e.name for e in entries if e.is_dir() and not e.name.startswith(".")]
+        files = [e.name for e in entries if e.is_file() and not e.name.startswith(".")][:24]
+    except Exception:  # noqa: BLE001
+        return ""
+    focus = ""
+    g = str(goal or "")
+    for name in sorted(dirs, key=len, reverse=True):
+        if len(name) >= 3 and name in g:
+            focus = name
+            break
+    key = (base, mtime, focus)
+    hit = _REPO_ROOT_CACHE.get(key)
+    if hit:
+        return hit[1]
+    lines: List[str] = ["工作区根: %s（计划里的相对路径以它为基准）" % base]
+    if dirs:
+        lines.append("顶层目录: " + ", ".join(dirs[:24]))
+    if files:
+        lines.append("顶层文件: " + ", ".join(files))
+    markers = [m for m in ("requirements.txt", "pyproject.toml", "package.json",
+                           "pnpm-lock.yaml", "Dockerfile", "Makefile")
+               if os.path.exists(os.path.join(base, m))]
+    lines.append("根目录依赖/构建标记: " + (", ".join(markers) if markers else "（无）"))
+    prefix = ""
+    if focus:
+        prefix = focus + "/"
+        lines.append("目标项目: %s/（以下路径已带前缀，直接用）" % focus)
+        try:
+            sub_entries = sorted(os.scandir(os.path.join(base, focus)),
+                                 key=lambda e: (not e.is_dir(), e.name.lower()))
+        except OSError:
+            sub_entries = []
+        fnames = [e.name for e in sub_entries if e.is_file()][:16]
+        if fnames:
+            lines.append("%s: %s" % (prefix, ", ".join(fnames)))
+    for sub in ("src", "static", "static/hub", "templates", "tests", "docs", "scripts"):
+        p = os.path.join(base, prefix, sub)
+        if not os.path.isdir(p):
+            continue
+        names = sorted(os.listdir(p))
+        lines.append("%s%s/: %s%s" % (prefix, sub, ", ".join(names[:14]),
+                                      " …" if len(names) > 14 else ""))
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n…（仓库快照已截断）"
+    _REPO_ROOT_CACHE[key] = (mtime, text)
+    return text
+
+
+def path_preflight(items: List[dict], root: Optional[str] = None) -> dict:
+    """计划期路径预检（纯文件系统检查，不调 LLM）。
+
+    返回 `{warnings, advisories, checked}`：
+      · warnings   = 阻断型（前端会禁用启动）：reads 缺失且任务没有“若存在”类措辞、
+                     路径越出仓库根、deliverable 越界；
+      · advisories = 提示型：可选输入缺失、writes 的父目录尚不存在（允许执行者自建）。
+
+    为什么 reads 缺失要阻断：它不是“判不了”，而是计划**已经错了** —— 执行者要么
+    自己编一份内容，要么空跑 600s 才超时（acfcc06995 的 t1）。
+    """
+    base = Path(root or _repo_root()).resolve()
+    warnings: List[str] = []
+    advisories: List[str] = []
+    checked = 0
+
+    def _resolve(rel: str):
+        p = Path(str(rel))
+        return p if p.is_absolute() else (base / p)
+
+    for it in items or []:
+        tid = str(it.get("id") or "?")
+        text = str(it.get("task") or it.get("action") or "")
+        optional = bool(_OPTIONAL_PATH_RE.search(text))
+        for rel in (it.get("reads") or []):
+            checked += 1
+            target = _resolve(rel)
+            try:
+                target.resolve().relative_to(base)
+            except (ValueError, OSError):
+                warnings.append("%s 的输入 %s 越出仓库根" % (tid, rel))
+                continue
+            if not target.exists():
+                msg = "%s 的输入不存在：%s" % (tid, rel)
+                (advisories if optional else warnings).append(msg)
+        for rel in (it.get("writes") or []):
+            checked += 1
+            target = _resolve(rel)
+            try:
+                target.resolve().parent.relative_to(base)
+            except (ValueError, OSError):
+                warnings.append("%s 的产物 %s 越出仓库根" % (tid, rel))
+                continue
+            if not target.parent.exists():
+                advisories.append("%s 的产物目录尚不存在（执行者需自建）：%s" % (tid, rel))
+        deliv = str(it.get("deliverable") or "").strip()
+        if deliv:
+            checked += 1
+            try:
+                _resolve(deliv).resolve().relative_to(base)
+            except (ValueError, OSError):
+                warnings.append("%s 的 deliverable 越出仓库根：%s" % (tid, deliv))
+    # 去重并限长：预检是给人看的，堆 50 条等于没提示。
+    def _dedup(xs):
+        out = []
+        for x in xs:
+            if x not in out:
+                out.append(x)
+        return out[:8]
+    return {"warnings": _dedup(warnings), "advisories": _dedup(advisories),
+            "checked": checked}
+
+
 def _ancestors(items: List[dict]) -> Dict[str, set]:
     """每个任务的全部祖先集（含传递）。前置：DAG 已无环（`_validate_dag` 已查过）。"""
     by_id = {it["id"]: it for it in items}
@@ -445,13 +600,17 @@ def autofill_contracts(items: List[dict]) -> tuple:
     filled = []
     for it in items:
         text = str(it.get("task") or it.get("action") or "")
-        files = [str(x) for x in (it.get("files") or []) if str(x).strip()]
+        # 2026-12-17（B2）：产物只从 writes 取；直接调用方（测试/重拆）可能只有
+        # 旧 `files`，写类任务回退到 files，保持既有契约不变。
+        writes = [str(x) for x in (it.get("writes") or []) if str(x).strip()]
+        if not writes:
+            writes = [str(x) for x in (it.get("files") or []) if str(x).strip()]
         if not _av.is_write_task(text):
             continue
         deliv = str(it.get("deliverable") or "").strip()
-        if not deliv and files:
-            it["deliverable"] = files[0]
-            deliv = files[0]
+        if not deliv and writes:
+            it["deliverable"] = writes[-1]
+            deliv = writes[-1]
             filled.append(it.get("id") or "?")
         accept = it.get("accept") or []
         if deliv and not accept:
@@ -668,17 +827,40 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
         if model_class not in MODEL_CLASSES:
             model_class = "auto"
         accept = _norm_accept(it.get("accept"))
+        # 2026-12-17（协同 B2）：`files` 把「输入」与「产物」混为一谈，导致写类任务
+        # 因为一个只读输入不存在就被判 failed（实测 12 条人工救回全是这个形态）。
+        # 新契约拆成 reads/writes；旧计划按语义回推，保证存量行为不变：
+        #   · 有 deliverable ⇒ 它进 writes，其余 files 视为 reads；
+        #   · 无 deliverable 且写类 ⇒ files 全进 writes（旧严格语义）；
+        #   · 无 deliverable 且只读 ⇒ files 全进 reads（不参与产物严格判定）。
         files = _norm_files(it.get("files"))
+        reads = _norm_files(it.get("reads"))
+        writes = _norm_files(it.get("writes"))
         deliverable = str(it.get("deliverable") or "").strip()[:300]
-        # Leader 常把产物只写进 files；写类任务若无 deliverable，取 files 里最像产物的
-        # 那一个（最后一个），并落成可判定的 artifact 验收。只读任务不猜。
-        if not deliverable and files:
-            try:
-                import artifact_verify as _av
-                if _av.is_write_task(task_text):
-                    deliverable = files[-1]
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            import artifact_verify as _av0
+            _write_task = _av0.is_write_task(task_text)
+        except Exception:  # noqa: BLE001
+            _write_task = False
+        if not reads and not writes and files:
+            if deliverable:
+                writes = [deliverable]
+                reads = [f for f in files if f != deliverable]
+            elif _write_task:
+                writes = list(files)
+            else:
+                reads = list(files)
+        if deliverable and deliverable not in writes:
+            writes.insert(0, deliverable)
+        # Leader 常把产物只写进 writes；写类任务若无 deliverable，取 writes 最后一个，
+        # 并落成可判定的 artifact 验收。只读任务不猜。
+        if not deliverable and writes and _write_task:
+            deliverable = writes[-1]
+        # `files` 保留为兼容列（= reads ∪ writes），供文件重叠闸门与旧消费方使用。
+        files = []
+        for _p in list(writes) + list(reads):
+            if _p and _p not in files:
+                files.append(_p)
         # 有产物路径但没有验收条件 ⇒ 自动补一条 artifact 检查（不靠 Leader 记得写）。
         if deliverable and not accept:
             accept = [{"kind": "artifact", "path": deliverable}]
@@ -717,6 +899,7 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
                            "deps": [str(d) for d in (it.get("deps") or [])],
                            "difficulty": _clamp_difficulty(it.get("difficulty")),
                            "model": model, "files": files,
+                           "reads": reads, "writes": writes,
                            "deliverable": deliverable,
                            "accept": accept,
                            "rollback": str(it.get("rollback") or "").strip()[:500],
@@ -862,14 +1045,17 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
             "INSERT INTO tasks(run_id,task_id,trace_id,goal,prompt,agent_id,deps,status,"
             "verify_kind,budget_ms,budget_tokens,difficulty,model_choice,"
             "tier,model_planned,tier_reason,agent_promoted_from,created_at,updated_at,files,"
-            "title,action,role,deliverable,accept_json,rollback,checkpoint,model_class,max_minutes)"
-            " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "reads,writes,title,action,role,deliverable,accept_json,rollback,checkpoint,"
+            "model_class,max_minutes)"
+            " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (run_id, it["id"], run_id, goal, it["task"], it["agent_id"],
              json.dumps(it["deps"]), _vk, budget_ms, budget_tokens,
              it.get("difficulty"), it.get("model"),
              it.get("tier"), it.get("model_planned"), it.get("tier_reason"),
              it.get("agent_promoted_from") or "", now, now,
              json.dumps(it.get("files") or []),
+             json.dumps(it.get("reads") or []),
+             json.dumps(it.get("writes") or []),
              it.get("title") or "", it.get("action") or it["task"],
              it.get("role") or "implement", it.get("deliverable") or "",
              json.dumps(it.get("accept") or [], ensure_ascii=False),
@@ -882,6 +1068,16 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
                (run_id, parent_run_id, round_no, goal, origin,
                 1 if auto_rounds else 0,
                 (_tiers.clamp_rounds(max_rounds) if max_rounds is not None else None), now))
+    # 2026-12-17（协同 A2）：run 级预算以前只写在**每个任务行**上，`task_run_budgets`
+    # 从未落过一行 ⇒ `/summary` 永远显示「未设预算」、`run_budget_exceeded()` 永远不拦、
+    # v3 的重试余量闸也永远放行（实测 4 条 run 该表 0 行）。这里补上唯一真源；
+    # 任务级 budget_* 保留（防止单任务在派发间隙把整条 run 的额度一次花穿）。
+    if budget_ms is not None or budget_tokens is not None:
+        try:
+            _tiers.set_run_budget(run_id, budget_ms, budget_tokens)
+        except Exception as e:  # noqa: BLE001 —— 预算落库失败不得带倒建 run
+            print("[budget] run 级预算落库失败（任务级预算仍生效）：%s: %s"
+                  % (type(e).__name__, e))
     return run_id
 
 
@@ -996,6 +1192,9 @@ REVIEW_PROMPT = """你是任务计划评审员。只输出 JSON 对象（不要�
    纯文本 agent 是否被派了文件任务。
 6. 预算：任务数、单任务体量、总预算是否明显不匹配（任务过大或过碎）。
 7. 汇总：多叶子是否有汇总节点；汇总是否 deps 覆盖全部叶子。
+8. 路径：`reads` 里的文件是否真实存在（对照消息里的 repo 布局）？不存在的输入必须报 issue；
+   新建产物应在 `writes`，不得把要新建的文件放进 `reads`。带项目前缀（如 agenthub/src/x.py）
+   才能定位的路径不得写成裸 src/x.py。
 
 只报你**能从计划里指出具体位置**的问题；没有就 verdict=ok。最多 8 条。"""
 
@@ -1105,7 +1304,8 @@ def _fix_warnings_block(warnings: Optional[List[str]]) -> str:
             + "\n".join("- " + w for w in seen))
 
 
-async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
+async def _review_plan(goal: str, brief: str, items: List[dict],
+                       repo_block: str = "") -> dict:
     """第二次 LLM：计划评审。失败/超时 ⇒ `ok=False`，不阻塞启动。
 
     模型选择（2026-11-30 实测修正）：旧实现固定用 `tiers['t1'][0]`（最便宜的档），
@@ -1117,7 +1317,8 @@ async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
     """
     import llm
     review_model = (os.getenv("PLAN_REVIEW_MODEL") or "").strip() or None
-    payload = json.dumps({"goal": goal, "brief": brief[:5000], "tasks": items},
+    payload = json.dumps({"goal": goal, "brief": brief[:5000], "tasks": items,
+                          "repo": (repo_block or "")[:1800]},
                          ensure_ascii=False)
     # 2026-11-30（用户报「评审未完成：TimeoutError」）：默认 45s 对 7+ 任务的计划太短。
     # 两档：首轮 `PLAN_REVIEW_TIMEOUT_S`（默认 120s），失败再试一次（brief 减半，降延迟）。
@@ -1126,7 +1327,8 @@ async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
     for attempt in (1, 2):
         tmo = float(os.getenv("PLAN_REVIEW_TIMEOUT_S", "120"))
         body = payload if attempt == 1 else json.dumps(
-            {"goal": goal, "brief": brief[:2000], "tasks": items}, ensure_ascii=False)
+            {"goal": goal, "brief": brief[:2000], "tasks": items,
+             "repo": (repo_block or "")[:1200]}, ensure_ascii=False)
         try:
             answer, _ = await asyncio.wait_for(llm.chat_tools_loop(
                 [{"role": "system", "content": REVIEW_PROMPT},
@@ -1154,6 +1356,45 @@ async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
 PLAN_TASK_TOKENS = {1: 120_000, 2: 250_000, 3: 500_000}
 #: 预估 token 超此阈值需显式 confirm_cost（env 可调；<=0 关闭闸门）。
 COST_GATE_TOKENS_DEFAULT = 400_000
+#: 2026-12-17（B4）：历史分位缓存。旧常量比实测低 2–7 倍（t3 均值 936k、最大 6.87M），
+#: 成本闸门挂在假数字上等于没挂。有 ≥5 个同难度样本时用 p50（不低于原常量，封顶 2M）；
+#: 样本不足时退回常量（不编造）。300s 缓存，不每请求扫表。
+_HIST_TOKENS: Dict[str, Any] = {"at": 0.0, "data": {}}
+_HIST_TOKENS_TTL_S = 300.0
+_HIST_TOKENS_CEILING = 2_000_000
+
+
+def _history_task_tokens(days: int = 180) -> Dict[int, list]:
+    import time as _time
+    now = _time.monotonic()
+    if now - float(_HIST_TOKENS.get("at") or 0) < _HIST_TOKENS_TTL_S:
+        return _HIST_TOKENS.get("data") or {}
+    data: Dict[int, list] = {}
+    try:
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        since = (_dt.now(_tz.utc) - _td(days=days)).isoformat()
+        rows = db.query("SELECT difficulty,spent_tokens FROM tasks"
+                        " WHERE spent_tokens>0 AND difficulty IS NOT NULL AND created_at>=?",
+                        (since,))
+        for r in rows:
+            try:
+                data.setdefault(int(r["difficulty"]), []).append(int(r["spent_tokens"]))
+            except (TypeError, ValueError):
+                continue
+    except Exception:  # noqa: BLE001 — 读不到历史就用常量
+        data = {}
+    _HIST_TOKENS.update({"at": now, "data": data})
+    return data
+
+
+def _task_token_estimate(difficulty: int) -> int:
+    """单任务 token 量级：历史 p50 优先（n≥5），否则回退常量。纯读，不写库。"""
+    base = PLAN_TASK_TOKENS.get(difficulty, PLAN_TASK_TOKENS[2])
+    vals = sorted(_history_task_tokens().get(difficulty) or [])
+    if len(vals) < 5:
+        return base
+    p50 = vals[len(vals) // 2]
+    return max(base, min(_HIST_TOKENS_CEILING, int(p50)))
 
 
 def _cost_gate_threshold() -> int:
@@ -1167,8 +1408,8 @@ def _estimate_plan(goal: str, items: List[dict], rounds: int = 1) -> dict:
     # 不按价格猜 credits：没有可靠单价时给区间不如写 unknown。tokens/minutes 只作量级提示。
     # 2026-12-16：旧的 900 tokens/任务 比本机实测低 2 个数量级（实测 223k~763k/任务），
     # 成本闸门挂在假数字上等于没挂；改为按难度量级估算，并注明 confidence=low。
-    per = sum(PLAN_TASK_TOKENS.get(_clamp_difficulty(it.get("difficulty")),
-                                   PLAN_TASK_TOKENS[2]) for it in items)
+    per = sum(_task_token_estimate(_clamp_difficulty(it.get("difficulty")))
+              for it in items)
     factor = 1.0 + 0.5 * max(0, int(rounds or 1) - 1)
     tokens = int((len(goal or "") // 2 + per) * factor)
     minutes = sum(_clamp_minutes(it.get("max_minutes")) or 2 for it in items)
@@ -1348,6 +1589,12 @@ async def decompose(body: DecomposeIn):
         if context_block.strip():
             user += ("\n\n## 本地线索（只作拆解参考；引用前回原文核对）\n"
                      + context_block.strip()[:5000])
+        _repo = repo_snapshot(goal=body.goal)
+        if _repo:
+            # 2026-12-17（B1）：Leader 看不到仓库时只能编路径（实测 12 条任务因此人工救回）。
+            user += "\n\n## 仓库现状（机器扫描；reads 必须真实存在，新建文件放 writes）\n" + _repo
+            context_meta = dict(context_meta or {})
+            context_meta["repo_snapshot"] = {"ok": True, "chars": len(_repo)}
         messages = [{"role": "system", "content": (
             LEADER_PROMPT
             .replace("{agents}", ", ".join(sorted(known)) or "jcode")
@@ -1399,6 +1646,9 @@ async def decompose(body: DecomposeIn):
     # 2026-11-30：契约机械补齐放在**评审之前** —— 让评审看到真实计划，
     # 而不是报一堆“deliverable 为空”这种确定性可补的 issue（它们会让闸门永远清不了零）。
     items, contract_note = autofill_contracts(items)
+    # 2026-12-17（B1）：落库前做路径预检。reads 缺失 = 计划已经错了（不是判不了）：
+    # 执行者只能编内容或空跑到超时。可选输入（原文写“若存在”）只提示不阻断。
+    pre = path_preflight(items)
     # T-08：契约补齐后新得 deliverable 的默认项（note 仍为 weak_verify(default)）升级为
     # artifacts 并清注记；显式 nonempty 项带 weak_verify(explicit)，不在此列（兼容铁律）。
     for _it in items:
@@ -1451,7 +1701,8 @@ async def decompose(body: DecomposeIn):
     if body.plan_review:
         if body.mode != "single":
             brief_for_review = _brief_text(body.goal, context_block, items, agent_note)
-            review = await _review_plan(body.goal, brief_for_review, items)
+            review = await _review_plan(body.goal, brief_for_review, items,
+                                         repo_block=repo_snapshot(goal=body.goal))
     # T-08 同模型标注（拆解 Leader 实际模型未回传 ⇒ leader=None；未评/未钉 judge=None）
     _annotate_reviewer_models(
         items, leader_model=None,
@@ -1466,6 +1717,8 @@ async def decompose(body: DecomposeIn):
     advisories: List[str] = []
     # 拆解阶段的取证（截断丢条）必须变成可见 warning —— 静默少几条任务比报错更危险。
     warnings.extend(extract_notes)
+    warnings.extend(pre.get("warnings") or [])
+    advisories.extend(pre.get("advisories") or [])
     if par_note:
         warnings.append(par_note["warning"])
     if agent_note.get("warnings"):
@@ -1490,6 +1743,7 @@ async def decompose(body: DecomposeIn):
                     par_note=par_note, rounds=rounds)
     if contract_note:
         doc["contract_fill"] = contract_note
+    doc["preflight"] = pre
     doc["mode"] = body.mode
     gate = _cost_gate(doc.get("estimate"), body.confirm_cost)
     doc["cost_gate"] = gate

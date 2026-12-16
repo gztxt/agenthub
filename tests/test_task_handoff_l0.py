@@ -218,9 +218,11 @@ class TestCallSiteWired(unittest.TestCase):
         self.assertNotRegex(live, r"\[:\s*UPSTREAM_TRIM\s*\]")
 
     def test_call_site_uses_format_upstream(self):
-        # 调用点随片3 搬到了 tasks_runner（_prepare_prompt）
+        # 调用点随片3 搬到了 tasks_runner（_prepare_prompt）；2026-12-17（A3）起
+        # upstream 的值从「纯文本」改成整行（要带 status/deliverable），
+        # 断言只钉「仍走 format_upstream」这个契约，不钉行内变量名。
         src = (_REPO / "src" / "tasks_runner.py").read_text(encoding="utf-8")
-        self.assertIn("format_upstream(d, upstream[d])", src)
+        self.assertIn("format_upstream(d,", src)
 
 
 if __name__ == "__main__":

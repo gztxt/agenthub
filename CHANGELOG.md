@@ -1,3 +1,59 @@
+## v0.13.250 — 协同 A/B 批：把「声明了但没接线」的护栏接上（2026-12-17）
+
+**来源**：用户令「分析协同模块执行过的任务 → 对比联网资料与现有代码 → 修复和优化」，
+并裁定执行 A（P0 止血）+ B（P1 质量）、`files` 拆 `reads/writes`、run 墙钟默认 2 小时。
+完整取证与对标见 `docs/COLLAB-AB-20261217.md`，L0 闸门 `tests/test_collab_ab_l0.py`（24 例）。
+
+### 一、实测出来的五个根因
+
+| # | 现象（实测） | 根因 |
+|---|---|---|
+| A1 | 挂死任务只能等满墙钟；`last_progress_at` 恒为派发时刻 | `tasks_runner` 引用**未定义**的 `_hb_prev`，整段被 `except: pass` 吞掉（自 T-10 起死代码） |
+| A2 | 预算框选了也不生效、重试余量闸永不拦 | 生产代码 0 处调用 `set_run_budget`，`task_run_budgets` 实测 0 行 |
+| A3 | 下游拿不到待复核上游的产物 | 调度认 `submitted` 已交付，`_prepare_prompt` 只查 `success` |
+| A4 | 可自报 `by=auto` 免举证 | `AcceptIn.by` 来自请求体，`auto` 分支跳过 proof 校验 |
+| A5 | 一条 run 墙钟 14h52m / 15 天 waiting | 无 run 级 deadline，`desired_state` 无对账 |
+| B1/B2 | 12/36 任务因 `package.json`/`pyproject.toml` 不存在被人工结项 | 计划不预检路径；`files` 混用输入/产物 |
+
+### 二、改动
+
+- **A1 心跳**：`hb_prev` 改 run 内局部状态（键只在本 run 有效）；首采样只建基线（避免 sem 排队后的误杀）；
+  异常改限流 `log.warning`；新增 AST 用例禁止再次出现未定义全局名。
+- **A2 预算**：`_create_run` 同批写 `task_run_budgets`；无预算调用方行为逐字不变。
+- **A3 交付**：`_prepare_prompt` 取 `success ∪ submitted`，未复核块加「尚未被接受」标记，并附上游产物路径。
+- **A4 验收**：API 层拒绝 `by=auto`（400），人工接受一律要求 `proof`；`auto` 只由 runner 写。
+- **A5 截止**：新增 `TASK_RUN_DEADLINE_S=7200` / `TASK_RUN_PARKED_MAX_S=3600`；挂起时撤截止、
+  恢复时重新给额；sweep 与派发前双重判定，超时写 `stop_reason=deadline|parked_timeout` 并归档摘要。
+- **B1 计划预检**：拆解前注入仓库快照（按目标聚焦项目并带前缀）；落库前 `path_preflight`：
+  `reads` 缺失（非「若存在」）阻断、越出仓库根阻断、`writes` 父目录不存在只提示。
+- **B2 reads/writes**：计划契约拆成输入/产物；旧 `files` 按语义回推（有 deliverable ⇒ 其余为 reads）；
+  严格产物校验只看 `writes`；前端计划卡分别编辑。
+- **B3 摘要**：`summary_kind ∈ synthesis|digest|artifact_pointer|fallback|none`；纯路径会被
+  物化成「路径 + 正文开头」，不再把路径当结论。
+- **B4 记账**：存量 `tokens_source` 幂等回填；成本预估有 ≥5 个同难度样本时取历史 p50（封顶 2M）。
+- **B5 判官**：`off_topic` 带 `why` 与 `evidence_chars`；版本注释写明生产 unit 是 enforce。
+- **B6 前端**：结果页非终态每 5s 刷新；显示 state/墙钟/有效耗时/逐任务耗时；删掉按模型名子串的 flash KPI。
+
+### 三、验证
+
+```
+pytest -q tests/test_collab_ab_l0.py          24 passed
+pytest -q <A/B 相关 8 个既有文件>              93 passed
+pytest -q <核心 7 个文件>                     156 passed
+```
+
+全量 L0：`ran=5006 / skipped=0 / failures=0 / errors=0`，`validity=pass`，
+收集器对账 `5086 = 5086`（225.9s）。前端 `scripts/build_hubjs.sh` 重建
+（`static/hub.js` 14,015 行，md5 `a47d762f`）。**生产未重启**：需空闲后
+`scripts/hub-restart.sh --reason "协同 A/B 批"`。
+
+### 四、回滚
+
+按单个 commit revert 即可（A/B 文件面交叉，不强行拆）；新增 env 键（`TASK_RUN_DEADLINE_S`/`TASK_RUN_PARKED_MAX_S`）
+不设时用默认值，不改变存量调用方。未改 `.env` 密钥、未改鉴权默认面。
+
+---
+
 ## v0.13.249 — 静默失效收口：opencode 原生界面起法 + pytest 19 条假红（2026-12-14）
 
 **来源**：用户令「继续做（按收益）」，修两个本轮全量盘点实测出来的在役缺陷。

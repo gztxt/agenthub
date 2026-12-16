@@ -1,16 +1,16 @@
-/* 18-collab.js — 协同工作台 v2（2026-11-29 第三轮）
+/* 18-collab.js — 协同工作台 v3（2026-12-16；承接 907 成本收益评估 + OSS 编排调研）
  *
- * 设计判据（用户令：高效 / 智能 / 自动 / 准确）：
- * ① 先方案后花钱：dry_run 拆解 + 评审 → 任务卡片可编辑 → 确认后才落 run；
- * ② 一屏一请求：状态读 /api/tasks/overview，run 收尾读 /api/tasks/{id}/summary；
- * ③ 证据可见：结果页逐任务列产物路径/验收/成本三态；失败就地「继续执行」；
- * ④ 窄屏不丢结果：复用 HUB_NARROW_MQ，不另写断点；浮层只走唯一入口。
+ * 设计判据：
+ * ① 默认单 Agent（最低成本、上下文连续）；协同拆解只在目标可拆独立子任务时用；
+ * ② 零 LLM 模式建议：输入目标即给出单/协同 token 量级对照（/decompose mode=recommend），
+ *    把「多 agent 约 3–5× token」摆在花钱之前；
+ * ③ 先方案后花钱：预览只调一次 LLM（不再自动连刷 3 轮），可逐任务改，确认才落库；
+ * ④ 预算可见：预算输入 + 快捷档；启动后运行页展示进度/已花 token/预算余量；
+ * ⑤ 结果页给结论与逐任务证据，tokens 区分 exact/estimated/unknown，不混口径。
  *
- * 兼容：04-terminal-ws.js 的 taskBodyFromUi / enterTasksPage / openRun 仍委派到这里，
- * 旧按钮 ID（btnPreview/btnDecompose）保留；旧渲染器（runsBody/taskBody/runPanel）不动。
+ * 兼容契约：04-terminal-ws / 24-collab-tasks 仍通过 taskBodyFromUi→cbTaskBodyFromUi、
+ * enterTasksPage→cbEnterTasksPage、openRun 包装接入；id 均保留。
  */
-
-/* ── 小工具 ─────────────────────────────────────────── */
 function cbChip(id, text, tone) {
   var el = $(id);
   if (!el) return;
@@ -18,13 +18,19 @@ function cbChip(id, text, tone) {
   el.classList.toggle('bad', tone === 'bad');
   el.classList.toggle('warn', tone === 'warn');
 }
-
 function cbStateInit() {
-  if (!window.cbState) window.cbState = { plan: null, tab: 'live', run: null, summary: null };
+  if (!window.cbState) {
+    window.cbState = { plan: null, tab: 'live', run: null, summary: null, advice: null, adviceSeq: 0 };
+  }
   return window.cbState;
 }
-
 function cbEsc(v) { return escapeHtml(String(v == null ? '' : v)); }
+function cbNum(n) {
+  n = Number(n || 0);
+  if (n >= 1e6) return (Math.round(n / 1e5) / 10) + 'M';
+  if (n >= 1e3) return (Math.round(n / 100) / 10) + 'k';
+  return String(Math.round(n));
+}
 
 /* ── 顶部状态条 ─────────────────────────────────────── */
 async function cbLoadStatus() {
@@ -33,7 +39,6 @@ async function cbLoadStatus() {
   catch (e) { cbChip('cbModels', '网关不可读：' + e.message, 'bad'); return; }
   cbApplyStatus(d);
 }
-
 function cbApplyStatus(d) {
   if (!d) return;
   var m = d.magpie || {};
@@ -68,9 +73,78 @@ function cbApplyStatus(d) {
   cbChip('cbRunning', '运行中 ' + (r.running || 0) + ' · 近 7 天 ' + (r.window || 0) + ' 条');
 }
 
-/* ── Agent 多选芯片 ──────────────────────────────────── */
+/* ── 执行模式 + 零 LLM 建议 ──────────────────────────── */
 var cbAgentSel = [];
+function cbModeValue() {
+  var el = $('cbTaskMode');
+  return el && el.value === 'collab' ? 'collab' : 'single';
+}
+function cbSetMode(mode, quiet) {
+  var m = mode === 'collab' ? 'collab' : 'single';
+  var el = $('cbTaskMode');
+  if (el) el.value = m;
+  var box = $('cbLeftBody');
+  if (box) box.setAttribute('data-mode', m);
+  [].slice.call(document.querySelectorAll('#page-tasks [data-cb-mode]')).forEach(function (b) {
+    var on = b.getAttribute('data-cb-mode') === m;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  if (!quiet) cbSyncHintForMode(m);
+}
+function cbSyncHintForMode(m) {
+  var h = $('taskPreview');
+  if (!h) return;
+  h.textContent = m === 'collab'
+    ? '协同拆解：先出 2–4 个任务 DAG（含 1 次评审），确认后才派活；token 约为单 Agent 的 3–5 倍。'
+    : '单 Agent：只出 1 个任务，不拆解、不评审，成本最低；可在方案里直接改契约。';
+}
+function cbRenderAdvice(d) {
+  var host = $('cbAdvice');
+  if (!host) return;
+  if (!d) { host.innerHTML = '<span class="hint">输入目标后给出模式建议与 token 量级（不调用 LLM）</span>'; return; }
+  var rec = d.recommended === 'collab' ? 'collab' : 'single';
+  var est = d.estimates || {};
+  var cur = cbModeValue();
+  var html = '<div class="cb-adv-head">'
+    + '<span class="cb-badge ' + (rec === 'collab' ? 'warn' : 'ok') + '">建议：'
+    + (rec === 'collab' ? '协同拆解' : '单 Agent') + '</span>'
+    + (cur !== rec ? '<button type="button" class="btn ghost sm" data-cb-adopt="' + rec + '">采用建议</button>' : '')
+    + '</div>'
+    + '<div class="cb-adv-est">单 Agent 约 <b>~' + cbNum(est.single) + ' tokens</b>'
+    + ' · 协同拆解约 <b>~' + cbNum(est.collab) + ' tokens</b>'
+    + (d.ratio ? '（<b>' + d.ratio + '×</b>）' : '') + '</div>';
+  var rs = d.reasons || [];
+  if (rs.length) {
+    html += '<ul class="cb-adv-why">' + rs.slice(0, 3).map(function (x) {
+      return '<li>' + cbEsc(x) + '</li>';
+    }).join('') + '</ul>';
+  }
+  host.className = 'cb-advice' + (rec === 'collab' ? ' rec-collab' : '');
+  host.innerHTML = html;
+}
+var cbAdviceTimer = 0;
+async function cbLoadAdvice() {
+  var goal = (($('taskGoal') || {}).value || '').trim();
+  var st = cbStateInit();
+  if (goal.length < 4) { st.advice = null; cbRenderAdvice(null); return; }
+  var seq = ++st.adviceSeq;
+  try {
+    var d = await api('/api/tasks/decompose', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal: goal, mode: 'recommend' })
+    });
+    if (seq !== st.adviceSeq) return;
+    st.advice = d;
+    cbRenderAdvice(d);
+  } catch (e) {
+    if (seq !== st.adviceSeq) return;
+    var host = $('cbAdvice');
+    if (host) host.innerHTML = '<span class="hint">模式建议暂不可用：' + cbEsc(e.message) + '</span>';
+  }
+}
 
+/* ── Agent 多选芯片 ──────────────────────────────────── */
 function cbRenderAgents(pool) {
   var host = $('cbAgents');
   if (!host) return;
@@ -88,14 +162,12 @@ function cbRenderAgents(pool) {
   }).join('');
   cbSyncAgentsHint();
 }
-
 function cbSyncAgentsHint() {
   var h = $('cbAgentsHint');
   if (!h) return;
   if (!cbAgentSel.length) { h.textContent = '未选 = 自动'; return; }
-  h.textContent = '已选 ' + cbAgentSel.length + ' 个（' + (($('cbMode') || {}).value === 'spread' ? '轮转' : '硬指定') + '）';
+  h.textContent = '已选 ' + cbAgentSel.length + ' 个（' + (cbModeValue() === 'collab' && $('cbMode') && $('cbMode').value === 'spread' ? '轮转' : '硬指定') + '）';
 }
-
 function cbBindAgents() {
   var host = $('cbAgents');
   if (!host || host.dataset.bound) return;
@@ -106,22 +178,26 @@ function cbBindAgents() {
     var id = b.getAttribute('data-ag');
     var i = cbAgentSel.indexOf(id);
     if (i >= 0) cbAgentSel.splice(i, 1);
+    else if (cbModeValue() === 'single') cbAgentSel = [id];
     else cbAgentSel.push(id);
-    b.classList.toggle('on', i < 0);
+    [].slice.call(host.querySelectorAll('[data-ag]')).forEach(function (x) {
+      x.classList.toggle('on', cbAgentSel.indexOf(x.getAttribute('data-ag')) >= 0);
+    });
     cbSyncAgentsHint();
     cbFillTaskModelSelect();
   });
 }
 
-/* ── Tab 切换（状态只活在内存，不写 localStorage）──────── */
+/* ── Tab ─────────────────────────────────────────────── */
 var cbTabKey = 'live';
-
 function cbTab(name) {
   var st = cbStateInit();
   cbTabKey = name || 'live';
   st.tab = cbTabKey;
   [].slice.call(document.querySelectorAll('#cbTabs .cb-tab')).forEach(function (b) {
-    b.classList.toggle('on', b.getAttribute('data-ctab') === cbTabKey);
+    var on = b.getAttribute('data-ctab') === cbTabKey;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   [].slice.call(document.querySelectorAll('#page-tasks .cb-view')).forEach(function (p) {
     p.classList.toggle('on', p.getAttribute('data-cpanel') === cbTabKey);
@@ -130,12 +206,12 @@ function cbTab(name) {
   if (cbTabKey === 'stats') {
     if (typeof loadTaskStats === 'function') loadTaskStats();
     cbLoadCostPerf();
+    cbLoadStatsKpi();
   }
   if (cbTabKey === 'result' && (st.run || (typeof currentRun !== 'undefined' && currentRun))) {
     cbLoadRunSummary(st.run || currentRun);
   }
 }
-
 function cbBindTabs() {
   var tabs = $('cbTabs');
   if (!tabs || tabs.dataset.bound) return;
@@ -145,8 +221,6 @@ function cbBindTabs() {
     if (b) cbTab(b.getAttribute('data-ctab'));
   });
 }
-
-/* 窄屏把右栏滚进视口。断点复用全站唯一 HUB_NARROW_MQ。 */
 function cbScrollToRight() {
   try {
     if (typeof HUB_NARROW_MQ === 'undefined' || !HUB_NARROW_MQ.matches) return;
@@ -155,9 +229,8 @@ function cbScrollToRight() {
     if (!right || !cb) return;
     var off = right.getBoundingClientRect().top - cb.getBoundingClientRect().top;
     cb.scrollTop = Math.max(0, cb.scrollTop + off - 6);
-  } catch (e) { /* 滚动只是便利，失败不影响内容 */ }
+  } catch (e) { /* 滚动只是便利 */ }
 }
-
 function cbBindLeftToggle() {
   var hd = $('cbLeftToggle'), left = $('cbLeft');
   if (!hd || !left || hd.dataset.bound) return;
@@ -172,14 +245,11 @@ function cbBindLeftToggle() {
   });
 }
 
-/* ── 请求体：显式选择即硬约束 ─────────────────────────── */
+/* ── 请求体 ──────────────────────────────────────────── */
 function cbTaskBodyFromUi() {
-  var st = cbStateInit();
   var body = { goal: ($('taskGoal') || {}).value || '', auto_run: true };
   body.goal = String(body.goal).trim();
-  /* 2026-12-16（907 收益评估）：默认单 Agent；协同拆解需用户主动切换。 */
-  var modeEl = $('cbTaskMode');
-  var collab = !!(modeEl && modeEl.value === 'collab');
+  var collab = cbModeValue() === 'collab';
   body.mode = collab ? 'auto' : 'single';
   if (cbAgentSel.length) {
     if (collab) {
@@ -208,79 +278,48 @@ function cbTaskBodyFromUi() {
   return body;
 }
 
-/* ── 生成方案（dry_run）──────────────────────────────── */
-async function cbPreview() {
+/* ── 生成方案（单次预览，不再自动连刷 LLM）────────────── */
+async function cbPreview(useFix) {
   var body = cbTaskBodyFromUi();
   if (!body.goal) return toast('请输入目标', 'err');
+  var st = cbStateInit();
+  if (useFix && st.plan) {
+    var feed = ((st.plan.warnings || []) || []).concat(st.plan.advisories || []).slice(0, 10);
+    if (feed.length) body.fix_warnings = feed;
+  }
   body.dry_run = true; body.auto_run = false;
   var btn = $('btnPreview');
   if (btn) { btn.disabled = true; btn.textContent = '生成中…'; }
   var hint = $('taskPreview');
-  if (hint) hint.textContent = '拆解与评审中（不落库、不派活）…';
-  /* 2026-11-30（用户令）：「重新生成要把 parallel · 1 条提醒全部优化完善，
-     直到没有提醒才能启动」。所以这里不是一次请求：拿上一轮的 warnings 当**硬约束**
-     重拆，最多 3 轮，保留提醒最少的那份。3 轮还有提醒 ⇒ 不自动放行（闸门在 cbEnableConfirm）。 */
-  var MAX_FIX = 3;
-  var best = null;
-  var lastErr = '';
+  if (hint) hint.textContent = body.mode === 'single'
+    ? '生成单 Agent 方案（不调用拆解/评审）…'
+    : '拆解与评审中（约 10–40s，不落库、不派活）…';
   try {
-    for (var round = 1; round <= MAX_FIX; round++) {
-      if (btn) btn.textContent = round === 1 ? '生成中…' : ('优化中 ' + round + '/' + MAX_FIX + '…');
-      if (hint && round > 1) {
-        hint.textContent = '正在按上一轮 ' + ((best && best.warnings) || []).length
-          + ' 条提醒重新拆解（第 ' + round + '/' + MAX_FIX + ' 轮）…';
-      }
-      var d = await api('/api/tasks/decompose', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      if (!best || cbWarnCount(d) < cbWarnCount(best)) best = d;
-      if (cbPlanClean(d)) break;
-      /* 下一轮约束 = 阻断提醒 + 评审建议 + 评审失败原因（评审没跑完也是“未完善”）。 */
-      var feed = (d.warnings || []).concat(d.advisories || []).slice(0, 12);
-      if (d.review && d.review.ok === false && d.review.error) {
-        feed = feed.concat(['上一轮评审未完成：' + d.review.error + '（本轮必须产出一份可评审、可验收的计划）']);
-      }
-      if (!feed.length) break;
-      body.fix_warnings = feed;
-    }
-    var st = cbStateInit();
-    st.plan = JSON.parse(JSON.stringify(best || {}));
+    var d = await api('/api/tasks/decompose', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    st.plan = JSON.parse(JSON.stringify(d || {}));
     cbRenderPlan(st.plan);
     cbEnableConfirm(cbPlanClean(st.plan));
     cbTab('plan');
     var n = cbWarnCount(st.plan);
     if (hint) hint.textContent = cbPlanOneLine(st.plan);
-    if (cbPlanClean(st.plan)) toast('方案已完善：无提醒，可确认启动', 'ok');
-    else toast('仍有 ' + n + ' 条提醒：点「重新生成」继续优化，清零后才能启动', 'warn');
+    if (cbPlanClean(st.plan)) toast('方案可启动（无阻断提醒）', 'ok');
+    else toast('仍有 ' + n + ' 条提醒：可改卡片，或点「按提醒优化一次」', 'warn');
   } catch (e) {
-    lastErr = e.message || String(e);
-    if (hint) hint.textContent = '生成失败：' + lastErr;
-    toast('生成失败：' + lastErr, 'err');
+    if (hint) hint.textContent = '生成失败：' + e.message;
+    toast('生成失败：' + e.message, 'err');
   }
-  if (btn) { btn.disabled = false; btn.textContent = '重新生成'; }
+  if (btn) { btn.disabled = false; btn.textContent = '生成方案'; }
 }
-
-/* 计划「是否完善」的唯一判据：**零提醒**且评审跑完（ok!==false）。
-   2026-11-30 用户令：有提醒就不许启动 —— 闸门放在这一处，预览与启动共用。 */
-function cbWarnCount(d) {
-  return ((d && d.warnings) || []).length;
-}
-
-/* 评审建议（不拦启动）：开放集合，实测“越重生成越多”（6→3→6），所以只展示 + 回写。 */
-function cbAdvCount(d) {
-  return ((d && d.advisories) || []).length;
-}
-
+function cbWarnCount(d) { return ((d && d.warnings) || []).length; }
+function cbAdvCount(d) { return ((d && d.advisories) || []).length; }
 function cbPlanClean(d) {
   if (!d) return false;
   var rev = d.review || {};
-  /* advisories 不计入 —— 见 cbAdvCount 注释与 tasks_dag.py 里的两档判定。 */
   return cbWarnCount(d) === 0 && rev.ok !== false;
 }
-
-/* 「仅重新评审」：用户改完卡片后，不必重新拆解就能重跑评审。
-   旧实现在 `tasks` 非空时直接跳过评审 ⇒ “改完可能清零”这条路不存在，只能再拆一次。 */
 async function cbReReview() {
   var st = cbStateInit();
   if (!st.plan || !(st.plan.tasks || []).length) return toast('先生成方案', 'err');
@@ -292,101 +331,91 @@ async function cbReReview() {
     var body = cbTaskBodyFromUi();
     var d = await api('/api/tasks/decompose', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        goal: body.goal, tasks: st.plan.tasks, dry_run: true,
-        plan_review: true, verify_kind: 'nonempty'
-      })
+      body: JSON.stringify({ goal: body.goal, tasks: st.plan.tasks, dry_run: true,
+        plan_review: true, verify_kind: 'nonempty' })
     });
     st.plan = JSON.parse(JSON.stringify(d || {}));
     cbRenderPlan(st.plan);
     cbEnableConfirm(cbPlanClean(st.plan));
     cbTab('plan');
     if (hint) hint.textContent = cbPlanOneLine(st.plan);
-    if (cbPlanClean(st.plan)) toast('评审通过：无提醒，可确认启动', 'ok');
+    if (cbPlanClean(st.plan)) toast('评审通过：可确认启动', 'ok');
     else toast('仍有 ' + cbWarnCount(st.plan) + ' 条提醒：继续改卡片或重新生成', 'warn');
   } catch (e) {
     if (hint) hint.textContent = '评审失败：' + e.message;
     toast('评审失败：' + e.message, 'err');
   }
-  if (btn) { btn.disabled = false; btn.textContent = '重新生成'; }
+  if (btn) { btn.disabled = false; btn.textContent = '生成方案'; }
 }
-
 function cbEnableConfirm(on) {
   ['btnDecompose', 'cbPlanRunBottom'].forEach(function (id) {
     var b = $(id); if (b) b.disabled = !on;
   });
+  var fix = $('cbPlanFix');
+  if (fix) {
+    var st = cbStateInit();
+    fix.disabled = !(st.plan && !cbPlanClean(st.plan) && (cbWarnCount(st.plan) + cbAdvCount(st.plan)) > 0);
+  }
 }
-
 function cbPlanOneLine(d) {
   var n = ((d && d.tasks) || []).length;
-  var w = ((d && d.warnings) || []).length;
+  var w = cbWarnCount(d);
   var rev = (d && d.review) || {};
   var a = cbAdvCount(d);
-  return '拆出 ' + n + ' 个任务 · ' + (d.pattern || 'parallel')
-    + (rev.verdict ? ' · 评审 ' + rev.verdict : '')
+  return '共 ' + n + ' 个任务 · ' + (d.pattern || 'single')
+    + (rev.skipped ? '' : (rev.verdict ? ' · 评审 ' + rev.verdict : ''))
     + (w ? ' · ' + w + ' 条阻断提醒' : ' · 无阻断提醒')
     + (a ? ' · ' + a + ' 条评审建议' : '');
 }
-
 function cbPlanMeta(d) {
   var rev = d.review || {}, ws = d.warnings || [];
-  var html = '<span class="cb-badge">' + cbEsc(d.pattern || 'parallel') + '</span>'
+  var est = (d.estimate || {}).tokens;
+  var html = '<span class="cb-badge">' + cbEsc(d.mode === 'single' ? '单 Agent' : (d.pattern || 'parallel')) + '</span>'
     + '<span class="cb-badge">' + ((d.tasks || []).length) + ' 个任务</span>'
-    + '<span class="cb-badge ' + ((rev.ok === false || rev.verdict === 'issues' || ws.length) ? 'warn' : 'ok') + '">'
-    + (rev.ok === false ? '评审未完成' + (rev.error ? '：' + rev.error : '') : (rev.verdict || 'ok')) + '</span>';
-  if (d.estimate && d.estimate.tokens) {
-    html += '<span class="cb-badge">预估 ~' + d.estimate.tokens + ' tokens</span>';
-  }
+    + (est ? '<span class="cb-badge">预估 ~' + cbNum(est) + ' tokens</span>' : '')
+    + '<span class="cb-badge ' + ((rev.ok === false || ws.length) ? 'warn' : 'ok') + '">'
+    + (rev.ok === false ? '评审未完成' + (rev.error ? '：' + rev.error : '') : (rev.skipped ? '跳过评审（单模式）' : (rev.verdict || 'ok'))) + '</span>';
   if (d.cost_gate && d.cost_gate.requires_confirm) {
-    html += '<div class="cb-warn" style="flex-basis:100%"><div>· 成本闸门：预计 ~'
+    html += '<div class="cb-warn" style="flex-basis:100%">成本闸门：预计 ~'
       + cbEsc(d.cost_gate.estimated_tokens) + ' tokens 超过阈值 '
-      + cbEsc(d.cost_gate.threshold_tokens) + ' —— 确认启动时会再确认一次</div></div>';
+      + cbEsc(d.cost_gate.threshold_tokens) + ' —— 确认启动时会再确认一次</div>';
   }
-  /* 2026-11-30（用户令）：提醒未清零 / 评审未完成 ⇒ **不许启动**。
-     这里把闸门写成可见的一句话（按钮 disabled 已在 cbEnableConfirm）。 */
   if (!cbPlanClean(d)) {
-    html += '<div class="cb-warn" style="flex-basis:100%"><div>· 🚫 方案未完善：'
+    html += '<div class="cb-warn" style="flex-basis:100%">方案未完善：'
       + (cbWarnCount(d) ? cbWarnCount(d) + ' 条提醒待消除' : '')
       + ((rev.ok === false) ? (cbWarnCount(d) ? ' + ' : '') + '评审未完成' : '')
-      + ' —— 点「重新生成」自动修正，清零后才能启动</div></div>';
+      + ' —— 可按提醒优化一次，或直接改卡片</div>';
+    html += ws.slice(0, 6).map(function (x) { return '<div class="cb-warn" style="flex-basis:100%">· ' + cbEsc(x) + '</div>'; }).join('');
   } else {
-    html += '<div class="cb-warn" style="flex-basis:100%;color:var(--ok)"><div>· ✅ 无提醒、评审已完成：可确认启动</div></div>';
+    html += '<div class="cb-warn" style="flex-basis:100%;border-left-color:var(--ok);background:var(--ok-soft);color:var(--ok)">无阻断提醒、评审已完成：可确认启动</div>';
   }
-  if (ws.length) {
-    html += '<div class="cb-warn" style="flex-basis:100%">' + ws.slice(0, 6).map(function (x) {
-      return '<div>· ' + cbEsc(x) + '</div>';
-    }).join('') + '</div>';
-  }
-  /* 评审建议与阻断提醒**分开展示**：用户能一眼分清「必须先修的」与「评审员的意见」。 */
   var adv = d.advisories || [];
   if (adv.length) {
-    html += '<div class="cb-warn" style="flex-basis:100%;opacity:.85">'
-      + '<div>· 评审建议 ' + adv.length + ' 条（不拦启动，点「重新生成」会一并修正）</div>'
-      + adv.slice(0, 5).map(function (x) { return '<div style="padding-left:12px">· ' + cbEsc(x) + '</div>'; }).join('')
-      + '</div>';
+    html += '<details style="flex-basis:100%"><summary class="hint">评审建议 ' + adv.length + ' 条（不拦启动）</summary>'
+      + adv.slice(0, 6).map(function (x) { return '<div class="hint">· ' + cbEsc(x) + '</div>'; }).join('') + '</details>';
   }
   var meta = $('cbPlanMeta');
   if (meta) meta.innerHTML = html;
 }
-
 function cbRenderPlan(d) {
   cbPlanMeta(d || {});
   var host = $('cbPlanBody');
   if (!host) return;
   var tasks = (d && d.tasks) || [];
   if (!tasks.length) {
-    host.innerHTML = '<div class="hint" style="padding:10px">还没有任务。点「生成方案」。</div>';
+    host.innerHTML = '<div class="hint" style="padding:14px">还没有任务。输入目标后点左栏「生成方案」。</div>';
   } else {
-    host.innerHTML = tasks.map(function (t, i) {
+    host.innerHTML = tasks.map(function (t) {
       var accept = t.accept ? JSON.stringify(t.accept) : '';
-      return '<div class="cb-card" data-tid="' + cbEsc(t.id) + '">'
+      return '<article class="cb-card" data-tid="' + cbEsc(t.id) + '">'
         + '<div class="cb-card-hd">'
         + '<span class="cb-badge">' + cbEsc(t.id) + '</span>'
         + '<span class="cb-badge">' + cbEsc(t.role || 'implement') + '</span>'
-        + '<span class="grow"><input data-field="title" value="' + cbEsc(t.title || '') + '" placeholder="任务标题"></span>'
+        + '<span class="grow"><input class="cb-title-in" data-field="title" value="' + cbEsc(t.title || '') + '" placeholder="任务标题"></span>'
         + '<span class="cb-badge">' + cbEsc(t.model_class || 'auto') + '</span>'
         + '</div>'
         + '<textarea data-field="action" placeholder="自包含的执行指令">' + cbEsc(t.action || t.task || '') + '</textarea>'
+        + '<details class="cb-task-adv"><summary>高级契约（执行者 / 模型类 / 验收 / 产物 / 回退）</summary>'
         + '<div class="cb-grid">'
         + '<label>执行者<select data-field="agent_id">' + cbAgentOptions(t.agent_id) + '</select></label>'
         + '<label>模型类<select data-field="model_class">' + cbModelClassOptions(t.model_class) + '</select></label>'
@@ -397,44 +426,36 @@ function cbRenderPlan(d) {
         + '<label>最多分钟<input data-field="max_minutes" type="number" min="0" max="120" value="' + cbEsc(t.max_minutes || 0) + '"></label>'
         + '</div>'
         + '<label>验收（JSON 数组；kind=artifact/text/json）<textarea data-field="accept">' + cbEsc(accept) + '</textarea></label>'
-        + '<div class="cb-grid">'
-        /* T-09 余项（2026-12-14）：这一格是**提示**，不是系统的回滚保证。
-           实测口径：只有「单文件写类」任务在开跑前做了快照（src/dispatch_artifacts.py
-           的 snapshot_path_for），失败时按快照恢复；软链/多文件/非写类一律
-           skipped_out_of_scope，系统不做任何补偿。文案不写清就会被读成「有回退保证」，
-           于是失败后没人去查文件到底改没改。 */
         + '<label>回退提示（写给执行者；系统只对单文件写类做快照恢复）<textarea data-field="rollback">'
         + cbEsc(t.rollback || '') + '</textarea></label>'
         + '<label>checkpoint<textarea data-field="checkpoint">' + cbEsc(t.checkpoint || '') + '</textarea></label>'
-        + '</div>'
-        + '</div>';
+        + '</details>'
+        + '</article>';
     }).join('');
     cbBindPlanEdit();
   }
   var hint = $('cbPlanHint');
   if (hint) hint.textContent = cbPlanOneLine(d || {});
+  cbEnableConfirm(cbPlanClean(d || {}));
 }
-
 function cbAgentOptions(cur) {
   var ids = ['claude','jcode','claude-code','codex','dsh','pi','codebuddy','grok','hermes','omp','cursor'];
+  if (cur && ids.indexOf(cur) < 0) ids.unshift(cur);
   return ids.map(function (a) {
-    return '<option value="' + a + '"' + (a === cur ? ' selected' : '') + '>' + a + '</option>';
+    return '<option value="' + cbEsc(a) + '"' + (a === cur ? ' selected' : '') + '>' + cbEsc(a) + '</option>';
   }).join('');
 }
-
 function cbModelClassOptions(cur) {
   var opts = [['auto','自动'],['cheap','便宜'],['standard','标准'],['strong','强'],['agent-default','agent 默认']];
   return opts.map(function (o) {
     return '<option value="' + o[0] + '"' + (o[0] === (cur || 'auto') ? ' selected' : '') + '>' + o[1] + '</option>';
   }).join('');
 }
-
 function cbRoleOptions(cur) {
   return ['research','implement','review','synthesize'].map(function (r) {
     return '<option value="' + r + '"' + (r === (cur || 'implement') ? ' selected' : '') + '>' + r + '</option>';
   }).join('');
 }
-
 function cbBindPlanEdit() {
   var host = $('cbPlanBody');
   if (!host || host.dataset.bound) return;
@@ -469,19 +490,19 @@ function cbBindPlanEdit() {
   });
 }
 
-/* ── 确认启动（不重新拆解）──────────────────────────── */
+/* ── 确认启动 ────────────────────────────────────────── */
+/* T-36（2026-12-14）：确认启动只走 /api/tasks/plan/run；404 不再回落旧 /decompose 重拆一遍。
+   删除判据：新端点自 v0.13.247 起在役；回落会静默丢掉用户改过的计划卡片。 */
 async function cbConfirm() {
   var st = cbStateInit();
   if (!st.plan || !(st.plan.tasks || []).length) return toast('先生成方案', 'err');
-  /* 后端闸门的前置同口径（防绕过：按钮被 JS 强开的场景）。 */
   if (!cbPlanClean(st.plan)) {
-    return toast('还有 ' + cbWarnCount(st.plan) + ' 条提醒未消除，先点「重新生成」', 'err');
+    return toast('还有 ' + cbWarnCount(st.plan) + ' 条提醒未消除，先优化或修改', 'err');
   }
   var body = cbTaskBodyFromUi();
   body.tasks = st.plan.tasks;
   body.dry_run = false;
   body.auto_run = true;
-  /* 成本闸门（2026-12-16）：预估超阈值需显式确认，否则后端 plan/run 返回 409。 */
   var gate = st.plan.cost_gate || {};
   var confirmCost = false;
   if (gate.requires_confirm) {
@@ -515,86 +536,110 @@ async function cbConfirm() {
       toast('启动失败：没有 run_id', 'err');
     }
   } catch (e) {
-    /* T-36（2026-12-14）：404 回落旧 `/api/tasks/decompose` 的过渡分支已删除。
-       删除判据：生产自 v0.13.247（3e53b6f/43fc238）起 `/api/tasks/plan/run` 就在役，
-       `/health` 三指纹对齐 ⇒「新前端 + 未重启旧后端」的窗口已关闭；留着它反而会把
-       「端点真的 404」静默改写成「用旧接口重拆一遍」（用户看到 run 起来了，卡片编辑全丢）。
-       现在 404 如实报错，端侧一眼可见。 */
     toast('启动失败：' + e.message, 'err');
   }
   if (btn) { btn.disabled = false; btn.textContent = '确认启动'; }
 }
 
-/* ── 结果页：汇总 + 证据 ─────────────────────────────── */
+/* ── 结果页 / 运行指标 ───────────────────────────────── */
 async function cbLoadRunSummary(runId) {
   if (!runId) return;
   var st = cbStateInit();
   st.run = runId;
   var host = $('cbResultBody');
-  if (host) host.innerHTML = '<div class="hint" style="padding:10px">读取中…</div>';
+  if (host && !st.summary) host.innerHTML = '<div class="hint" style="padding:14px">读取中…</div>';
+  var hint = $('cbResultHint');
+  if (hint) hint.textContent = 'run ' + runId + ' 的结论与逐任务证据';
   try {
-    var sum = await api('/api/tasks/' + encodeURIComponent(runId) + '/summary');
-    var detail = await api('/api/tasks/' + encodeURIComponent(runId));
-    st.summary = sum;
-    cbRenderResult(sum, detail);
+    var pair = await Promise.all([
+      api('/api/tasks/' + encodeURIComponent(runId) + '/summary'),
+      api('/api/tasks/' + encodeURIComponent(runId))
+    ]);
+    st.summary = pair[0];
+    cbRenderResult(pair[0], pair[1]);
+    cbRenderRunMetrics(pair[0], pair[1]);
   } catch (e) {
-    /* T-36（2026-12-14）：`cbLegacySummary` 回落已删（同 cbConfirm 的删除判据）。
-       原来 /summary 缺失时前端自己按任务行拼一份「同形」汇总 —— 那是页面存第二个真相：
-       前端重算的 flash 占比用的是「模型名含 flash 子串」，与后端 tier 成员关系口径相反
-       （T-15 已删掉同一处统计）。现在 /summary 失败就如实说失败。 */
-    if (host) host.innerHTML = '<div class="hint" style="padding:10px">读取失败：' + cbEsc(e.message) + '</div>';
+    if (host) host.innerHTML = '<div class="hint" style="padding:14px">读取失败：' + cbEsc(e.message) + '</div>';
   }
 }
-
+function cbBar(ratio, tone) {
+  var r = Math.max(0, Math.min(1, Number(ratio || 0)));
+  return '<div class="cb-bar ' + (tone || '') + '"><i style="width:' + Math.round(r * 100) + '%"></i></div>';
+}
+function cbRenderRunMetrics(sum, detail) {
+  var host = $('cbRunMetrics');
+  if (!host) return;
+  var tasks = (detail && detail.tasks) || [];
+  var prog = sum.progress || {};
+  var done = Number(prog.done || 0), total = Number(prog.total || sum.total || 0);
+  var tk = sum.tokens || {};
+  var spent = sum.spent || {};
+  var budget = sum.budget || {};
+  var usedTok = Number(spent.tokens != null ? spent.tokens : (tk.total || 0));
+  var bTok = budget && budget.tokens ? Number(budget.tokens) : 0;
+  var html = '<div class="cb-rm"><div class="cb-rm-h"><span>任务进度</span><b>' + done + ' / ' + total + '</b></div>'
+    + cbBar(total ? done / total : 0, done && done >= total ? 'ok' : '') + '</div>'
+    + '<div class="cb-rm"><div class="cb-rm-h"><span>已花 tokens</span><b>' + cbNum(usedTok) + '</b></div>'
+    + (bTok
+      ? cbBar(usedTok / bTok, usedTok >= bTok ? 'bad' : (usedTok / bTok > 0.8 ? 'warn' : 'ok'))
+        + '<div class="hint">预算 ' + cbNum(bTok) + '（' + Math.round(usedTok / bTok * 100) + '%）</div>'
+      : '<div class="hint">未设预算'
+        + (tk.estimated_tasks ? ' · ' + tk.estimated_tasks + '/' + (tk.tasks || total) + ' 为估算' : '')
+        + (tk.unknown_tasks ? ' · ' + tk.unknown_tasks + ' 未知' : '') + '</div>')
+    + '</div>'
+    + '<div class="cb-rm"><div class="cb-rm-h"><span>任务状态</span><b>'
+    + (sum.success && sum.success.n != null ? sum.success.n : 0) + ' 成功</b></div>'
+    + '<div class="hint">' + tasks.length + ' 个子任务'
+    + ((sum.failures || []).length ? ' · ' + sum.failures.length + ' 失败/阻塞' : '') + '</div></div>';
+  host.innerHTML = html;
+  host.hidden = false;
+}
 function cbRenderResult(sum, detail) {
   var host = $('cbResultBody');
   if (!host) return;
   var tasks = (detail && detail.tasks) || [];
-  // 结论出口由**后端**给定（/summary 的 synthesize_task_id + summary_text）：
-  // 旧前端只认 `t_sum*` / role=synthesize，而 Leader 自己写的聚合节点常常是 `t7`
-  // 且 role=implement ⇒ 跑完了还写「还没有汇总产物」（实测 run f5ab16d2f5）。
   var synthId = sum.synthesize_task_id || '';
   var synth = (synthId && tasks.find(function (t) { return t.task_id === synthId; }))
     || tasks.find(function (t) { return t.id && t.id.indexOf('t_sum') === 0; })
     || tasks.find(function (t) { return t.role === 'synthesize'; });
-  var synthText = sum.summary_text
-    || (synth && (synth.output || synth.error)) || '';
+  var synthText = sum.summary_text || (synth && (synth.output || synth.error)) || '';
   var s = sum.success || {}, c = sum.cost || {}, f = sum.flash || {}, tk = sum.tokens || {};
-  var html = '<div style="padding:8px 12px">'
-    + '<span class="cb-badge">tokens ' + (tk.total || 0)
-    + (tk.estimated_tasks ? '（估算 ' + tk.estimated_tasks + '/' + (tk.tasks || 0) + '）' : '')
-    + (tk.unknown_tasks ? '（未知 ' + tk.unknown_tasks + '）' : '') + '</span> '
-    + '<span class="cb-badge ok">成功 ' + (s.n || 0) + '</span> '
-    + '<span class="cb-badge">机器验收 ' + (s.auto || 0) + '</span> '
-    + '<span class="cb-badge">人工举证 ' + (s.manual || 0) + '</span> '
-    + '<span class="cb-badge ' + ((s.unattributed || 0) ? 'bad' : '') + '">无归属 ' + (s.unattributed || 0) + '</span> '
-    + '<span class="cb-badge">credits ' + (c.credits || 0) + '</span> '
-    + '<span class="cb-badge">$' + (c.usd || 0) + '</span> '
-    + '<span class="cb-badge ' + ((c.unmatched || 0) ? 'warn' : '') + '">未回填 ' + (c.unmatched || 0) + '</span> '
-    + '<span class="cb-badge">flash ' + (f.ratio == null ? '?' : Math.round(f.ratio * 100) + '%') + '</span>'
+  var html = '<div class="cb-metrics">'
+    + '<div class="cb-metric ' + ((s.n || 0) && (s.n || 0) === (sum.total || 0) ? 'ok' : '') + '"><b>'
+    + (s.n || 0) + '/' + (sum.total || 0) + '</b><span>成功 / 总任务</span></div>'
+    + '<div class="cb-metric"><b>' + cbNum(tk.total || 0) + '</b><span>tokens'
+    + (tk.estimated_tasks ? '（' + tk.estimated_tasks + ' 估算' : '')
+    + (tk.unknown_tasks ? (tk.estimated_tasks ? '，' : '（') + tk.unknown_tasks + ' 未知' : '')
+    + ((tk.estimated_tasks || tk.unknown_tasks) ? '）' : '') + '</span></div>'
+    + '<div class="cb-metric"><b>$' + (c.usd || 0) + '</b><span>credits ' + (c.credits || 0)
+    + (c.unmatched ? ' · 未回填 ' + c.unmatched : '') + '</span></div>'
+    + '<div class="cb-metric"><b>' + (f.ratio == null ? '?' : Math.round(f.ratio * 100) + '%') + '</b><span>flash 实测占比</span></div>'
     + '</div>';
-  html += '<div class="cb-result-h">汇总答案'
-    + (synthId ? ' <span class="hint">(' + cbEsc(synthId) + ')</span>' : '') + '</div>';
-  html += '<div class="cb-result-pre">' + cbEsc(synthText || '（还没有汇总产物）') + '</div>';
+  html += '<div class="cb-result-hero"><div class="cb-result-h">结论'
+    + (synthId ? ' <span class="hint">(' + cbEsc(synthId) + ')</span>' : '') + '</div>'
+    + '<div class="cb-result-pre">' + cbEsc(synthText || '（还没有结论产物；run 可能仍在运行）') + '</div></div>';
   if ((sum.failures || []).length) {
-    html += '<div class="cb-result-h">失败 / 阻塞</div>';
-    html += '<div class="cb-result-pre">' + sum.failures.map(function (x) {
-      return x.task_id + ' [' + x.status + '] ' + (x.error || '');
-    }).join('\n') + '</div>';
+    html += '<div class="cb-result-h">失败 / 阻塞</div>'
+      + '<div class="cb-result-pre">' + cbEsc(sum.failures.map(function (x) {
+        return x.task_id + ' [' + x.status + '] ' + (x.error || '');
+      }).join('\n')) + '</div>';
   }
   html += '<div class="cb-result-h">逐任务证据</div>';
   html += '<table class="cb-evidence"><thead><tr><th>任务</th><th>状态</th><th>执行者</th><th>模型</th>'
-    + '<th>产物</th><th>验收</th><th>credits</th><th>原因</th><th></th></tr></thead><tbody>';
+    + '<th>产物</th><th>验收</th><th>tokens</th><th>原因</th><th></th></tr></thead><tbody>';
   (sum.evidence || []).forEach(function (e) {
     var retry = (e.status === 'failed' || e.status === 'blocked')
       ? '<button class="btn ghost sm" data-cb-retry="' + cbEsc(e.task_id) + '" data-cb-run="' + cbEsc(sum.run_id) + '">继续执行</button>'
       : '';
-    html += '<tr><td>' + cbEsc(e.task_id) + '</td><td>' + cbEsc(e.status) + '</td>'
+    var tok = (e.spent_tokens == null ? '-' : cbNum(e.spent_tokens))
+      + (e.tokens_source === 'estimated' || e.tokens_estimated === 1 ? '≈' : '')
+      + (e.tokens_source === 'unknown' ? '?' : '');
+    html += '<tr><td><b>' + cbEsc(e.task_id) + '</b></td><td>' + cbEsc(e.status) + '</td>'
       + '<td>' + cbEsc(e.agent_id) + '</td><td>' + cbEsc(e.model) + '</td>'
       + '<td>' + cbEsc(e.deliverable) + '</td>'
       + '<td>' + cbEsc((e.accept || '').slice(0, 80)) + '</td>'
-      + '<td>' + cbEsc(e.credits) + '</td>'
-      + '<td>' + cbEsc((e.verify_reason || '').slice(0, 120)) + '</td>'
+      + '<td>' + cbEsc(tok) + '</td>'
+      + '<td>' + cbEsc((e.verify_reason || '').slice(0, 140)) + '</td>'
       + '<td>' + retry + '</td></tr>';
   });
   html += '</tbody></table>';
@@ -602,7 +647,6 @@ function cbRenderResult(sum, detail) {
   cbBindOutcome();
   cbBindResultActions();
 }
-
 function cbBindResultActions() {
   var host = $('cbResultBody');
   if (!host || host.dataset.boundRetry) return;
@@ -611,13 +655,12 @@ function cbBindResultActions() {
     var b = ev.target.closest('[data-cb-retry]');
     if (!b) return;
     ev.stopPropagation();
-    cbRetryTask(b.getAttribute('data-cb-run'), b.getAttribute('data-cb-retry'), b);
+    cbRetryTask(b.getAttribute('data-cb-run'), b.getAttribute('data-cb-retry'));
   });
 }
 
 /* ── 执行结果摘要条（保留旧契约）───────────────────── */
 var cbOutcomeBound = false;
-
 function cbRenderOutcome(runId, tasks) {
   var host = $('cbOutcome');
   if (!host) return;
@@ -632,26 +675,25 @@ function cbRenderOutcome(runId, tasks) {
     else n.pending++;
   });
   var html = ''
-    + '<span class="cb-oc ok">✓ 成功 ' + n.success + '</span>'
-    + '<span class="cb-oc bad">✗ 失败 ' + n.failed + '</span>'
-    + (n.blocked ? '<span class="cb-oc bad">⛔ 阻塞 ' + n.blocked + '</span>' : '')
-    + '<span class="cb-oc run">▶ 运行中 ' + n.running + '</span>'
-    + '<span class="cb-oc wait">⧗ 待执行 ' + n.pending + '</span>';
+    + '<span class="cb-oc ok">成功 ' + n.success + '</span>'
+    + '<span class="cb-oc bad">失败 ' + n.failed + '</span>'
+    + (n.blocked ? '<span class="cb-oc bad">阻塞 ' + n.blocked + '</span>' : '')
+    + '<span class="cb-oc run">运行中 ' + n.running + '</span>'
+    + '<span class="cb-oc wait">待执行 ' + n.pending + '</span>';
   if (fails.length) {
     html += '<div class="cb-fails">' + fails.map(function (t) {
       var why = (t.error || t.verify_reason || '无原因记录');
       if (why.length > 90) why = why.slice(0, 90) + '…';
-      return '<div class="cb-fail"><span class="tid">' + escapeHtml(t.task_id) + '</span>'
-        + '<span class="why" title="' + escapeHtml(t.error || '') + '">'
-        + escapeHtml(why) + '</span>'
-        + '<button class="btn ghost sm" data-cb-retry="' + escapeHtml(t.task_id) + '"'
-        + ' data-cb-run="' + escapeHtml(runId) + '">继续执行</button></div>';
+      return '<div class="cb-fail"><span class="tid">' + cbEsc(t.task_id) + '</span>'
+        + '<span class="why" title="' + cbEsc(t.error || '') + '">'
+        + cbEsc(why) + '</span>'
+        + '<button class="btn ghost sm" data-cb-retry="' + cbEsc(t.task_id) + '"'
+        + ' data-cb-run="' + cbEsc(runId) + '">继续执行</button></div>';
     }).join('') + '</div>';
   }
   host.innerHTML = html;
   cbBindOutcome();
 }
-
 function cbBindOutcome() {
   var host = $('cbOutcome');
   if (!host || cbOutcomeBound) return;
@@ -660,10 +702,9 @@ function cbBindOutcome() {
     var b = ev.target.closest('[data-cb-retry]');
     if (!b) return;
     ev.stopPropagation();
-    cbRetryTask(b.getAttribute('data-cb-run'), b.getAttribute('data-cb-retry'), b);
+    cbRetryTask(b.getAttribute('data-cb-run'), b.getAttribute('data-cb-retry'));
   });
 }
-
 async function cbRetryTask(runId, taskId, btn) {
   if (!runId || !taskId) return;
   if (btn) { btn.disabled = true; btn.textContent = '加入中…'; }
@@ -673,7 +714,7 @@ async function cbRetryTask(runId, taskId, btn) {
       body: JSON.stringify({ task_id: taskId })
     });
     toast(taskId + ' 已重新加入待执行', 'ok');
-    runSigLast = '';
+    if (typeof runSigLast !== 'undefined') runSigLast = '';
     if (typeof openRun === 'function') openRun(runId);
     if (typeof refreshTasks === 'function') refreshTasks();
     cbLoadRunSummary(runId);
@@ -683,7 +724,26 @@ async function cbRetryTask(runId, taskId, btn) {
   }
 }
 
-/* ── 汇总：成本 × 成功率（两个端点 join，不在前端重算）── */
+/* ── 统计页：KPI + 成本 × 成功率（两个端点，只 join 不重算）── */
+async function cbLoadStatsKpi() {
+  var host = $('cbStatsKpi');
+  if (!host) return;
+  var days = ($('statsDays') || {}).value || '30';
+  try {
+    var d = await api('/api/tasks/stats?days=' + encodeURIComponent(days));
+    var s = d.summary || {};
+    var rate = s.tasks ? Math.round((s.success || 0) / s.tasks * 100) : null;
+    host.innerHTML =
+      '<div class="cb-metric"><b>' + (s.runs || 0) + '</b><span>run（全绿 ' + (s.runs_success || 0) + '）</span></div>'
+      + '<div class="cb-metric ' + (rate == null ? '' : (rate >= 80 ? 'ok' : (rate >= 50 ? 'warn' : 'bad'))) + '"><b>'
+      + (rate == null ? '—' : rate + '%') + '</b><span>任务成功率（' + (s.tasks || 0) + ' 个）</span></div>'
+      + '<div class="cb-metric"><b>' + cbNum(s.tokens || 0) + '</b><span>tokens'
+      + (s.tokens_estimated_tasks ? '（' + s.tokens_estimated_tasks + ' 估算）' : '') + '</span></div>'
+      + '<div class="cb-metric"><b>' + (s.retried || 0) + '</b><span>重试任务</span></div>';
+  } catch (e) {
+    host.innerHTML = '<span class="hint">统计拉取失败：' + cbEsc(e.message) + '</span>';
+  }
+}
 async function cbLoadCostPerf() {
   var host = $('statsCostPerf');
   if (!host) return;
@@ -698,7 +758,7 @@ async function cbLoadCostPerf() {
       slot.n += Number(c.n || 0);
       slot.ok += Number(c.ok || 0);
     });
-  } catch (e) { /* 取不到就只显示成本，不编造 */ }
+  } catch (e) { /* 取不到就只显示成本 */ }
   try {
     var c2 = await api('/api/tasks/costs?group_by=model');
     (c2.rows || []).forEach(function (r) {
@@ -731,7 +791,7 @@ async function cbFillTaskModelSelect() {
   var sel = $('taskModel');
   if (!sel) return;
   var hint = $('taskPreview');
-  if (cbAgentSel.length > 1) {
+  if (cbAgentSel.length > 1 && cbModeValue() === 'collab') {
     sel.innerHTML = '<option value="">模型：自动（多 agent 各自最合适）</option>';
     sel.value = '';
     if (hint) hint.textContent = '已选多个 Agent：模型按各自模型域自动选，不钉死。';
@@ -740,10 +800,7 @@ async function cbFillTaskModelSelect() {
   var agent = cbAgentSel[0] || '';
   sel.innerHTML = '<option value="">模型：自动（magpie 路由组）</option>';
   sel.value = '';
-  if (!agent) {
-    if (hint) hint.textContent = '未指定 Agent = 自动混排：模型由模型类/难度→magpie 路由组。';
-    return;
-  }
+  if (!agent) return;
   try {
     var d = await api('/api/models?agent_id=' + encodeURIComponent(agent));
     var list = (d && d.models) || [];
@@ -761,9 +818,61 @@ async function cbFillTaskModelSelect() {
   }
 }
 
+/* ── 事件绑定（委托，一次）────────────────────────── */
+function cbBindComposer() {
+  var box = $('cbLeftBody');
+  if (!box || box.dataset.cbBound) return;
+  box.dataset.cbBound = '1';
+  box.addEventListener('click', function (ev) {
+    var m = ev.target.closest('[data-cb-mode]');
+    if (m) { cbSetMode(m.getAttribute('data-cb-mode')); return; }
+    var pre = ev.target.closest('[data-cb-budget]');
+    if (pre) {
+      var v = pre.getAttribute('data-cb-budget');
+      var inp = $('cbBudget');
+      if (inp) inp.value = v && v !== '0' ? v : '';
+      [].slice.call(box.querySelectorAll('.cb-pre')).forEach(function (b) { b.classList.toggle('on', b === pre); });
+      return;
+    }
+    var ad = ev.target.closest('[data-cb-adopt]');
+    if (ad) { cbSetMode(ad.getAttribute('data-cb-adopt')); return; }
+  });
+  var goal = $('taskGoal');
+  if (goal) {
+    goal.addEventListener('input', function () {
+      clearTimeout(cbAdviceTimer);
+      cbAdviceTimer = setTimeout(cbLoadAdvice, 450);
+    });
+  }
+  var bp = $('btnPreview'); if (bp) bp.addEventListener('click', function () { cbPreview(); });
+  var bd = $('btnDecompose'); if (bd) bd.addEventListener('click', cbConfirm);
+  var br = $('btnRefreshTasks'); if (br) br.addEventListener('click', function () { refreshTasks(); });
+  var pr = $('cbPlanRegen'); if (pr) pr.addEventListener('click', function () { cbPreview(); });
+  var pf = $('cbPlanFix'); if (pf) pf.addEventListener('click', function () { cbPreview(true); });
+  var pv = $('cbPlanReview'); if (pv) pv.addEventListener('click', cbReReview);
+  var pb = $('cbPlanRunBottom'); if (pb) pb.addEventListener('click', cbConfirm);
+  var rr = $('cbResultRefresh'); if (rr) rr.addEventListener('click', function () {
+    cbLoadRunSummary(cbStateInit().run || (typeof currentRun !== 'undefined' ? currentRun : ''));
+  });
+  var sd = $('statsDays'); if (sd) sd.addEventListener('change', function () {
+    if (typeof loadTaskStats === 'function') loadTaskStats();
+    cbLoadCostPerf(); cbLoadStatsKpi();
+  });
+  var rq = $('runQ'); if (rq) rq.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') refreshTasks();
+  });
+  var re = $('runEventsExpand'); if (re) re.addEventListener('click', function () {
+    var e = $('runEvents'); if (!e) return;
+    e.classList.toggle('expanded');
+    re.textContent = e.classList.contains('expanded') ? '收起' : '展开';
+  });
+}
+
 /* ── 进页入口 ───────────────────────────────────────── */
 async function cbEnterTasksPage() {
   cbBindTabs();
+  cbBindComposer();
+  cbSetMode(cbModeValue(), true);
   cbTab(cbTabKey);
   cbBindAgents();
   cbBindLeftToggle();
@@ -782,7 +891,6 @@ async function cbEnterTasksPage() {
   cbAutoOpenRunning();
 }
 
-/* 打开 run 时切到「运行」，并异步拉结果摘要 */
 var cbOpenRunPatched = false;
 function cbPatchOpenRun() {
   if (cbOpenRunPatched || typeof window.openRun !== 'function') return;
@@ -801,14 +909,16 @@ function cbPatchOpenRun() {
         if (!t.task_id) t = Object.assign({ task_id: k }, t);
         return t;
       });
-      if (!list.length || list.every(function (t) { return !t.status; })) {
-        return api('/api/tasks/' + id).then(function (d) {
+      if (list.length) cbRenderOutcome(id, list);
+      else {
+        api('/api/tasks/' + encodeURIComponent(id)).then(function (d) {
+          window.currentRunTasks = {};
+          (d.tasks || []).forEach(function (t) { window.currentRunTasks[t.task_id] = t; });
           cbRenderOutcome(id, d.tasks || []);
         }).catch(function () {});
       }
-      cbRenderOutcome(id, list);
+      cbLoadRunSummary(id);
     });
-    cbLoadRunSummary(id);
     return p;
   };
 }
@@ -818,7 +928,6 @@ if (document.readyState === 'loading') {
   cbPatchOpenRun();
 }
 
-/* 进页自动打开最近一条非终态 run（只查 running 会漏 pending） */
 async function cbAutoOpenRunning() {
   if (currentRun) return;
   try {

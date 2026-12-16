@@ -824,7 +824,10 @@ async def _prepare_prompt(run_id: str, row: dict) -> str:
         if d in upstream:
             dep_outputs.append(_tiers.format_upstream(d, upstream[d]))
     if dep_outputs:
-        prompt = f"总目标：{row['goal']}\n\n你的子任务：{prompt}\n\n" + "\n\n".join(dep_outputs)
+        # 2026-12-16（协同 v3）：多个上游按**总预算**压缩（默认 6000 字符），
+        # 超预算保留头尾并带显式省略标记，避免汇总/下游重复吞下全部上游全文。
+        prompt = (f"总目标：{row['goal']}\n\n你的子任务：{prompt}\n\n"
+                  + _tiers.compact_handoff_blocks(dep_outputs))
     elif row.get("goal"):
         prompt = f"总目标：{row['goal']}\n\n你的子任务：{prompt}"
 
@@ -1330,7 +1333,12 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
         # ── B3：可修复的验证失败，自动重试 MAX_AUTO_RETRY 次（默认 1）──
         # 只对 `repairable` 重试：`insufficient`（未知 kind / 无产物）重跑也不会变好。
         # 次数写进 `attempts` 列并在重跑时把上次的 verify_reason 接进 prompt（否则就是原样再赌）。
-        if _tiers.should_retry(verdict["status"], verdict.get("repairable"), attempts_done):
+        _allow_retry, _budget_why = _tiers.run_budget_allows(
+            run_id, next_tokens=spent_tokens)
+        if not _allow_retry:
+            err = (err + "；预算不足未自动重试：" + _budget_why)[:500]
+        if _tiers.should_retry(verdict["status"], verdict.get("repairable"),
+                               attempts_done) and _allow_retry:
             set_task_status(run_id, row["task_id"], "pending", why="verify_and_settle:auto_retry",
                             sets=[("attempts=?", (attempts_done + 1,)),
                                   ("error=?", (("%s（自动重试 %d/%d，升档 %s）"

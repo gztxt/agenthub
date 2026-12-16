@@ -41,28 +41,66 @@ def _deps(r: Dict[str, Any]) -> List[str]:
     return [str(x) for x in (d or [])]
 
 
+def _digest_successes(rows: List[Dict[str, Any]], max_chars: int = 12000) -> str:
+    """汇总节点失败时的**确定性摘录**（零 LLM 调用）：不返回空，也不拿某个 worker 冒充结论。"""
+    ok = [r for r in rows
+          if str(r.get("status") or "") in ("success", "submitted")
+          and not str(r.get("role") or "") == "synthesize"
+          and not str(r.get("task_id") or "").startswith("t_sum")]
+    if not ok:
+        return ""
+    parts = ["（汇总节点未完成；以下是已完成子任务的结论摘录，未经二次综合）"]
+    for r in ok:
+        tid = str(r.get("task_id") or "")
+        title = str(r.get("title") or "").strip()
+        body = _text(r).strip()
+        if not body:
+            continue
+        head = "## %s%s%s" % (tid, (" · " + title) if title else "",
+                              ("（产物：%s）" % r.get("deliverable"))
+                              if r.get("deliverable") else "")
+        parts.append(head + "\n" + body[:1500])
+    if len(parts) <= 1:
+        return ""
+    text = "\n\n".join(parts)
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n…（摘录过长，已截断）"
+    return text
+
+
 def pick_synthesis(rows: List[Dict[str, Any]]) -> Tuple[str, str]:
     """挑「结论出口」并返回 `(task_id, text)`。
 
     优先顺序（只在**这一处**定义，前后端都读它的结果）：
-      ① `role='synthesize'` 或 id 以 `t_sum` 开头（`ensure_synthesis` 落的汇总节点）；
-      ② **唯一叶子且 deps 非空** —— Leader 自己写的聚合节点就是这种形态（实测
-         run `f5ab16d2f5` 的收尾任务是 `t7`，role 写的是 implement）；
-      ③ 最后一个 success 的任务（至少不让历史里出现空白）。
+      ① `role='synthesize'` 或 id 以 `t_sum` 开头（`ensure_synthesis` 落的汇总节点）
+         —— 只有 success/submitted 且正文非空才算结论；
+      ② **唯一叶子且 deps 非空**（Leader 自己写的聚合节点，实测 run f5ab16d2f5 的 t7）；
+      ③ 若汇总/聚合节点存在但失败 ⇒ 返回所有已完成 leaf 的确定性摘录（带「未经二次综合」
+         标记），不把某个 worker 的输出冒充最终结论；
+      ④ 最后一个 success 的任务（至少不让历史里出现空白）。
     无可用 ⇒ `("", "")`。
     """
     if not rows:
         return "", ""
+    synthish: List[Dict[str, Any]] = []
     for r in rows:
         tid = str(r.get("task_id") or "")
         if str(r.get("role") or "") == "synthesize" or tid.startswith("t_sum"):
-            return tid, _text(r)
+            synthish.append(r)
     depended = set()
     for r in rows:
         depended.update(_deps(r))
     leaves = [r for r in rows if r.get("task_id") not in depended]
     if len(leaves) == 1 and _deps(leaves[0]):
-        return str(leaves[0]["task_id"]), _text(leaves[0])
+        if leaves[0] not in synthish:
+            synthish.append(leaves[0])
+    for r in synthish:
+        if str(r.get("status") or "") in ("success", "submitted") and _text(r).strip():
+            return str(r.get("task_id") or ""), _text(r)
+    if synthish:
+        digest = _digest_successes(rows)
+        if digest:
+            return str(synthish[0].get("task_id") or ""), digest
     ok = [r for r in rows if str(r.get("status") or "") == "success"]
     if ok:
         last = sorted(ok, key=lambda r: str(r.get("finished_at") or r.get("updated_at") or ""))[-1]

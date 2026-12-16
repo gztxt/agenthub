@@ -838,6 +838,172 @@
             .cb-view { overflow: visible; }
             .cb-scroll { max-height: 56vh; overflow: auto; -webkit-overflow-scrolling: touch; }
             .cb-scrollbox { max-height: 46vh; }
+            /* v3 的两栏宽度声明在媒体查询之后，这里同断点收回，避免窄屏留出 336px 空高 */
+            .cb-left { flex: 0 0 auto; }
+            .cb { padding: 10px; gap: 8px; }
+            .cb-head h2 { font-size: var(--fs-lg); }
+            .cb-head-t p { font-size: var(--fs-sm); }
+            .cb-status { justify-content: flex-start; }
+            .cb-actions #btnPreview { flex: 1 1 100%; }
+            .cb-runhead-top { flex-direction: column; gap: 2px; }
+            .cb-result-pre { max-height: 52vh; }
+        }
+        /* ── 协同 v3（2026-12-16）：更便宜的默认路径 + 可读的决策界面 ─────────
+           同一套中性灰阶 token；新增只做层级/密度/对齐，不引入新色相。 */
+        .cb { padding: 12px 16px; gap: 10px; }
+        .cb-head { display: flex; align-items: flex-start; justify-content: space-between;
+                   gap: 12px; flex-wrap: wrap; flex: 0 0 auto; }
+        .cb-head-t { min-width: 0; }
+        .cb-head h2 { font-size: var(--fs-xl); font-weight: 650; line-height: 1.25; color: var(--text-1); }
+        .cb-head-t p { margin-top: 2px; max-width: 68ch; }
+        .cb-status { flex: 0 1 auto; justify-content: flex-end; max-width: 100%; }
+        .cb-chip { border-radius: 6px; background: var(--surface-2); border-color: var(--divider);
+                   color: var(--text-2); padding: 3px 8px; font-size: var(--fs-xs); }
+        .cb-left { flex: 0 0 336px; }
+        .cb-box { border-radius: 12px; padding: 12px; gap: 8px; background: var(--bg); }
+        .cb-box[data-mode="single"] .cb-collab-only { display: none; }
+        .cb-lab { font-size: var(--fs-xs); color: var(--muted); margin-top: 4px; letter-spacing: 0; }
+        .cb-box textarea.doc { width: 100%; font-size: var(--fs-sm); line-height: 1.55; }
+        .cb-advice { border-left: 3px solid var(--accent); background: var(--surface-2);
+                     padding: 8px 10px; border-radius: 0 8px 8px 0; font-size: var(--fs-sm);
+                     display: flex; flex-direction: column; gap: 5px; }
+        .cb-advice.rec-collab { border-left-color: var(--busy); }
+        .cb-adv-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .cb-adv-head b { font-size: var(--fs-sm); }
+        .cb-adv-why { font-size: var(--fs-xs); color: var(--text-2); line-height: 1.55; margin: 0; padding-left: 16px; }
+        .cb-adv-est { display: flex; gap: 10px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
+        .cb-adv-est b { color: var(--text-1); font-variant-numeric: tabular-nums; font-weight: 600; }
+        .cb-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        .cb-mode { display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+                   padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+                   background: var(--bg); color: var(--text-2); cursor: pointer; text-align: left; }
+        .cb-mode b { font-size: var(--fs-sm); font-weight: 600; color: var(--text-1); }
+        .cb-mode span { font-size: var(--fs-xs); color: var(--muted); line-height: 1.4; }
+        .cb-mode.on { background: var(--sel-bg); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+        .cb-mode:focus-visible, .cb-pre:focus-visible, .cb-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        .cb-budget { display: flex; flex-direction: column; gap: 5px; }
+        .cb-presets { display: flex; gap: 4px; flex-wrap: wrap; }
+        .cb-pre { border: 1px solid var(--border); background: transparent; color: var(--text-2);
+                  border-radius: 999px; padding: 2px 9px; font-size: var(--fs-xs); cursor: pointer; }
+        .cb-pre.on, .cb-pre:hover { background: var(--sel-bg); border-color: var(--sel-border); color: var(--text-1); }
+        .cb-advanced { border-top: 1px solid var(--divider); padding-top: 6px; }
+        .cb-advanced > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--text-2); }
+        .cb-advanced > summary .hint { margin-left: 4px; font-size: var(--fs-xs); }
+        .cb-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; align-items: center; }
+        .cb .btn:disabled { opacity: .4; cursor: not-allowed; }
+        .cb .btn:disabled:hover { background: var(--btn); }
+        .cb .btn.ghost:disabled:hover { background: transparent; }
+        .cb-actions #btnPreview { flex: 1 1 120px; }
+        .cb-actions .hint { flex-basis: 100%; }
+        .cb-right { border-radius: 12px; background: var(--bg); }
+        .cb-tabs { gap: 0; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--bg); }
+        .cb-tab { padding: 9px 14px; border-radius: 0; border: 0; border-bottom: 2px solid transparent;
+                  margin-bottom: -1px; font-size: var(--fs-sm); color: var(--muted); }
+        .cb-tab:hover { color: var(--text-1); }
+        .cb-tab.on { background: transparent; border: 0; border-bottom: 2px solid var(--accent);
+                     color: var(--text-1); font-weight: 650; }
+        .cb-plan-meta { padding: 10px 14px; border-bottom: 1px solid var(--divider);
+                        background: var(--surface-2); gap: 6px; font-size: var(--fs-xs); }
+        .cb-badge { border-radius: 6px; border-color: var(--divider); background: var(--surface-2);
+                    color: var(--text-2); padding: 2px 7px; font-size: var(--fs-xs); line-height: 1.5; }
+        .cb-badge.ok { border-color: var(--ok-border); color: var(--ok); background: var(--ok-soft); }
+        .cb-badge.warn { border-color: var(--warn-border); color: var(--warn); background: var(--warn-soft); }
+        .cb-badge.bad { border-color: var(--danger-border); color: var(--danger); background: var(--danger-soft); }
+        .cb-warn { border-left: 3px solid var(--warn); border-radius: 0 6px 6px 0;
+                   background: var(--warn-soft); padding: 6px 10px; font-size: var(--fs-sm);
+                   line-height: 1.55; color: var(--text-1); }
+        .cb-plan { gap: 10px; padding: 12px 14px; }
+        .cb-card { border-radius: 10px; padding: 11px 12px; gap: 8px; background: var(--bg);
+                   border: 1px solid var(--border); border-left: 3px solid var(--divider); }
+        .cb-card-hd { gap: 6px; }
+        .cb-card-hd .grow { flex: 1 1 180px; }
+        .cb-title-in { font-size: var(--fs-sm); font-weight: 600; border: 1px solid transparent;
+                       background: transparent; padding: 3px 5px; border-radius: 5px; }
+        .cb-title-in:hover { border-color: var(--border); }
+        .cb-title-in:focus { border-color: var(--focus-line); background: var(--field); }
+        .cb-card textarea { background: var(--field); border: 1px solid var(--divider); border-radius: 6px;
+                            padding: 6px 8px; font-size: var(--fs-sm); line-height: 1.5; }
+        .cb-task-adv { border-top: 1px solid var(--divider); padding-top: 6px; }
+        .cb-task-adv > summary { cursor: pointer; font-size: var(--fs-xs); color: var(--muted); }
+        .cb-task-adv .cb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+                                gap: 8px; margin-top: 8px; }
+        .cb-task-adv label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-xs); color: var(--muted); }
+        .cb-task-adv input, .cb-task-adv select, .cb-task-adv textarea { font-size: var(--fs-xs); }
+        .cb-tools { padding: 10px 14px; gap: 8px; }
+        .cb-plan-foot { border-top: 1px solid var(--divider); background: var(--bg); }
+        .cb-scroll { padding: 0 14px 10px; }
+        .cb-empty { padding: 18px 14px; text-align: center; }
+        .cb-runhead { padding: 12px 14px 8px; display: flex; flex-direction: column; gap: 6px; }
+        .cb-runhead-top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+        .cb-runhead-top h3 { font-size: var(--fs-md); font-weight: 650; color: var(--text-1); margin: 0; }
+        .cb-outcome { gap: 6px; margin: 2px 0; }
+        .cb-oc { font-size: var(--fs-xs); padding: 3px 9px; border-radius: 6px; }
+        .cb-oc.ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-soft); }
+        .cb-oc.bad { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+        .cb-oc.run { color: var(--busy); border-color: var(--busy); background: transparent; }
+        .cb-oc.wait { color: var(--muted); border-color: var(--divider); background: var(--surface-2); }
+        .cb-runmetrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+                         gap: 8px 12px; padding: 9px 10px; margin: 4px 0 2px;
+                         border: 1px solid var(--divider); border-radius: 8px; background: var(--surface-2); }
+        .cb-rm { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+        .cb-rm-h { display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
+                   font-size: var(--fs-xs); color: var(--muted); }
+        .cb-rm-h b { color: var(--text-1); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; font-weight: 600; }
+        .cb-bar { height: 6px; border-radius: 999px; background: var(--divider); overflow: hidden; }
+        .cb-bar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+        .cb-bar.ok > i { background: var(--ok); }
+        .cb-bar.warn > i { background: var(--warn); }
+        .cb-bar.bad > i { background: var(--danger); }
+        .cb-metrics { display: flex; flex-wrap: wrap; gap: 0; padding: 10px 14px;
+                      border-bottom: 1px solid var(--divider); }
+        .cb-metric { display: flex; flex-direction: column; gap: 1px; min-width: 96px;
+                     padding: 2px 14px 2px 0; margin-right: 14px; border-right: 1px solid var(--divider); }
+        .cb-metric:last-child { border-right: 0; margin-right: 0; }
+        .cb-metric b { font-size: var(--fs-lg); font-weight: 650; line-height: 1.25;
+                       color: var(--text-1); font-variant-numeric: tabular-nums; }
+        .cb-metric span { font-size: var(--fs-xs); color: var(--muted); }
+        .cb-metric.ok b { color: var(--ok); }
+        .cb-metric.warn b { color: var(--warn); }
+        .cb-metric.bad b { color: var(--danger); }
+        .cb-dag-wrap { border: 1px solid var(--divider); border-radius: 8px; margin: 8px 0;
+                       overflow: hidden; background: var(--surface-2); }
+        .cb-dag-wrap .cb-tools { padding: 6px 10px; }
+        .cb-sec-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); margin-right: auto; }
+        .cb-dag-wrap #dagSvg { padding: 6px 10px 10px; overflow: auto; }
+        .cb-events { margin: 8px 0; border-top: 1px solid var(--divider); padding-top: 6px; }
+        .cb-run-actions { border-top: 1px solid var(--divider); }
+        .cb-hist-tools { border-bottom: 0; padding-bottom: 4px; }
+        .cb-hist-hint { padding: 0 14px 8px; line-height: 1.55; }
+        .cb-hist-tools .fchips { margin-left: auto; }
+        .cb-stats-kpi { border-bottom: 0; padding-bottom: 2px; }
+        .cb-result-h { margin: 12px 14px 6px; font-size: var(--fs-sm); font-weight: 650; color: var(--text-2); }
+        .cb-result-pre { margin: 0 14px; padding: 12px 14px; border-radius: 8px; background: var(--surface-2);
+                         border: 1px solid var(--divider); font-size: var(--fs-sm); line-height: 1.65;
+                         max-height: 46vh; overflow: auto; }
+        .cb-result-hero { margin: 10px 14px; padding: 12px 14px; border: 1px solid var(--border);
+                          border-left: 3px solid var(--accent); border-radius: 8px; background: var(--bg); }
+        .cb-result-hero .cb-result-h { margin: 0 0 6px; }
+        .cb-result-hero .cb-result-pre { margin: 0; max-height: 40vh; }
+        .cb-evidence { margin: 0 14px 12px; width: calc(100% - 28px); border-collapse: collapse; }
+        .cb-evidence th { font-size: var(--fs-xs); color: var(--muted); font-weight: 500; text-align: left;
+                          padding: 5px 6px; border-bottom: 1px solid var(--border); position: sticky; top: 0;
+                          background: var(--bg); }
+        .cb-evidence td { font-size: var(--fs-xs); padding: 6px; border-bottom: 1px solid var(--divider);
+                          vertical-align: top; overflow-wrap: anywhere; }
+        .cb-evidence tr:hover td { background: var(--row-hover); }
+        .cb-verdict { padding: 8px 14px; }
+        .cb-tools .hint { line-height: 1.5; }
+        /* v3 规则在旧断点之后，同一断点后置收回（值相同 ⇒ 不新增断点档） */
+        @media (max-width: 767px) {
+            .cb { padding: 10px; gap: 8px; }
+            .cb-left { flex: 0 0 auto; }
+            .cb-right { flex: 0 0 auto; }
+            .cb-head h2 { font-size: var(--fs-lg); }
+            .cb-head-t p { font-size: var(--fs-sm); }
+            .cb-status { justify-content: flex-start; }
+            .cb-actions #btnPreview { flex: 1 1 100%; }
+            .cb-runhead-top { flex-direction: column; gap: 2px; }
+            .cb-result-pre { max-height: 52vh; }
         }
         /* 协同历史手风琴：主标题=run.goal、副标题=tasks[].prompt；max-height 过渡（display:none
            会让下方卡片跳动）；grid 两行——第 1 行只有箭头+goal（可整句折行），第 2 行 meta+按钮，
@@ -2540,96 +2706,122 @@
                  ③ 三段看板用 tab 而非手风琴：手风琴要求「单开」，看历史时详情必被压扁；
                      tab 保留各自的滚动位置，切回来还在原处。 -->
             <div class="cb">
-                <div class="cb-status" id="cbStatus">
-                    <span class="cb-chip" id="cbModels">网关 …</span>
-                    <span class="cb-chip" id="cbProviders">provider …</span>
-                    <span class="cb-chip" id="cbCredits">credits …</span>
-                    <span class="cb-chip" id="cbFlash">flash …</span>
-                    <span class="cb-chip" id="cbRunning">运行中 …</span>
-                </div>
+                <header class="cb-head">
+                    <div class="cb-head-t">
+                        <h2>协同工作台</h2>
+                        <p class="hint">先用最便宜的路径：单 Agent 默认；只有目标能拆成独立子任务时才用协同拆解。先预览，再花钱。</p>
+                    </div>
+                    <div class="cb-status" id="cbStatus" aria-label="运行环境状态">
+                        <span class="cb-chip" id="cbModels">网关 …</span>
+                        <span class="cb-chip" id="cbProviders">provider …</span>
+                        <span class="cb-chip" id="cbCredits">credits …</span>
+                        <span class="cb-chip" id="cbFlash">flash …</span>
+                        <span class="cb-chip" id="cbRunning">运行中 …</span>
+                    </div>
+                </header>
                 <div class="cb-main">
                     <aside class="cb-left" id="cbLeft">
-                        <!-- 2026-11-27 用户报「手机版看不到最下面的页面」：390 宽实测左栏
-                             参数区占 490px，把右栏（结果/历史）挤出视口。窄屏默认收起，
-                             点标题展开；宽屏始终展开（CSS 只在窄屏生效）。 -->
                         <button type="button" class="cb-left-hd" id="cbLeftToggle"
                                 aria-expanded="false" aria-controls="cbLeftBody">
                             <svg class="i xs" aria-hidden="true"><use href="#i-chevron-right"/></svg>
-                            <span>新建协同任务</span><span class="hint" id="cbLeftHint">点开展开参数</span>
+                            <span>新建任务</span><span class="hint" id="cbLeftHint">点开展开参数</span>
                         </button>
-                        <div class="cb-box" id="cbLeftBody">
-                            <div class="cb-lab">目标</div>
-                            <textarea id="taskGoal" class="doc" style="min-height:72px"
-                                placeholder="目标，例如：修复某模块的失败用例并给出证据"></textarea>
-                            <div class="cb-lab">执行模式</div>
-                            <div class="cb-row">
-                                <select id="cbTaskMode" title="单 Agent（默认）：1 个任务 1 个执行者，不调 LLM 拆解/评审；协同拆解：Leader 拆成多任务 DAG，token 成本约为单 Agent 的 2–15 倍">
-                                    <option value="single" selected>单 Agent（默认，不拆解）</option>
-                                    <option value="collab">协同拆解（多 Agent）</option>
-                                </select>
+                        <div class="cb-box" id="cbLeftBody" data-mode="single">
+                            <div class="cb-lab" for="taskGoal">目标</div>
+                            <textarea id="taskGoal" class="doc" style="min-height:78px"
+                                placeholder="一句话说清楚要什么结果；多个独立子目标才切协同拆解"></textarea>
+                            <div class="cb-advice" id="cbAdvice">
+                                <span class="hint">输入目标后给出模式建议与 token 量级（不调用 LLM）</span>
                             </div>
+                            <div class="cb-lab">执行模式</div>
+                            <div class="cb-modes" role="radiogroup" aria-label="执行模式">
+                                <button type="button" class="cb-mode on" data-cb-mode="single"
+                                        role="radio" aria-checked="true">
+                                    <b>单 Agent</b><span>1 任务 · 成本最低</span>
+                                </button>
+                                <button type="button" class="cb-mode" data-cb-mode="collab"
+                                        role="radio" aria-checked="false">
+                                    <b>协同拆解</b><span>2–4 任务 DAG · 约 3–5× token</span>
+                                </button>
+                            </div>
+                            <input type="hidden" id="cbTaskMode" value="single">
                             <div class="cb-lab">执行 Agent <span class="hint" id="cbAgentsHint">未选 = 自动</span></div>
                             <div class="cb-agents" id="cbAgents"><span class="hint">载入中…</span></div>
-                            <div class="cb-row">
-                                <select id="cbMode" title="自动 = Leader 按难度在所选 Agent 里分配；轮转 = 按顺序轮流派给你选的 Agent">
-                                    <option value="auto">自动分配</option>
-                                    <option value="spread">轮转混排</option>
-                                </select>
-                                <select id="taskRounds" title="未完成时最多自动重拆几轮"></select>
+                            <div class="cb-lab">预算 <span class="hint" id="cbBudgetHint">空 = 不限；超预算自动停止派发</span></div>
+                            <div class="cb-budget">
+                                <input id="cbBudget" type="number" min="0" placeholder="token 预算（可选）">
+                                <div class="cb-presets" role="group" aria-label="预算快捷值">
+                                    <button type="button" class="cb-pre" data-cb-budget="300000">30万</button>
+                                    <button type="button" class="cb-pre" data-cb-budget="600000">60万</button>
+                                    <button type="button" class="cb-pre" data-cb-budget="1000000">100万</button>
+                                    <button type="button" class="cb-pre" data-cb-budget="0">不限</button>
+                                </div>
                             </div>
-                            <div class="cb-row">
-                                <select id="cbProfile" title="快速=不评审一轮；平衡=评审+按轮次；深度=评审+至少两轮">
-                                    <option value="balanced">平衡（评审 + 按轮次）</option>
-                                    <option value="fast">快速（不评审，一轮）</option>
-                                    <option value="deep">深度（评审 + 至少两轮）</option>
-                                </select>
-                            </div>
-                            <div class="cb-row">
-                                <select id="taskModel" title="钉死模型只对模型域是网关的 Agent 生效">
-                                    <option value="">模型：自动（t1/t2/t3 档位）</option>
-                                </select>
-                            </div>
-                            <div class="cb-row">
-                                <input id="cbBudget" type="number" min="0" placeholder="token 预算（可选，空=不限）">
-                            </div>
-                            <div class="hint" id="taskPreview" style="padding:2px 0">默认单 Agent：不拆解、不评审，直接 1 个任务。切「协同拆解」才由 Leader 拆 DAG（成本更高）。</div>
+                            <details class="cb-advanced">
+                                <summary>高级设置 <span class="hint">模型 / 轮次 / 分配方式</span></summary>
+                                <div class="cb-collab-only">
+                                    <div class="cb-lab">协同策略</div>
+                                    <div class="cb-row">
+                                        <select id="cbMode" title="自动 = Leader 按难度在所选 Agent 里分配；轮转 = 按顺序轮流派给你选的 Agent">
+                                            <option value="auto">自动分配</option>
+                                            <option value="spread">轮转混排</option>
+                                        </select>
+                                        <select id="taskRounds" title="未完成时最多自动重拆几轮"></select>
+                                    </div>
+                                    <div class="cb-row">
+                                        <select id="cbProfile" title="快速=不评审一轮；平衡=评审+按轮次；深度=评审+至少两轮">
+                                            <option value="balanced">平衡（评审 + 按轮次）</option>
+                                            <option value="fast">快速（不评审，一轮）</option>
+                                            <option value="deep">深度（评审 + 至少两轮）</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="cb-lab">模型</div>
+                                <div class="cb-row">
+                                    <select id="taskModel" title="钉死模型只对模型域是网关的 Agent 生效">
+                                        <option value="">模型：自动（t1/t2/t3 档位）</option>
+                                    </select>
+                                </div>
+                            </details>
+                            <div class="hint" id="taskPreview">先点「生成方案」：单 Agent 只出 1 个任务；协同拆解由 Leader 出 DAG。</div>
                             <div class="cb-actions">
-                                <button class="btn" id="btnPreview" onclick="cbPreview()">生成方案</button>
-                                <button class="btn" id="btnDecompose" onclick="cbConfirm()" disabled>确认启动</button>
-                                <button class="btn ghost" onclick="refreshTasks()">刷新</button>
+                                <button class="btn" id="btnPreview">生成方案</button>
+                                <button class="btn" id="btnDecompose" disabled>确认启动</button>
+                                <button class="btn ghost" id="btnRefreshTasks">刷新</button>
                             </div>
                         </div>
                     </aside>
                     <section class="cb-right">
-                        <div class="cb-tabs" id="cbTabs">
-                            <button class="cb-tab" data-ctab="plan">方案</button>
-                            <button class="cb-tab on" data-ctab="live">运行</button>
-                            <button class="cb-tab" data-ctab="result">结果</button>
-                            <button class="cb-tab" data-ctab="hist">历史</button>
-                            <button class="cb-tab" data-ctab="stats">汇总</button>
+                        <div class="cb-tabs" id="cbTabs" role="tablist" aria-label="协同工作区">
+                            <button class="cb-tab" data-ctab="plan" role="tab">方案</button>
+                            <button class="cb-tab on" data-ctab="live" role="tab">运行</button>
+                            <button class="cb-tab" data-ctab="result" role="tab">结果</button>
+                            <button class="cb-tab" data-ctab="hist" role="tab">历史</button>
+                            <button class="cb-tab" data-ctab="stats" role="tab">统计</button>
                         </div>
-                        <div class="cb-view" data-cpanel="plan">
+                        <div class="cb-view" data-cpanel="plan" role="tabpanel">
                             <div class="cb-plan-meta" id="cbPlanMeta">
-                                <span class="hint">先点左栏「生成方案」：会先拆解、评审，再让你改任务；确认前不会派活。</span>
+                                <span class="hint">先点左栏「生成方案」：会先出方案与预估，可逐任务修改；确认前不派活、不落库。</span>
                             </div>
                             <div class="cb-scroll"><div id="cbPlanBody" class="cb-plan"></div></div>
-                            <div class="cb-tools">
-                                <button class="btn" id="cbPlanRunBottom" onclick="cbConfirm()" disabled>确认启动</button>
-                                <button class="btn ghost" onclick="cbPreview()">重新生成</button>
-                                <button class="btn ghost" onclick="cbReReview()">仅重新评审</button>
+                            <div class="cb-tools cb-plan-foot">
+                                <button class="btn" id="cbPlanRunBottom" disabled>确认启动</button>
+                                <button class="btn ghost" id="cbPlanRegen">重新生成</button>
+                                <button class="btn ghost" id="cbPlanFix" disabled>按提醒优化一次</button>
+                                <button class="btn ghost" id="cbPlanReview">仅重新评审</button>
                                 <span class="hint" id="cbPlanHint">未生成方案</span>
                             </div>
                         </div>
-                        <div class="cb-view on" data-cpanel="live">
-                            <div class="hint" id="cbLiveEmpty" style="padding:10px 14px">还没有选中的 run。去「历史」里点「查看」。</div>
+                        <div class="cb-view on" data-cpanel="live" role="tabpanel">
+                            <div class="hint cb-empty" id="cbLiveEmpty">还没有选中的 run。去「历史」里点「查看」，或在左栏确认启动一条任务。</div>
                             <div id="runPanel" style="display:none">
                                 <div class="cb-runhead">
-                                    <h3 id="runTitle"></h3>
-                                    <!-- 2026-11-27 用户令：执行情况要一眼看清「谁成谁败」，
-                                         失败项后面直接给「继续执行」，点完即回待执行队列。 -->
+                                    <div class="cb-runhead-top">
+                                        <h3 id="runTitle"></h3>
+                                        <span class="hint" id="runSummary"></span>
+                                    </div>
                                     <div class="cb-outcome" id="cbOutcome"></div>
-                                    <div class="hint" id="runSummary"></div>
-                                    <!-- 2026-12-02：结论正文常驻「运行」卡（以前只有结果页签/历史展开区有） -->
+                                    <div class="cb-runmetrics" id="cbRunMetrics" hidden></div>
                                     <div class="run-detail-sum" id="runDetailSum"></div>
                                 </div>
                                 <details class="sum-more" id="runSummaryMore" style="display:none">
@@ -2637,24 +2829,27 @@
                                 </details>
                                 <div class="cb-scroll">
                                     <div class="hint" id="runChain"></div>
-                                    <div class="cb-tools">
-                                        <button class="btn ghost sm" onclick="dagZoom('fit')">适配宽度</button>
-                                        <button class="btn ghost sm" onclick="dagZoom('100')">100%</button>
-                                        <button class="btn ghost sm" onclick="dagZoom('in')">放大</button>
-                                        <button class="btn ghost sm" onclick="dagZoom('out')">缩小</button>
+                                    <div class="cb-dag-wrap">
+                                        <div class="cb-tools">
+                                            <span class="cb-sec-title">任务图</span>
+                                            <button class="btn ghost sm" onclick="dagZoom('fit')">适配宽度</button>
+                                            <button class="btn ghost sm" onclick="dagZoom('100')">100%</button>
+                                            <button class="btn ghost sm" onclick="dagZoom('in')">放大</button>
+                                            <button class="btn ghost sm" onclick="dagZoom('out')">缩小</button>
+                                        </div>
+                                        <div id="dagSvg" class="tscroll"></div>
                                     </div>
-                                    <div id="dagSvg" class="tscroll"></div>
                                     <div class="cb-scrollbox sp-bd box flush tscroll">
                                         <table><thead><tr><th>任务</th><th>Agent</th><th>档</th><th>模型</th><th>依赖</th><th>状态</th><th>重试</th><th>换组</th><th>判定</th><th>耗时</th><th>credits</th><th>输出/错误</th><th>操作</th></tr></thead>
                                         <tbody id="taskBody"></tbody></table>
                                     </div>
-                                    <details>
+                                    <details class="cb-events">
                                         <summary class="hint">执行时间线（派发 / 升档 / 验证 / 重拆）</summary>
-                                        <button class="btn ghost sm" id="runEventsExpand" onclick="var e=document.getElementById('runEvents');e.classList.toggle('expanded');this.textContent=e.classList.contains('expanded')?'收起':'展开'">展开</button>
+                                        <button class="btn ghost sm" id="runEventsExpand">展开</button>
                                         <div id="runEvents" class="tscroll" style="max-height:240px;padding-top:8px"></div>
                                     </details>
                                 </div>
-                                <div class="cb-tools">
+                                <div class="cb-tools cb-run-actions">
                                     <button class="btn ghost sm" onclick="startRun(currentRun)"><svg class="i xs" aria-hidden="true"><use href="#i-play"/></svg>启动/续跑</button>
                                     <button class="btn ghost sm" onclick="retryRun(currentRun)"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>重试失败项</button>
                                     <button class="btn ghost sm" onclick="replanRun(currentRun)"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>重拆下一轮</button>
@@ -2663,15 +2858,14 @@
                                 </div>
                             </div>
                         </div>
-                        <div class="cb-view" data-cpanel="result">
-                            <div class="cb-tools"><span class="hint" id="cbResultHint">打开一个 run 后显示汇总与证据</span>
-                                <button class="btn ghost sm" onclick="cbLoadRunSummary(currentRun)">刷新结果</button></div>
+                        <div class="cb-view" data-cpanel="result" role="tabpanel">
+                            <div class="cb-tools"><span class="hint" id="cbResultHint">打开一个 run 后显示结论与逐任务证据</span>
+                                <button class="btn ghost sm" id="cbResultRefresh">刷新结果</button></div>
                             <div class="cb-scroll"><div id="cbResultBody"></div></div>
                         </div>
-                        <div class="cb-view" data-cpanel="hist">
-                            <div class="cb-tools">
-                                <input id="runQ" placeholder="搜 run / 目标关键字（回车）" style="max-width:280px"
-                                    onkeydown="if(event.key==='Enter'){refreshTasks();}">
+                        <div class="cb-view" data-cpanel="hist" role="tabpanel">
+                            <div class="cb-tools cb-hist-tools">
+                                <input id="runQ" placeholder="搜 run / 目标关键字（回车）" style="max-width:280px">
                                 <span class="hint" id="runsCount"></span>
                                 <div class="fchips" id="runChips">
                                     <button class="fchip on" data-run-chip="">全部 <span class="fchip-n" data-chip-n="all">–</span></button>
@@ -2681,23 +2875,22 @@
                                     <button class="fchip" data-run-chip="success">成功 <span class="fchip-n" data-chip-n="success">–</span></button>
                                 </div>
                             </div>
-                            <div class="hint" id="runsHint">
-                                <b>主任务</b>＝你在上方目标框输入的原文（创建时落库，之后不可改写）；
-                                点开展开它的<b>拆解子任务</b>（编号 · 状态 · 执行者·模型·耗时 · 指令 · 失败原因）。
-                                每条行右端有 run_id，排查时以它为准。
+                            <div class="hint cb-hist-hint" id="runsHint">
+                                <b>主任务</b>＝目标框原文；展开可看拆解子任务（执行者 · 模型 · 耗时 · 失败原因）。每条行右端有 run_id。
                             </div>
                             <div class="cb-scroll"><div id="runsBody" class="runs-acc"></div></div>
                             <div class="cb-tools"><span class="hint" id="runsMore"></span></div>
                         </div>
-                        <div class="cb-view" data-cpanel="stats">
+                        <div class="cb-view" data-cpanel="stats" role="tabpanel">
                             <div class="cb-tools">
-                                <select id="statsDays" style="max-width:130px" onchange="loadTaskStats()">
+                                <select id="statsDays" style="max-width:130px">
                                     <option value="7">近 7 天</option>
                                     <option value="30" selected>近 30 天</option>
                                     <option value="0">全部</option>
                                 </select>
-                                <span class="hint">口径：同一 run 的多轮与升档都计入，成功率按终态算</span>
+                                <span class="hint">同一 run 的多轮与升档都计入；成功率按终态算</span>
                             </div>
+                            <div id="cbStatsKpi" class="cb-metrics cb-stats-kpi"></div>
                             <div id="taskStatsVerdict" class="cb-verdict"><span class="hint">加载中…</span></div>
                             <div class="cb-scroll"><div id="statsAgents" class="runs-acc"></div></div>
                             <div class="cb-tools"><span class="hint">成本 × 成功率（credits 来自 magpie 账本，按模型聚合）</span></div>
@@ -3903,7 +4096,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=f7ff0cd1';
+      var HUB_SRC = '/static/hub.js?v=028ab320';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

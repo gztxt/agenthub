@@ -300,6 +300,40 @@ def run_budget_exceeded(run_id: str) -> Optional[str]:
     return None
 
 
+def run_budget_allows(run_id: str, next_tokens: int = 0,
+                      next_ms: int = 0) -> tuple:
+    """自动重试/续派前的预算余量检查（纯判定，返回 `(允许, 原因)`）。
+
+    2026-12-16（协同 v3）：`run_budget_exceeded` 只在**派发前**看已花金额，
+    重试/升档会再花一次同样的 token，可能把剩余预算整段吃穿后才失败。
+    这里用「上次该任务花了多少」做下界预估：余量不够覆盖同样的一次尝试就不重试，
+    把预算留给人决定（而不是静默多烧一轮）。未设预算/读不到 ⇒ 允许（不拦）。
+    """
+    try:
+        rows = db.query("SELECT * FROM task_run_budgets WHERE run_id=?", (run_id,))
+    except Exception:  # noqa: BLE001 —— 预算表读不到不拦执行（成本护栏不是正确性判据）
+        return True, ""
+    if not rows:
+        return True, ""
+    b, s = rows[0], run_spent(run_id)
+    bm, bt = b.get("budget_ms"), b.get("budget_tokens")
+    if bt is not None:
+        remain = bt - int(s["tokens"] or 0)
+        if remain <= 0:
+            return False, "token 预算已耗尽（已用 %s / 预算 %s）" % (s["tokens"], bt)
+        if next_tokens and remain < int(next_tokens):
+            return False, ("剩余 token 预算 %s 小于上次尝试 %s，重试可能超预算"
+                           % (remain, int(next_tokens)))
+    if bm is not None:
+        remain_ms = bm - int(s["ms"] or 0)
+        if remain_ms <= 0:
+            return False, "耗时预算已耗尽（已用 %sms / 预算 %sms）" % (s["ms"], bm)
+        if next_ms and remain_ms < int(next_ms):
+            return False, ("剩余耗时预算 %sms 小于上次尝试 %sms"
+                           % (remain_ms, int(next_ms)))
+    return True, ""
+
+
 def format_upstream(task_id: str, text: str) -> str:
     """上游产物注入下游 prompt 时的**交接块**（P1-3，纯函数）。
 
@@ -327,6 +361,50 @@ def format_upstream(task_id: str, text: str) -> str:
             "保留头 %d + 尾 %d）——\n%s\n……（以上省略 %d 字符）……\n%s"
             % (task_id, len(body), omitted, UPSTREAM_HEAD, UPSTREAM_TAIL,
                body[:UPSTREAM_HEAD], omitted, body[-UPSTREAM_TAIL:]))
+
+
+#: 单任务上游交接总预算（字符）。2026-12-16（协同 v3，调研 907/OSS）：
+#: 每个上游最多 4000 字符、多个上游线性叠加 ⇒ 汇总任务可能吃 4×4000；改成**总预算**，
+#: 超了按块等比缩减并保留头尾+显式省略标记（不静默截断）。env 可调，<=0 关闭。
+HANDOFF_TOTAL_CHARS = int(os.getenv("TASK_HANDOFF_TOTAL_CHARS", "6000"))
+
+
+def compact_handoff_blocks(blocks: List[str],
+                           total_limit: Optional[int] = None) -> str:
+    """把多条上游交接块压进**总字符预算**（纯函数；短了逐字节原样合并）。
+
+    与 `format_upstream` 同一条纪律：任何裁切都要有可见标记（原文长度/省略量/预算）。
+    预算按块均分（每块扣固定标记开销），每块保留头尾；极端小预算也至少留头尾各 1 字符。
+    """
+    blocks = [str(b or "") for b in (blocks or []) if str(b or "")]
+    if not blocks:
+        return ""
+    limit = HANDOFF_TOTAL_CHARS if total_limit is None else int(total_limit)
+    joined = "\n\n".join(blocks)
+    if limit <= 0 or len(joined) <= limit:
+        return joined
+    n = len(blocks)
+    marker_reserve = 90 * n
+    per = max(80, (limit - marker_reserve) // n)
+    out: List[str] = []
+    for b in blocks:
+        if len(b) <= per:
+            out.append(b)
+            continue
+        head = max(1, per * 2 // 3)
+        tail = max(1, per - head)
+        omitted = len(b) - head - tail
+        out.append(
+            "%s\n……（交接总预算 %d 字符：本块原文 %d 字符，已省略中间 %d 字符，"
+            "保留头 %d + 尾 %d）……\n%s"
+            % (b[:head], limit, len(b), omitted, head, tail, b[-tail:]))
+    text = "\n\n".join(out)
+    # 固定标记开销可能让总量略超 limit：超了就在末尾显式标注（不静默砍结论）
+    if len(text) > limit + marker_reserve:
+        overflow = len(text) - (limit + marker_reserve)
+        text = text[:(limit + marker_reserve)] + (
+            "\n……（交接总量仍超预算，已再省略末尾 %d 字符）……" % overflow)
+    return text
 
 
 def can_accept(status: str) -> bool:
@@ -853,6 +931,11 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
     超时、任意异常），各写一遍重试必然漂移（2026-10-29 就是只给 verifier 失败
     写了重试，执行失败三处全漏 ⇒ dsh 429 直接终态、汇总永远跑不到）。
     """
+    # 2026-12-16（协同 v3）：重试也要花钱 —— 余量不够覆盖上次尝试就不再排重试，
+    # 交给调用方落 failed 并保留预算原因（未设预算时恒允许）。
+    _allow, _ = run_budget_allows(run_id, next_tokens=int(spent_tokens or 0))
+    if not _allow:
+        return False
     rate_limited = is_rate_limit_failure(err, reason, row.get("error"))
     model_like = (is_model_failure(err, reason, row.get("error"))
                   or prefers_agent_default(err, reason, row.get("error"))

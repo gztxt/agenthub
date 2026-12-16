@@ -1211,6 +1211,47 @@ def _single_agent(body_default, pool_agents: List[str], known: set,
     return fallback
 
 
+def recommend_mode(goal: str) -> dict:
+    """零 LLM 的模式建议（纯启发式，不花钱、不写库）。
+
+    2026-12-16（协同 v3 / 907+OSS 调研）：多 Agent 只在「目标可拆成独立并列
+    子任务」时有净收益；默认单 Agent。这里给前端一个稳定的成本/模式对照：
+    没测到并列信号就建议 single，并给出两臂量级预估让人自己选。
+    """
+    raw = str(goal or "")
+    text = " ".join(raw.split())
+    signals: List[str] = []
+    lines = [x.strip() for x in raw.splitlines() if x.strip()]
+    enum = [x for x in lines if re.match(r"^(\d+[.)、]|[-*•])\s*\S", x)]
+    if len(enum) >= 2:
+        signals.append("列出 %d 个并列条目" % len(enum))
+    if any(k in text for k in ("分别", "各自", "并行", "同时产出", "逐一", "逐个")):
+        signals.append("明确要求分别/并行产出")
+    if any(k in text for k in ("多个模块", "多份", "两个方案", "三种", "各模块", "多个文件")):
+        signals.append("存在多个可独立对象")
+    # 写入同一处/强顺序的耦合信号：降低「拆开并行」的建议强度
+    if any(k in text for k in ("同一文件", "单线程", "依次修改", "统一重写")):
+        signals = []
+    collab = bool(signals) and len(text) >= 24
+    single = _estimate_plan(text, [{"difficulty": 2}])["tokens"]
+    multi_items = [{"difficulty": 2} for _ in range(3)]
+    collab_tokens = _estimate_plan(text, multi_items)["tokens"]
+    if collab:
+        reasons = list(signals) + [
+            "可拆成 2–4 个独立子任务；预计约 %d× 单 Agent token（先预览，不直接启动）"
+            % max(1, round(collab_tokens / max(1, single)))
+        ]
+    else:
+        reasons = ["未检测到清晰的并列子目标：单 Agent 上下文连续、成本约为协同的 1/%d"
+                   % max(1, round(collab_tokens / max(1, single)))]
+    return {"ok": True, "mode": "recommend",
+            "recommended": "collab" if collab else "single",
+            "reasons": reasons, "signals": signals,
+            "estimates": {"single": single, "collab": collab_tokens},
+            "ratio": round(collab_tokens / max(1, single), 1),
+            "tasks_hint": 3 if collab else 1, "dry_run": True}
+
+
 def _plan_doc(plan_id: str, goal: str, items: List[dict], *,
               brief: str, context: dict, review: dict, warnings: List[str],
               synthesis: dict, tier_note: dict, pin_note: dict,
@@ -1280,8 +1321,12 @@ async def decompose(body: DecomposeIn):
     context_block, context_meta = "", {}
     # 拆解阶段的取证：必须在分支**外**初始化 —— 客户端提交计划时走另一分支，
     # 留着在 else 里定义会让后面的 warnings.extend 直接 NameError。
-    if body.mode not in ("auto", "single"):
-        raise HTTPException(400, "mode 只支持 auto|single")
+    if body.mode not in ("auto", "single", "recommend"):
+        raise HTTPException(400, "mode 只支持 auto|single|recommend")
+    if body.mode == "recommend":
+        if body.tasks is not None:
+            raise HTTPException(400, "mode=recommend 不接收 tasks")
+        return recommend_mode(body.goal)
     if body.mode == "single" and body.tasks is not None:
         raise HTTPException(400, "mode=single 与 tasks 二选一（单任务模式不接收外部计划）")
     extract_notes: List[str] = []

@@ -51,7 +51,8 @@ from tasks_tiers import (  # noqa: F401  —— 对外门面
     # 2026-11-03 协同页四框：轮次上限与配置模型归因（纯函数，测试直测）
     ROUNDS_CEILING, ROUND_CHOICES, clamp_rounds, error_bucket,
     set_context, budget_exceeded, set_run_budget, run_spent, run_budget_exceeded,
-    format_upstream, can_accept, should_retry, escalate_target,
+    format_upstream, compact_handoff_blocks, run_budget_allows,
+    can_accept, should_retry, escalate_target,
     retrieval_block, skill_inject_block,
     # 私有名也导出：外部（测试/runner）历史上直接读它们，删掉就是**静默少符号**
     _now, _ctx, _known_agent_ids, _next_escalation_note, _csv_env,
@@ -149,6 +150,9 @@ _TASK_COLUMNS = (
     # 这里发生在**拆解期**（还没花钱），escalated 发生在**失败后**（已经花过一次）。
     ("agent_promoted_from", "TEXT"),
     # 2026-12-16（协同收益评估 907）：token 记账三态精确来源（exact/estimated/unknown）。
+    # tokens_estimated 也在这里补：/api/tasks/stats 会读它，空库若只等 runner 补列，
+    # 首次打开统计页会 500（shadow 实测）。
+    ("tokens_estimated", "INTEGER DEFAULT 0"),
     ("tokens_source", "TEXT"),
 )
 
@@ -1267,7 +1271,24 @@ async def run_summary(run_id: str):
     total = len(rows)
     done = sum(counts.get(x, 0) for x in ("success", "failed", "blocked", "cancelled"))
     run = _replan.run_meta(run_id)
+    spent_ms = sum(int(r.get("spent_ms") or 0) for r in rows)
+    spent_tok = sum(int(r.get("spent_tokens") or 0) for r in rows)
+    budget = None
+    try:
+        brows = db.query("SELECT budget_ms,budget_tokens FROM task_run_budgets"
+                         " WHERE run_id=?", (run_id,))
+        if brows:
+            b = brows[0]
+            budget = {"ms": b.get("budget_ms"), "tokens": b.get("budget_tokens")}
+    except Exception:  # noqa: BLE001 —— 老库无预算表：按未设预算返回
+        budget = None
+    spent = {"ms": spent_ms, "tokens": spent_tok,
+             "tokens_ratio": (round(spent_tok / budget["tokens"], 3)
+                              if budget and budget.get("tokens") else None),
+             "ms_ratio": (round(spent_ms / budget["ms"], 3)
+                          if budget and budget.get("ms") else None)}
     return {"ok": True, "run_id": run_id, "goal": rows[0].get("goal"),
+            "budget": budget, "spent": spent,
             "run": run, "total": total,
             "counts": counts,
             "progress": {"done": done, "total": total,

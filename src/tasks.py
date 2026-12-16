@@ -41,7 +41,8 @@ from tasks_tiers import (  # noqa: F401  —— 对外门面
     TASK_STATUSES, TERMINAL_STATUSES, PARKED_STATUSES, SUBMITTED_STATUSES,
     TASK_RETRIEVAL, RETRIEVAL_TRIM, RETRIEVAL_TIMEOUT_S,
     TASK_SKILL_INJECT, TASK_SKILL_MAX_CHARS, TASK_SKILL_TIMEOUT_S,
-    TASK_TIMEOUT_S, MAX_CONCURRENCY, MAX_TASKS, LEADER_MAXN, LOOP_SLEEP_S, AUTO_ACCEPT,
+    TASK_TIMEOUT_S, MAX_CONCURRENCY, MAX_TASKS, COLLAB_MAX_TASKS, LEADER_MAXN,
+    LOOP_SLEEP_S, AUTO_ACCEPT,
     MAX_AUTO_RETRY, MAX_ROUNDS, WAIT_RESUME_S, MAX_WAKES,
     # 2026-11-21 模型不可用 → 自动换模型（用户裁定）
     MAX_MODEL_FALLBACK, is_model_failure, parse_models_tried, model_fallback_target,
@@ -147,6 +148,8 @@ _TASK_COLUMNS = (
     # 执行者被难度地板抬上来的来源（空 = 没动）。与 `escalated_from_*` 是两个阶段：
     # 这里发生在**拆解期**（还没花钱），escalated 发生在**失败后**（已经花过一次）。
     ("agent_promoted_from", "TEXT"),
+    # 2026-12-16（协同收益评估 907）：token 记账三态精确来源（exact/estimated/unknown）。
+    ("tokens_source", "TEXT"),
 )
 
 
@@ -847,6 +850,17 @@ async def task_stats(days: int = Query(default=30, ge=0, le=3650),
         " SUM(CASE WHEN status='blocked' THEN 1 ELSE 0 END) blocked,"
         " SUM(CASE WHEN COALESCE(attempts,0)>0 THEN 1 ELSE 0 END) retried,"
         " COALESCE(SUM(duration_ms),0) ms, COALESCE(SUM(spent_tokens),0) tokens,"
+        # token 三态拆开：estimated 不得与 exact 混在同一个总数里冒充实测成本。
+        " SUM(CASE WHEN COALESCE(tokens_source,'')='unknown' THEN 1 ELSE 0 END) tokens_unknown,"
+        " SUM(CASE WHEN COALESCE(tokens_source,'')='estimated'"
+        "           OR (COALESCE(tokens_source,'')='' AND COALESCE(tokens_estimated,0)=1)"
+        "          THEN 1 ELSE 0 END) tokens_est_tasks,"
+        " SUM(CASE WHEN COALESCE(tokens_source,'')='estimated'"
+        "           OR (COALESCE(tokens_source,'')='' AND COALESCE(tokens_estimated,0)=1)"
+        "          THEN COALESCE(spent_tokens,0) ELSE 0 END) tokens_est,"
+        " SUM(CASE WHEN COALESCE(tokens_source,'')='exact'"
+        "           OR (COALESCE(tokens_source,'')='' AND COALESCE(tokens_estimated,0)=0)"
+        "          THEN COALESCE(spent_tokens,0) ELSE 0 END) tokens_exact,"
         " AVG(duration_ms) avg_ms"
         " FROM tasks" + _win(), targs)[0]
     n = int(agg["n"] or 0)
@@ -928,7 +942,11 @@ async def task_stats(days: int = Query(default=30, ge=0, le=3650),
                         "success_auto": n_auto, "success_manual": n_manual,
                         "success_unattributed": n_unattr, "success_manual_no_proof": n_noproof,
                         "duration_ms": int(agg["ms"] or 0), "p50_ms": p50,
-                        "tokens": int(agg["tokens"] or 0)},
+                        "tokens": int(agg["tokens"] or 0),
+                        "tokens_exact": int(agg["tokens_exact"] or 0),
+                        "tokens_estimated": int(agg["tokens_est"] or 0),
+                        "tokens_estimated_tasks": int(agg["tokens_est_tasks"] or 0),
+                        "tokens_unknown_tasks": int(agg["tokens_unknown"] or 0)},
             "combos": combos, "failures": failures, "rounds": rounds,
             "verdict": verdict}
 
@@ -1185,6 +1203,7 @@ async def run_summary(run_id: str):
     credits = cost_usd = 0.0
     exact = approx = unmatched = 0
     flash_n = 0
+    tok_exact = tok_est = tok_est_n = tok_unknown_n = 0
     # 2026-11-30：优先读**归档**（run 收敛时落库）；存量 run 首次访问时补写。
     try:
         _runner.ensure_run_columns()   # 老库没有 summary_* 列：先幂等补齐再读
@@ -1211,6 +1230,14 @@ async def run_summary(run_id: str):
         m = str(r.get("model") or r.get("model_planned") or "")
         if "flash" in m.lower():
             flash_n += 1
+        src = str(r.get("tokens_source") or "")
+        if src == "unknown":
+            tok_unknown_n += 1
+        elif src == "estimated" or (not src and int(r.get("tokens_estimated") or 0) == 1):
+            tok_est += int(r.get("spent_tokens") or 0)
+            tok_est_n += 1
+        else:
+            tok_exact += int(r.get("spent_tokens") or 0)
         ev = {"task_id": r["task_id"], "status": st,
               "title": r.get("title") or "", "agent_id": r.get("agent_id") or "",
               "model": m, "deliverable": r.get("deliverable") or "",
@@ -1220,7 +1247,9 @@ async def run_summary(run_id: str):
               "accept_proof": r.get("accept_proof") or "",
               "cost_confidence": conf,
               "credits": r.get("credits"), "cost_usd": r.get("cost_usd"),
-              "duration_ms": r.get("duration_ms"), "spent_tokens": r.get("spent_tokens")}
+              "duration_ms": r.get("duration_ms"), "spent_tokens": r.get("spent_tokens"),
+              "tokens_estimated": int(r.get("tokens_estimated") or 0),
+              "tokens_source": src or ("estimated" if int(r.get("tokens_estimated") or 0) else "exact")}
         evidence.append(ev)
         if st in ("failed", "blocked"):
             failures.append({"task_id": r["task_id"], "status": st,
@@ -1248,6 +1277,9 @@ async def run_summary(run_id: str):
             "cost": {"credits": round(credits, 4), "usd": round(cost_usd, 4),
                      "exact": exact, "approx": approx, "unmatched": unmatched,
                      "ratios": _cost_confidence_ratios(exact, approx, unmatched)},
+            "tokens": {"total": tok_exact + tok_est, "exact": tok_exact,
+                       "estimated": tok_est, "estimated_tasks": tok_est_n,
+                       "unknown_tasks": tok_unknown_n, "tasks": total},
             "flash": {"observed": flash_n, "total": total,
                       "ratio": round(flash_n / total, 3) if total else None},
             "failures": failures, "evidence": evidence,

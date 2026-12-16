@@ -2560,7 +2560,14 @@
                         <div class="cb-box" id="cbLeftBody">
                             <div class="cb-lab">目标</div>
                             <textarea id="taskGoal" class="doc" style="min-height:72px"
-                                placeholder="复杂任务目标，例如：分别介绍 A 与 B（并行），再汇总对比"></textarea>
+                                placeholder="目标，例如：修复某模块的失败用例并给出证据"></textarea>
+                            <div class="cb-lab">执行模式</div>
+                            <div class="cb-row">
+                                <select id="cbTaskMode" title="单 Agent（默认）：1 个任务 1 个执行者，不调 LLM 拆解/评审；协同拆解：Leader 拆成多任务 DAG，token 成本约为单 Agent 的 2–15 倍">
+                                    <option value="single" selected>单 Agent（默认，不拆解）</option>
+                                    <option value="collab">协同拆解（多 Agent）</option>
+                                </select>
+                            </div>
                             <div class="cb-lab">执行 Agent <span class="hint" id="cbAgentsHint">未选 = 自动</span></div>
                             <div class="cb-agents" id="cbAgents"><span class="hint">载入中…</span></div>
                             <div class="cb-row">
@@ -2585,7 +2592,7 @@
                             <div class="cb-row">
                                 <input id="cbBudget" type="number" min="0" placeholder="token 预算（可选，空=不限）">
                             </div>
-                            <div class="hint" id="taskPreview" style="padding:2px 0">未指定 Agent = 自动混排：模型由难度→档位决定。</div>
+                            <div class="hint" id="taskPreview" style="padding:2px 0">默认单 Agent：不拆解、不评审，直接 1 个任务。切「协同拆解」才由 Leader 拆 DAG（成本更高）。</div>
                             <div class="cb-actions">
                                 <button class="btn" id="btnPreview" onclick="cbPreview()">生成方案</button>
                                 <button class="btn" id="btnDecompose" onclick="cbConfirm()" disabled>确认启动</button>
@@ -3896,7 +3903,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=0bfe601a';
+      var HUB_SRC = '/static/hub.js?v=f7ff0cd1';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

@@ -549,6 +549,13 @@ def plan(items: List[dict], *, catalog: Optional[set], checked: bool,
             it.update(tier=None, model_planned=None,
                       tier_reason="agent_model_domain_not_ccr")
         else:
+            # 2026-12-16（协同收益评估 907 / Cohere 实测）：探索、检索、规划类
+            # 子任务走便宜档（t1/collab-cheap），把额外预算花在规划而不是实现。
+            role = str(it.get("role") or "").strip().lower()
+            _research_cheap = (role == "research" and mc in ("", "auto"))
+            if _research_cheap:
+                mc = "cheap"
+                it["model_class"] = "cheap"
             if mc in ("cheap", "standard", "strong"):
                 tier = {"cheap": "t1", "standard": "t2", "strong": "t3"}[mc]
             else:

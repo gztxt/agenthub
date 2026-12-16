@@ -71,8 +71,9 @@ class TestEnsureSynthesis(unittest.TestCase):
         self.assertEqual(sorted(note["deps"]), ["t2", "t_sum"])
 
     def test_leader_prompt_reserves_a_slot(self):
-        """上限告诉 Leader 11 而不是 12：不预留就永远加不进汇总节点。"""
-        self.assertEqual(self.t.LEADER_MAXN, self.t.MAX_TASKS - 1)
+        """上限告诉 Leader COLLAB_MAX_TASKS-1：不预留就永远加不进汇总节点。"""
+        self.assertEqual(self.t.LEADER_MAXN, self.t.COLLAB_MAX_TASKS - 1)
+        self.assertLessEqual(self.t.COLLAB_MAX_TASKS, self.t.MAX_TASKS)
 
     def test_both_entrypoints_call_it(self):
         """decompose 与 replan 是两个入口，漏一个就有半边 run 没有汇总。"""

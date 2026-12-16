@@ -68,6 +68,12 @@ class DecomposeIn(BaseModel):
     # 非空 ⇒ 拼进 Leader 的用户消息，作为**硬约束**要求逐条修正；前端「重新生成」
     # 每轮把当前 warnings 回传，服务端不自己循环（一次请求 = 一次 LLM，成本可预期）。
     fix_warnings: Optional[List[str]] = None
+    # ── 2026-12-16（协同收益评估 907）：默认单 agent + 成本闸门 ──────────
+    # mode=single：不调 LLM 拆解、不评审，直接把目标落成 1 个任务（单 agent 执行）。
+    # mode=auto  ：保留原 Leader 拆解路径（API/MCP 默认不变；协同页显式选 collab）。
+    mode: str = "auto"
+    # 预估 token 超阈值时，非 dry_run 落库必须显式带 confirm_cost=true（409 拦下）。
+    confirm_cost: bool = False
 
 
 LEADER_PROMPT = """你是任务编排器。把用户目标拆解为子任务 DAG，只输出 JSON 数组（不要围栏、不要解释）。
@@ -85,6 +91,8 @@ LEADER_PROMPT = """你是任务编排器。把用户目标拆解为子任务 DAG
 - 子任务数 ≤ {maxn}；无依赖的兄弟任务会被并行执行，有依赖写 deps
 - **互不依赖的子任务必须写 `deps: []`**：拆成单链会让一个任务超时把下游全部阻塞（实测 10 个任务串成链、名册 4 家 agent 只调到 1 家）。能并行的就不要串
 - 聚合/汇总类任务必须 deps 列出全部上游
+- **探索/检索/规划类子任务**：`role` 填 `research`、`model_class` 填 `cheap`（便宜档只用于信息收集/规划）；实现与修改类仍用 `implement`/`auto`
+- 汇总类子任务：`role` 填 `synthesize`、`model_class` 填 `strong`
 """
 
 #: 并行度闸门（2026-11-03 混排五缺陷 · 缺陷5）
@@ -1142,12 +1150,65 @@ async def _review_plan(goal: str, brief: str, items: List[dict]) -> dict:
     return {"ok": False, "error": last_err or "unknown", "issues": []}
 
 
-def _estimate_plan(goal: str, items: List[dict]) -> dict:
+#: 每任务 token 量级（本机实测：9 任务 run 6.87M / 7 任务 1.56M；这里取保守量级）。
+PLAN_TASK_TOKENS = {1: 120_000, 2: 250_000, 3: 500_000}
+#: 预估 token 超此阈值需显式 confirm_cost（env 可调；<=0 关闭闸门）。
+COST_GATE_TOKENS_DEFAULT = 400_000
+
+
+def _cost_gate_threshold() -> int:
+    try:
+        return int(os.getenv("TASK_COST_GATE_TOKENS", str(COST_GATE_TOKENS_DEFAULT)))
+    except (TypeError, ValueError):
+        return COST_GATE_TOKENS_DEFAULT
+
+
+def _estimate_plan(goal: str, items: List[dict], rounds: int = 1) -> dict:
     # 不按价格猜 credits：没有可靠单价时给区间不如写 unknown。tokens/minutes 只作量级提示。
-    tokens = len(goal) // 2 + 900 * len(items)
+    # 2026-12-16：旧的 900 tokens/任务 比本机实测低 2 个数量级（实测 223k~763k/任务），
+    # 成本闸门挂在假数字上等于没挂；改为按难度量级估算，并注明 confidence=low。
+    per = sum(PLAN_TASK_TOKENS.get(_clamp_difficulty(it.get("difficulty")),
+                                   PLAN_TASK_TOKENS[2]) for it in items)
+    factor = 1.0 + 0.5 * max(0, int(rounds or 1) - 1)
+    tokens = int((len(goal or "") // 2 + per) * factor)
     minutes = sum(_clamp_minutes(it.get("max_minutes")) or 2 for it in items)
     return {"tokens": tokens, "minutes": minutes, "credits": None,
-            "confidence": "low", "note": "credits 依赖实际路由与账本，启动后由回填给出"}
+            "confidence": "low",
+            "note": "按任务难度量级估算（非实测）；credits 依赖实际路由与账本，启动后由回填给出"}
+
+
+def _cost_gate(estimate: Optional[dict], confirm: bool = False) -> dict:
+    """成本闸门（纯函数）：预估 token 超阈值 ⇒ 非 dry_run 落库须 confirm_cost=true。"""
+    threshold = _cost_gate_threshold()
+    est = int((estimate or {}).get("tokens") or 0)
+    required = threshold > 0 and est > threshold
+    confirmed = bool(confirm) and required
+    msg = ""
+    if required and not confirm:
+        msg = ("预计 ~%d tokens 超过确认阈值 %d（TASK_COST_GATE_TOKENS）；"
+               "确认后重试并带 confirm_cost=true" % (est, threshold))
+    return {"threshold_tokens": threshold, "estimated_tokens": est,
+            "requires_confirm": required, "confirmed": confirmed, "message": msg}
+
+
+def _single_plan_items(goal: str, agent: str) -> List[dict]:
+    """单 agent 模式：目标直接成为 1 个任务（不拆解，不追加汇总）。"""
+    return [{"id": "t1", "task": goal, "title": _short_title(goal),
+             "agent_id": agent, "deps": [], "difficulty": 2,
+             "files": [], "role": "implement", "model_class": "auto"}]
+
+
+def _single_agent(body_default, pool_agents: List[str], known: set,
+                  fallback: str) -> str:
+    """单 agent 模式选执行者：显式默认 > 所选池首个 > 带工具环的常见执行者。"""
+    if body_default:
+        return body_default
+    if pool_agents:
+        return pool_agents[0]
+    for cand in ("claude-code", "codex", "dsh", "pi"):
+        if cand in known:
+            return cand
+    return fallback
 
 
 def _plan_doc(plan_id: str, goal: str, items: List[dict], *,
@@ -1169,7 +1230,7 @@ def _plan_doc(plan_id: str, goal: str, items: List[dict], *,
         #: 评审建议（**不拦启动**）。回写给下一轮 Leader 用，前端单独展示。
         "advisories": advisories or [],
         "review": review,
-        "estimate": _estimate_plan(goal, items),
+        "estimate": _estimate_plan(goal, items, rounds),
         "orchestration": {"max_concurrency": _tiers.MAX_CONCURRENCY,
                           "max_tasks": _tiers.MAX_TASKS, "rounds": rounds},
         "synthesis": synthesis,
@@ -1219,11 +1280,20 @@ async def decompose(body: DecomposeIn):
     context_block, context_meta = "", {}
     # 拆解阶段的取证：必须在分支**外**初始化 —— 客户端提交计划时走另一分支，
     # 留着在 else 里定义会让后面的 warnings.extend 直接 NameError。
+    if body.mode not in ("auto", "single"):
+        raise HTTPException(400, "mode 只支持 auto|single")
+    if body.mode == "single" and body.tasks is not None:
+        raise HTTPException(400, "mode=single 与 tasks 二选一（单任务模式不接收外部计划）")
     extract_notes: List[str] = []
     client_plan = body.tasks is not None
     if client_plan:
         items = body.tasks or []
         review = {"ok": False, "error": "客户端提交的计划，跳过评审", "issues": []}
+    elif body.mode == "single":
+        single_agent = _single_agent(body.default_agent, pool_agents, known, default)
+        items = _single_plan_items(body.goal, single_agent)
+        review = {"ok": True, "skipped": True, "issues": [],
+                  "note": "single 模式：单 agent 直接执行，不拆解、不评审"}
     else:
         if not llm.configured():
             raise HTTPException(503, "LLM 未配置，无法拆解")
@@ -1264,12 +1334,19 @@ async def decompose(body: DecomposeIn):
     #   · 之前（相对汇总节点）：串行化会改 deps，汇总节点的 deps 要按**串行化后的叶子**算，
     #     否则会 dep 到一个已经不是叶子的节点（冗余等待，且掩盖真正缺口）；
     #   · 之前（相对档位层）：叶子才钉最高档，档位层必须看到最终形态。
-    if client_plan:
+    if client_plan or body.mode == "single":
         items = _validate_dag(items, known, default, allowed,
                               default_verify_kind=body.verify_kind)
     items, file_note = serialize_file_overlaps(items)
     # 汇总节点在 try 之外补：它抛错是**我们的** bug，不该被报成「Leader 拆解失败」。
     items, synth = ensure_synthesis(items, default)
+    # 2026-12-16：Auto 拆解默认条数上限（COLLAB_MAX_TASKS，默认 4，含代码追加的汇总）。
+    # 客户端提交的计划（用户手改）不受此限，仍由 MAX_TASKS=12 兜底。
+    if not client_plan and body.mode != "single" and len(items) > _tiers.COLLAB_MAX_TASKS:
+        raise HTTPException(
+            400, "拆出 %d 个任务（含汇总）超过默认上限 %d（TASK_COLLAB_MAX_TASKS）；"
+                 "请减少任务数或调大 TASK_COLLAB_MAX_TASKS"
+                 % (len(items), _tiers.COLLAB_MAX_TASKS))
     # T-12：落库前最终形态再检孤儿叶子。_validate_dag 阶段多叶子合法（汇总还没补），
     # 只有到这里才能判定「谁被收口、谁是真孤儿」；手动/API 直落库（client_plan /
     # plan/run）与 LLM 拆解共用本入口，同一把尺。
@@ -1327,8 +1404,9 @@ async def decompose(body: DecomposeIn):
     # 2026-11-30：客户端提交的计划**也要评**（除非 plan_review=false）。旧实现在
     # `tasks` 非空时直接跳过 ⇒ 用户改完卡片无法重评审，闸门永远只能靠“再拆一次”清。
     if body.plan_review:
-        brief_for_review = _brief_text(body.goal, context_block, items, agent_note)
-        review = await _review_plan(body.goal, brief_for_review, items)
+        if body.mode != "single":
+            brief_for_review = _brief_text(body.goal, context_block, items, agent_note)
+            review = await _review_plan(body.goal, brief_for_review, items)
     # T-08 同模型标注（拆解 Leader 实际模型未回传 ⇒ leader=None；未评/未钉 judge=None）
     _annotate_reviewer_models(
         items, leader_model=None,
@@ -1367,6 +1445,9 @@ async def decompose(body: DecomposeIn):
                     par_note=par_note, rounds=rounds)
     if contract_note:
         doc["contract_fill"] = contract_note
+    doc["mode"] = body.mode
+    gate = _cost_gate(doc.get("estimate"), body.confirm_cost)
+    doc["cost_gate"] = gate
     # 预览也落一份 brief，方便用户/执行者核对；不落库、不产生 run。
     brief_path = _write_text(os.path.join(_work_root(), "plans", plan_id, "brief.md"), brief)
     doc["brief_path"] = brief_path
@@ -1375,6 +1456,9 @@ async def decompose(body: DecomposeIn):
         doc.update({"run_id": None, "running": False, "dry_run": True, "round": 1,
                     "note": "dry_run：只拆解未落库；确认后把 tasks 原样传回并 dry_run=false"})
         return doc
+
+    if gate["requires_confirm"] and not body.confirm_cost:
+        raise HTTPException(409, gate["message"])
 
     run_id = _create_run(body.goal, items, verify_kind=body.verify_kind,
                          budget_ms=body.budget_ms, budget_tokens=body.budget_tokens,
@@ -1428,6 +1512,7 @@ class PlanRunIn(BaseModel):
     default_agent: Optional[str] = None
     model: Optional[str] = None
     agents: Optional[List[str]] = None
+    confirm_cost: bool = False
 
 
 @router.post("/api/tasks/plan/run")
@@ -1437,4 +1522,5 @@ async def plan_run(body: PlanRunIn):
         goal=body.goal, tasks=body.tasks, verify_kind=body.verify_kind,
         budget_ms=body.budget_ms, budget_tokens=body.budget_tokens,
         rounds=body.rounds, auto_run=body.auto_run, default_agent=body.default_agent,
-        model=body.model, agents=body.agents, dry_run=False, plan_review=False))
+        model=body.model, agents=body.agents, dry_run=False, plan_review=False,
+        confirm_cost=body.confirm_cost))

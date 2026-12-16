@@ -241,7 +241,9 @@ class TestEnsureTaskColumnsRealDB(_TmpDB):
         # tasks.ensure_schema 不管这些观测列 ⇒ 第一次必须真的补出来
         added = r.ensure_task_columns()
         declared = [c for c, _ in r._TASK_COLUMNS_EXTRA]
-        self.assertEqual(sorted(added), sorted(declared))
+        # 2026-12-16：tokens_source 已进 tasks._TASK_COLUMNS，setUp 的 ensure_schema 先补了它。
+        expected = [c for c in declared if c != "tokens_source"]
+        self.assertEqual(sorted(added), sorted(expected))
         cols = {x["name"] for x in db.query("PRAGMA table_info(tasks)")}
         for c in declared:
             self.assertIn(c, cols, "缺列 %s" % c)

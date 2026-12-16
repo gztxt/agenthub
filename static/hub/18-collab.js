@@ -177,17 +177,29 @@ function cbTaskBodyFromUi() {
   var st = cbStateInit();
   var body = { goal: ($('taskGoal') || {}).value || '', auto_run: true };
   body.goal = String(body.goal).trim();
+  /* 2026-12-16（907 收益评估）：默认单 Agent；协同拆解需用户主动切换。 */
+  var modeEl = $('cbTaskMode');
+  var collab = !!(modeEl && modeEl.value === 'collab');
+  body.mode = collab ? 'auto' : 'single';
   if (cbAgentSel.length) {
-    body.agents = cbAgentSel.slice();
-    body.force_agents = true;
-    body.assign_mode = (($('cbMode') || {}).value === 'spread') ? 'spread' : 'auto';
+    if (collab) {
+      body.agents = cbAgentSel.slice();
+      body.force_agents = true;
+      body.assign_mode = (($('cbMode') || {}).value === 'spread') ? 'spread' : 'auto';
+    } else {
+      body.default_agent = cbAgentSel[0];
+    }
   }
-  var profile = ($('cbProfile') || {}).value || 'balanced';
-  var r = $('taskRounds');
-  var rounds = r && r.value ? parseInt(r.value, 10) : 1;
-  if (profile === 'fast') { body.plan_review = false; body.rounds = 1; }
-  else if (profile === 'deep') { body.plan_review = true; body.rounds = Math.max(2, rounds || 1); }
-  else { body.plan_review = true; body.rounds = rounds || 1; }
+  if (!collab) {
+    body.plan_review = false; body.rounds = 1;
+  } else {
+    var profile = ($('cbProfile') || {}).value || 'balanced';
+    var r = $('taskRounds');
+    var rounds = r && r.value ? parseInt(r.value, 10) : 1;
+    if (profile === 'fast') { body.plan_review = false; body.rounds = 1; }
+    else if (profile === 'deep') { body.plan_review = true; body.rounds = Math.max(2, rounds || 1); }
+    else { body.plan_review = true; body.rounds = rounds || 1; }
+  }
   var m = $('taskModel');
   if (m && m.value) body.model = m.value;
   var b = $('cbBudget');
@@ -324,6 +336,11 @@ function cbPlanMeta(d) {
     + (rev.ok === false ? '评审未完成' + (rev.error ? '：' + rev.error : '') : (rev.verdict || 'ok')) + '</span>';
   if (d.estimate && d.estimate.tokens) {
     html += '<span class="cb-badge">预估 ~' + d.estimate.tokens + ' tokens</span>';
+  }
+  if (d.cost_gate && d.cost_gate.requires_confirm) {
+    html += '<div class="cb-warn" style="flex-basis:100%"><div>· 成本闸门：预计 ~'
+      + cbEsc(d.cost_gate.estimated_tokens) + ' tokens 超过阈值 '
+      + cbEsc(d.cost_gate.threshold_tokens) + ' —— 确认启动时会再确认一次</div></div>';
   }
   /* 2026-11-30（用户令）：提醒未清零 / 评审未完成 ⇒ **不许启动**。
      这里把闸门写成可见的一句话（按钮 disabled 已在 cbEnableConfirm）。 */
@@ -464,6 +481,16 @@ async function cbConfirm() {
   body.tasks = st.plan.tasks;
   body.dry_run = false;
   body.auto_run = true;
+  /* 成本闸门（2026-12-16）：预估超阈值需显式确认，否则后端 plan/run 返回 409。 */
+  var gate = st.plan.cost_gate || {};
+  var confirmCost = false;
+  if (gate.requires_confirm) {
+    if (!window.confirm('预计 ~' + gate.estimated_tokens + ' tokens 超过确认阈值 '
+      + gate.threshold_tokens + '（单 Agent 成本更低）。确认启动？')) {
+      return toast('已取消启动（成本闸门）', 'warn');
+    }
+    confirmCost = true;
+  }
   var btn = $('btnDecompose');
   if (btn) { btn.disabled = true; btn.textContent = '启动中…'; }
   try {
@@ -472,7 +499,8 @@ async function cbConfirm() {
       body: JSON.stringify({
         goal: body.goal, tasks: body.tasks, verify_kind: 'nonempty',
         budget_tokens: body.budget_tokens, rounds: body.rounds || 1,
-        auto_run: true, model: body.model, agents: body.agents || null
+        auto_run: true, model: body.model, agents: body.agents || null,
+        confirm_cost: confirmCost
       })
     });
     st.run = d.run_id || null;
@@ -531,8 +559,11 @@ function cbRenderResult(sum, detail) {
     || tasks.find(function (t) { return t.role === 'synthesize'; });
   var synthText = sum.summary_text
     || (synth && (synth.output || synth.error)) || '';
-  var s = sum.success || {}, c = sum.cost || {}, f = sum.flash || {};
+  var s = sum.success || {}, c = sum.cost || {}, f = sum.flash || {}, tk = sum.tokens || {};
   var html = '<div style="padding:8px 12px">'
+    + '<span class="cb-badge">tokens ' + (tk.total || 0)
+    + (tk.estimated_tasks ? '（估算 ' + tk.estimated_tasks + '/' + (tk.tasks || 0) + '）' : '')
+    + (tk.unknown_tasks ? '（未知 ' + tk.unknown_tasks + '）' : '') + '</span> '
     + '<span class="cb-badge ok">成功 ' + (s.n || 0) + '</span> '
     + '<span class="cb-badge">机器验收 ' + (s.auto || 0) + '</span> '
     + '<span class="cb-badge">人工举证 ' + (s.manual || 0) + '</span> '

@@ -24,10 +24,17 @@ import verifier
 TASK_TIMEOUT_S = int(os.getenv("TASK_TIMEOUT_S", "600"))
 MAX_CONCURRENCY = 4
 MAX_TASKS = 12
-#: 告诉 Leader 的条数上限 = 硬上限 − 1：**留一格给代码追加的汇总节点**
-#: （`ensure_synthesis`）。不留这一格，Leader 顶满 12 条时多叶子就拿不到汇总，
+#: 拆解默认条数上限（2026-12-16：协同收益评估——多 agent 成本是单 agent 的
+#: 2–15×，默认收紧到 4；env `TASK_COLLAB_MAX_TASKS` 可调，硬上限仍是 MAX_TASKS）。
+try:
+    _collab_cap = int(os.getenv("TASK_COLLAB_MAX_TASKS", "4"))
+except (TypeError, ValueError):
+    _collab_cap = 4
+COLLAB_MAX_TASKS = max(2, min(MAX_TASKS, _collab_cap))
+#: 告诉 Leader 的条数上限 = 默认拆解上限 − 1：**留一格给代码追加的汇总节点**
+#: （`ensure_synthesis`）。不留这一格，Leader 顶满时多叶子就拿不到汇总，
 #: 又回到「全绿无结论」。这是结构性预留，不是保守取值。
-LEADER_MAXN = MAX_TASKS - 1
+LEADER_MAXN = COLLAB_MAX_TASKS - 1
 #: 调度循环步长（秒）。做成常量是为了让 L0 闸门能把它压到毫秒级（不起真等待）。
 LOOP_SLEEP_S = float(os.getenv("TASK_LOOP_SLEEP_S", "1.5"))
 

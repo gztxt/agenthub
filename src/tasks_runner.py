@@ -279,11 +279,13 @@ TOKENS_PER_CHAR = 4
 #: 本文件自建的三列。`tasks.py` 的 `_TASK_COLUMNS` 不属于本任务归属范围（并行改动会打架），
 #: 所以 ALTER 放在这里，由 `ensure_task_columns()` 幂等执行。
 #:   model_sent        —— 我们**实际下发**的 model（决议面）；`model` 保持既有契约=回包观测值
-#:   tokens_estimated  —— 1 = spent_tokens 是估算值；0 = 真值
+#:   tokens_estimated  —— 1 = spent_tokens 是估算值；0 = 真值（保留旧契约）
+#:   tokens_source     —— 三态：exact / estimated / unknown（超时·异常无回包=unknown）
 #:   last_fail_kind    —— 'timeout' 等失败种类；供降档决议读
 _TASK_COLUMNS_EXTRA = (
     ("model_sent", "TEXT"),
     ("tokens_estimated", "INTEGER DEFAULT 0"),
+    ("tokens_source", "TEXT"),
     ("last_fail_kind", "TEXT"),
     # 2026-11-21：模型不可用 → 自动换模型的记账面。
     #   models_tried   = 已试过的模型（JSON 数组），防止换到重复的坏模型；
@@ -592,16 +594,19 @@ def _first_usable_of(tier, catalog, checked) -> Optional[str]:
 def _estimate_tokens(prompt, response) -> int:
     """无 `usage` 时的 token 估算（可解释规则，不调用分词器）。
 
-    规则：`(len(prompt) + len(response)) // TOKENS_PER_CHAR`，最小 1。
-    依据：英文本约 4 字符/token，中文约 1~1.5 字/token；取 4 是**下界**，
-    宁可低估也不虚增成本口径。调用发生过就至少花 1 token，故下限为 1。
+    规则：CJK 字符按 1 字符 = 1 token（保守下界），非 CJK 字符按
+    `TOKENS_PER_CHAR`（4 字符/token）；两者相加，最小 1。
+    旧版把中文也按 4 字符/token ⇒ 中文任务低估约 4 倍（实测 36 任务里 14 个数
+    由估算而来，成本统计因此严重偏小）。仍是**下界**（不含工具调用/系统提示）。
     """
     text = "%s%s" % (prompt or "", response or "")
-    return max(1, len(text) // TOKENS_PER_CHAR)
+    cjk = sum(1 for ch in text if "\u3400" <= ch <= "\u9fff")
+    return max(1, cjk + (len(text) - cjk) // TOKENS_PER_CHAR)
 
 
 def _fix_retry_columns(run_id: str, task_id: str, exec_model, used_model,
-                       tokens_estimated: int = 0, last_fail_kind=None) -> None:
+                       tokens_estimated: int = 0, last_fail_kind=None,
+                       tokens_source: Optional[str] = None) -> None:
     """补两条**新增**观测列：`model_sent`=本次实际下发值、`tokens_estimated`（+可选 `last_fail_kind`）。
 
     ⚠ **不写 `model` 列**：那是既有契约（adapter 回包观测值）。2026-11-03 集成裁决：
@@ -615,6 +620,9 @@ def _fix_retry_columns(run_id: str, task_id: str, exec_model, used_model,
     if last_fail_kind is not None:
         sets.append("last_fail_kind=?")
         params.append(last_fail_kind)
+    src = tokens_source or ("estimated" if tokens_estimated else "exact")
+    sets.append("tokens_source=?")
+    params.append(src)
     params += [run_id, task_id]
     try:
         db.execute("UPDATE tasks SET " + ",".join(sets) + " WHERE run_id=? AND task_id=?",
@@ -1486,7 +1494,8 @@ async def _run_task(run_id: str, row: dict):
         # 本次耗时**累加**进 spent_ms（不是覆盖）——否则隐藏重试的耗时仍不进账，
         # 统计口径继续低估（本轮实测：表面 35.5s 的任务实际先吃满 600s）。
         dur_c = int((asyncio.get_event_loop().time() - t0) * 1000)
-        db.execute("UPDATE tasks SET spent_ms=COALESCE(spent_ms,0)+?,updated_at=?"
+        db.execute("UPDATE tasks SET spent_ms=COALESCE(spent_ms,0)+?,"
+                   "tokens_source='unknown',updated_at=?"
                    " WHERE run_id=? AND task_id=?",
                    (dur_c, _tiers._now(), run_id, row["task_id"]))
         _finish_file_snapshot(run_id, row, snap_ctx, force_status="cancelled")
@@ -1503,13 +1512,15 @@ async def _run_task(run_id: str, row: dict):
         if _tiers._schedule_exec_retry(run_id, row, _err, _err, int(row.get("attempts") or 0),
                                 row.get("agent_id") or "", exec_model,
                                 dur=_tout * 1000, used_model=exec_model):
-            _fix_retry_columns(run_id, row["task_id"], exec_model, None, 0, "timeout")
+            _fix_retry_columns(run_id, row["task_id"], exec_model, None, 0, "timeout",
+                               tokens_source="unknown")
             _finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
         set_task_status(run_id, row["task_id"], "failed", why="run_task:timeout",
                         sets=[("error=?", (_err,)), ("spent_ms=?", (_tout * 1000,)),
                               ("model=NULL", ()), ("model_sent=?", (exec_model,)),
-                              ("tokens_estimated=0", ()), ("last_fail_kind='timeout'", ()),
+                              ("tokens_estimated=0", ()), ("tokens_source='unknown'", ()),
+                              ("last_fail_kind='timeout'", ()),
                               ("finished_at=?", (_tiers._now(),)),
                               ("updated_at=?", (_tiers._now(),))])
         db.log_profile_event("task_exec", row["agent_id"], "fail", _tout * 1000,
@@ -1525,7 +1536,8 @@ async def _run_task(run_id: str, row: dict):
             _finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
         set_task_status(run_id, row["task_id"], "failed", why="run_task:exception",
-                        sets=[("error=?", (_err,)), ("finished_at=?", (_tiers._now(),)),
+                        sets=[("error=?", (_err,)), ("tokens_source='unknown'", ()),
+                              ("finished_at=?", (_tiers._now(),)),
                               ("updated_at=?", (_tiers._now(),))])
         _finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
 

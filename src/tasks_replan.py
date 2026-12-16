@@ -36,6 +36,7 @@ REPLAN_PROMPT = """你是任务编排器的**第二轮**。上一轮 DAG 的执�
 - agent_id 只能从这里选：{agents}；difficulty 取 1/2/3；model 可选（从 {models} 选）
 - 每项 task 必须以「重做：」或「补做：」开头，并写明针对上一轮的哪个 id
 - 子任务数 ≤ {maxn}；重拆只有这一轮，别假设还有下一次
+- 探索/检索/规划类子任务用 role=research、model_class=cheap；实现类用 implement/auto
 """
 
 
@@ -202,6 +203,10 @@ async def _replan_once(run_id: str, auto: bool = False,
     try:
         items = _dag._validate_dag(raw, known, default, allowed)
         items, synth = _dag.ensure_synthesis(items, default)
+        if len(items) > _tiers.COLLAB_MAX_TASKS:
+            raise HTTPException(
+                400, "重拆出 %d 个任务（含汇总）超过默认上限 %d（TASK_COLLAB_MAX_TASKS）"
+                     % (len(items), _tiers.COLLAB_MAX_TASKS))
     except HTTPException as e:
         db.execute("UPDATE task_runs SET stop_reason=? WHERE run_id=?",
                    ("replan_invalid: %s" % str(e.detail)[:150], run_id))

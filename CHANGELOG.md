@@ -33,6 +33,10 @@
   `profiles._panel_url()` 通过 `panel_key_env` 动态拼 `?k=`）；`/api/magpie/ui` 不再把回环地址
   改写成请求 Host。实测：`ss -ltn` 仅 `127.0.0.1:3430`，带 key 303 / 不带 key 401，
   `:3425/v1/models` 200。
+- **P1-5 补（重启后实测）**：dual-stack 监听下 IPv4 客户端在 `request.client.host` 是
+  IPv4-mapped IPv6（`::ffff:127.0.0.1`），`ip_address(...).is_loopback` 返回 False ⇒
+  `/api/magpie/ui` 对**本机**调用误判 403。`_loopback()` 改为先解 `ipv4_mapped` 再判；
+  L0 新增 `::ffff:127.0.0.1` 用例（`tests/test_magpie_security_l0.py`）。
 
 ### 三、P2（成本 / 保留期 / 性能）
 

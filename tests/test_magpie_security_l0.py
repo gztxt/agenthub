@@ -24,11 +24,11 @@ import api_magpie  # noqa: E402
 import profiles     # noqa: E402
 
 
-def _loopback_request() -> Request:
+def _loopback_request(host: str = "127.0.0.1") -> Request:
     return Request({
         "type": "http", "method": "GET", "path": "/api/magpie/ui",
         "headers": [], "query_string": b"",
-        "client": ("127.0.0.1", 12345),
+        "client": (host, 12345),
         "server": ("127.0.0.1", 3102),
         "scheme": "http",
         "url": "http://127.0.0.1:3102/api/magpie/ui",
@@ -55,6 +55,18 @@ class TestMagpieWebSecurity(unittest.TestCase):
             out = api_magpie.magpie_ui(_loopback_request(), view="library", tab=None)
         self.assertEqual(out["url"],
                          "http://127.0.0.1:3430/?k=k-test-only&view=library")
+        self.assertEqual(out["view"], "library")
+
+    def test_ipv4_mapped_loopback_is_loopback(self):
+        """dual-stack 监听下 IPv4 客户端是 ::ffff:127.0.0.1，不得被判非本机（403）。"""
+        self.assertTrue(api_magpie._loopback("127.0.0.1"))
+        self.assertTrue(api_magpie._loopback("::1"))
+        self.assertTrue(api_magpie._loopback("::ffff:127.0.0.1"))
+        self.assertTrue(api_magpie._loopback("localhost"))
+        self.assertFalse(api_magpie._loopback("192.0.2.10"))
+        with mock.patch.dict(os.environ, {"MAGPIE_WEB_KEY": "k-test-only"}, clear=False):
+            out = api_magpie.magpie_ui(_loopback_request("::ffff:127.0.0.1"),
+                                       view="library", tab=None)
         self.assertEqual(out["view"], "library")
 
     def test_panel_url_injects_key_at_runtime_only(self):

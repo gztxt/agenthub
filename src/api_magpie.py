@@ -41,10 +41,21 @@ VIEWS = {
 
 
 def _loopback(host: str) -> bool:
+    """回环来源判定。
+
+    dual-stack 监听（run_dualstack.py）下 IPv4 客户端在 `request.client.host` 里是
+    **IPv4-mapped IPv6**（`::ffff:127.0.0.1`），而 `ip_address(...).is_loopback` 对它
+    返回 False ⇒ 本机浏览器/脚本会被误判成非本机（403）。先解映射再判。
+    2026-12-17 重启后实测：urllib 打 127.0.0.1 到达服务端即 `::ffff:127.0.0.1`。
+    """
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
     except ValueError:
-        return host in ("localhost", "::1")
+        return host in ("localhost",)
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return ip.is_loopback
 
 
 def _web_base(request: Request) -> str:

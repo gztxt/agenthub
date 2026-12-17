@@ -53,6 +53,8 @@
   `EnvironmentFile=/home/gztxt/.config/magpie/agenthub-web.env` 注入（值与 `magpie.service` 同，
   未打印/未轮换；`deploy/agenthub.service` 只镜像路径不含密文）；`api_magpie._key()` 读环境变量，未配 503；`profiles._panel_url()` 按 `panel_key_env` 运行时拼 `?k=`；`/api/magpie/ui` 保持回环地址（不再改写成请求 Host）。
 - 实测：`web_keyed=303`、`web_nokey=401`、`3425/v1/models=200`；新增 `tests/test_magpie_security_l0.py`。
+- 重启后实测补充：dual-stack 下 IPv4 客户端呈现为 `::ffff:127.0.0.1`，原 `ip_address(host).is_loopback`
+  返回 False ⇒ `/api/magpie/ui` 对本机误判 403；已改为先解 `ipv4_mapped` 再判，并补 L0 用例。
 
 ### P2-1/2/3
 - **成本精确化**：`cost_backfill.match_task` 支持任务带 `caller_key_name`/`gateway_key_name`/`key_name` 时按账本 `caller_key_name` 过滤收敛（唯一 exact ⇒ `exact`；同 key 多条仍 `approx` + `key_matched`）。per-run key 注入需改 adapter 鉴权面（R1），本轮提供钩子不改共享配置。

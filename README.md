@@ -11,7 +11,7 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 > **版本历史见 [`CHANGELOG.md`](CHANGELOG.md)** —— 本文只讲「现在是什么、怎么用」，不讲「哪一版改了什么」。
 > 逐版本施工流水见 [`docs/HISTORY-features.md`](docs/HISTORY-features.md)。
 >
-> **口径**：数字取自 2026-12-17 运行实例（v0.13.250 / `ef08231`）。版本号、路由数、文件数随施工变动，
+> **口径**：数字取自 2026-12-17 运行实例（v0.13.251 / `1a8544c`）。版本号、路由数、文件数随施工变动，
 > **冲突时以 `src/`、`/health` 与当次实测为准**，不要照抄本文数字。
 
 ## 环境要求
@@ -318,7 +318,7 @@ POST /api/term/sessions  {agent_id, session_id?}   带 session_id 即续聊该�
 | `db_ok`                                              | SQLite 可读写                          | `false` 时写端点会级联失败               |
 | `term_sessions`                                      | 当前终端会话数                         | 重启前应等它归零，否则会杀到在跑的会话   |
 | `memory_backend.state`                               | 记忆后端探针（含延迟与凭据来源）       | `degraded` 时记忆检索降级，不影响主服务  |
-| `ccr_gateway.state`                                  | 模型网关探针                           | 异常时对话受影响，终端不受影响           |
+| `magpie_gateway.state`                               | 模型网关探针（magpie :3425）           | 异常时对话受影响，终端不受影响           |
 | `listen.listen_degraded`                             | 监听是否退化为单栈                     | `true` 通常是没走 `run_dualstack.py`     |
 
 最小核对脚本：

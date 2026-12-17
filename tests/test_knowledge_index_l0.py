@@ -95,9 +95,15 @@ class TestKnowledgeIndexResolves(unittest.TestCase):
         self.assertGreaterEqual(len(txt.splitlines()), 150)
 
     def test_readme_is_not_bloated_again(self):
-        """README 保持在「速查」量级。超过 200 行说明流水账又被搬回来了。"""
+        """README 保持在「速查 + 完整说明」量级。超过 500 行说明流水账又被搬回来了。
+
+        2026-12-17 改判（用户裁定）：README 承载完整使用说明（定位 / 分层 / 功能模块 /
+        接口分组 / 运维判据），原阈值 < 200 会把「详细说明」误判成「逐版本流水账」。
+        上限放宽到 500 行，只拦「流水账被搬回 README」这一种回退；逐版本流水仍归
+        CHANGELOG.md 与 docs/HISTORY-features.md。
+        """
         n = len((REPO / "README.md").read_text(encoding="utf-8").splitlines())
-        self.assertLess(n, 200, "README %d 行 —— 逐版本流水账被搬回来了？" % n)
+        self.assertLess(n, 500, "README %d 行 —— 逐版本流水账被搬回来了？" % n)
 
     def test_python_version_requirement_stated(self):
         """外部评估说对的一条：README 没写 Python 版本要求。"""

@@ -309,7 +309,8 @@ class CApplyWritesWithBackup(_HomeFixture):
         modelcfg.apply_model("pi", "new/model-z")
         s = json.loads(self._read(".pi/agent/settings.json"))
         self.assertEqual(s["defaultModel"], "new/model-z")
-        self.assertEqual(s["defaultProvider"], modelcfg.PI_CCR_PROVIDER)
+        # 2026-12-17：按 models.json 里实际存在的 provider 键写（夹具是旧名 ccr-free）
+        self.assertEqual(s["defaultProvider"], "ccr-free")
         m = json.loads(self._read(".pi/agent/models.json"))
         ids = [x["id"] for x in m["providers"]["ccr-free"]["models"]]
         self.assertIn("new/model-z", ids, "pi 只认清单内的模型 id，缺了必须补")
@@ -371,7 +372,7 @@ class CApplyWritesWithBackup(_HomeFixture):
         modelcfg.apply_model("hermes", "new/model-z")
         text = self._read(".hermes/config.yaml")
         self.assertIn("default: new/model-z", text)
-        self.assertIn("provider: ccr-free", text)
+        self.assertIn("provider: magpie", text)
         self.assertIn("- hermes-cli", text, "toolsets 块在 model 块外，不许被写坏")
 
     def test_hub_side_model_stored_and_injected(self):

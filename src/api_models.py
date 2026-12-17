@@ -191,27 +191,14 @@ async def list_models(agent_id: Optional[str] = None,
                         data = await r.json()
                         out = data.get("data") or []
                         shaped = _shape_models(out, adapter_id, _names)
-                        # 比对 SQLite 配置数：明显偏少 ⇒ 并把 SQLite 条目补进来
-                        fb, fb_err = await asyncio.to_thread(_fallback_catalog)
-                        if fb.get("count", 0) and shaped.get("count", 0) < fb["count"] * 0.8:
-                            merged = _merge_catalog(shaped, fb)
-                            return {**merged, "note":
-                                    f"网关返回 {shaped.get('count', 0)} 条，配置里 {fb['count']} 条；"
-                                    f"已与 config.sqlite 合并兜底（共 {merged['count']} 条；"
-                                    f"CCR 模型缓存刷新失败时会发生）"}
+                        # 2026-12-17：CCR 已退役，不再用 config.sqlite 的旧清单合并/兜底
+                        # （74 条只与网关 80 条重合 3 条 ⇒ 会把 71 条死模型并进下拉）。
                         return shaped
                     else:
-                        # 非 200：先试 SQLite 兜底，再报错
-                        fb, _fe = await asyncio.to_thread(_fallback_catalog)
-                        if fb.get("count", 0):
-                            return {**fb, "note": f"网关 HTTP {r.status}，已用 config.sqlite 兜底"}
-                        # 非 200 也要带 error，否则会被缓存层当成「成功但清单为空」
+                        # 非 200 不带 sqlite 旧清单；必须带 error，否则会被缓存层当成功缓存
                         return {**_shape_models([], adapter_id, _names),
                                 "error": "上游返回 HTTP %d" % r.status}
         except Exception as e:  # noqa: BLE001 —— 语义与改前逐字一致：不抛，回 error 键
-            fb, _fe = await asyncio.to_thread(_fallback_catalog)
-            if fb.get("count", 0):
-                return {**fb, "note": f"网关异常（{str(e)[:80]}），已用 config.sqlite 兜底"}
             return {"models": [], "groups": {}, "error": str(e)[:200]}
         return _shape_models(out, adapter_id, _names)
 

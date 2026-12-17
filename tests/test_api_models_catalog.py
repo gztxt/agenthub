@@ -46,25 +46,32 @@ class MergeCatalog(unittest.TestCase):
 
 
 class FetchCatalogUnion(unittest.TestCase):
-    """modelcfg._fetch_catalog_ids 的兜底分支：并集 + 空网关也兜底。"""
+    """2026-12-17：CCR 退役后不再用 config.sqlite 兜底（会把 71 条死模型并进来）。"""
 
-    def test_incomplete_gateway_merges_sqlite_instead_of_replacing(self):
+    def test_incomplete_gateway_does_not_merge_sqlite(self):
         sqlite = {"alibaba/a", "alibaba/b", "alibaba/c", "alibaba/d"}
         with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
                                return_value=(sqlite, "")), \
              mock.patch("urllib.request.urlopen", return_value=_resp(["商汤/x"])):
             ids, names, contexts, err = modelcfg._fetch_catalog_ids()
-        self.assertIn("商汤/x", ids, "网关独有的 ID 不许被兜底挤掉")
-        self.assertTrue(sqlite.issubset(ids), "SQLite 条目必须补齐")
-        self.assertIn("merged sqlite fallback", err)
+        self.assertEqual(ids, {"商汤/x"}, "只认网关实时清单，sqlite 旧清单不得并入")
+        self.assertEqual(err, "")
 
-    def test_empty_gateway_falls_back_to_sqlite(self):
+    def test_empty_gateway_reports_empty_not_sqlite(self):
         with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
                                return_value=({"alibaba/a"}, "")), \
              mock.patch("urllib.request.urlopen", return_value=_resp([])):
             ids, names, contexts, err = modelcfg._fetch_catalog_ids()
-        self.assertEqual(ids, {"alibaba/a"})
-        self.assertIn("sqlite fallback", err)
+        self.assertEqual(ids, set(), "网关空 ⇒ 空，不得拿旧配置冒充")
+        self.assertIn("gateway returned empty", err)
+
+    def test_gateway_down_reports_error_not_sqlite(self):
+        with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
+                               return_value=({"alibaba/a"}, "")), \
+             mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
+            ids, names, contexts, err = modelcfg._fetch_catalog_ids()
+        self.assertEqual(ids, set())
+        self.assertIn("OSError", err)
 
     def test_complete_gateway_returns_api_ids_untouched(self):
         sqlite = {"alibaba/a", "alibaba/b"}

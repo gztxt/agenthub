@@ -286,34 +286,15 @@ def _fetch_catalog_ids() -> Tuple[set, dict, dict, str]:
             nm = _clean_display_name(m.get("display_name"))
             if mid and nm:
                 names[mid] = nm
-        # 兜底：/v1/models 返回 0 条或明显少于配置时，用 SQLite 补全（SQLite 无名字）
-        sqlite_ids, sqlite_err = _fetch_catalog_from_sqlite()
-        sqlite_ids = _drop_known_dead(sqlite_ids)
+        # 2026-12-17：CCR 已退役，config.sqlite 里是过时的旧清单（74 条只与网关 80 条重合 3 条），
+        # 再当兜底会把 71 条死模型并进来（catalog 151）。只认网关实时 /v1/models；
+        # 网关空/异常 ⇒ 如实报错（checked=False，同步侧跳过），不得拿旧配置冒充。
         contexts = _catalog_contexts()
         if not api_ids:
-            # 网关 0 条：SQLite 有就整份用它，没有才如实报"取不到"
-            if sqlite_ids:
-                return sqlite_ids, {}, contexts, (f"gateway returned empty; sqlite fallback "
-                                                 f"({len(sqlite_ids)})")
-            return set(), {}, contexts, ("gateway returned empty"
-                                         + (f"; {sqlite_err}" if sqlite_err else ""))
-        if not sqlite_ids:
-            return api_ids, names, contexts, ""
-        # 命中 80%+ 算正常；否则视为不完整，与 SQLite **取并集**补全。
-        # ⚠ 必须并集而不是替换：网关清单里有 SQLite 配置里没有的条目（实测 2026-11-04
-        # `商汤/*` 7 条来自网关动态配置），替换会让这些模型从设置页下拉里消失。
-        hit_ratio = len(api_ids & sqlite_ids) / len(sqlite_ids) if sqlite_ids else 0
-        if hit_ratio < 0.8:
-            merged = api_ids | sqlite_ids
-            return merged, names, contexts, (
-                f"gateway incomplete ({len(api_ids)}/{len(sqlite_ids)}, "
-                f"ratio={hit_ratio:.2f}, merged sqlite fallback → {len(merged)})")
+            return set(), {}, contexts, "gateway returned empty"
         return api_ids, names, contexts, ""
     except Exception as e:  # noqa: BLE001 —— 取不到只影响判断，不许打断设置页
-        # 异常时退到 SQLite（兜底没有 display_name，dsh 侧回退写 id）
-        ids, err = _fetch_catalog_from_sqlite()
-        ids = _drop_known_dead(ids)
-        return ids, {}, _catalog_contexts(), (err or f"{type(e).__name__}: {e}")
+        return set(), {}, _catalog_contexts(), f"{type(e).__name__}: {e}"
 
 
 def catalog_ids(force: bool = False) -> dict:

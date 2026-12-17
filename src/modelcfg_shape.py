@@ -100,12 +100,30 @@ NATIVE_MODELS: Dict[str, List[str]] = {
     "qoder": ["Qwen3.8-Max", "Qwen3.8-Flash"],
 }
 
-#: pi 走 CCR 时用的 provider（~/.pi/agent/models.json 里 baseUrl = CCR 的那个）
-PI_CCR_PROVIDER = "ccr-free"
+#: pi 走网关时用的 provider（~/.pi/agent/models.json 里 baseUrl = :3425 的那个）
+# 2026-12-17：CCR 退役后本机 provider 键已改名 ccr-free → magpie；旧名只在老夹具里出现，
+# 用 pi_provider_key() 按文件实际键自适应，避免再写错键静默失败。
+PI_CCR_PROVIDER = "magpie"
 #: grok 的命名 profile 键（[model.<key>] + [models].default 指向它）
 GROK_PROFILE_KEY = "ccr-hub"
-#: hermes 走 CCR 的 provider 名（config.yaml 顶层 model.provider）
-HERMES_CCR_PROVIDER = "ccr-free"
+#: hermes 走网关的 provider 名（config.yaml 顶层 model.provider）
+HERMES_CCR_PROVIDER = "magpie"
+
+
+def pi_provider_key(models_obj) -> str:
+    """~/.pi/agent/models.json 里网关 provider 的**实际键名**（magpie 新键优先）。
+
+    2026-12-17：hub 的同步/写手原写死 ccr-free，而生产 models.json 已改名 magpie
+    ⇒ `_pi_sync_models` 每轮返回 "models.json 无 providers.ccr-free"、pi 目录不再
+    随网关更新。夹具仍是 ccr-free，所以按文件里真实存在的键取值，两者都兼容。
+    """
+    provs = models_obj.get("providers") if isinstance(models_obj, dict) else None
+    if isinstance(provs, dict):
+        if PI_CCR_PROVIDER in provs:
+            return PI_CCR_PROVIDER
+        if "ccr-free" in provs:
+            return "ccr-free"
+    return PI_CCR_PROVIDER
 
 
 class ModelCfgError(Exception):

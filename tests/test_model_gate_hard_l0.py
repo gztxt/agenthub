@@ -164,8 +164,8 @@ class TestFallbackDoesNotResurrectDead(unittest.TestCase):
             {"agnes/agnes-2.5-flash", "alibaba/y", "minimax-m3:free"})
         self.assertEqual(got, {"alibaba/y"})
 
-    def test_fetch_catalog_ids_sqlite_union_filters_dead(self):
-        """modelcfg 清单兜底同源点：网关截断时 sqlite 并集补活 ID、滤死 ID。"""
+    def test_fetch_catalog_ids_ignores_retired_sqlite(self):
+        """CCR 退役后：网关清单是唯一真源，config.sqlite 旧条目不得借兜底复活。"""
         def _resp(ids):
             r = mock.MagicMock()
             r.read.return_value = json.dumps({"data": [{"id": i} for i in ids]}).encode()
@@ -178,9 +178,8 @@ class TestFallbackDoesNotResurrectDead(unittest.TestCase):
                 mock.patch.object(modelcfg, "_catalog_contexts", return_value={}), \
                 mock.patch("urllib.request.urlopen", return_value=_resp(["alibaba/a"])):
             ids, _names, _ctx, err = modelcfg._fetch_catalog_ids()
-        self.assertEqual(ids, {"alibaba/a", "alibaba/b"},
-                         "截断漏掉的在册 ID 照补，已下线 agnes 不许借兜底复活进清单")
-        self.assertTrue(err, "走的是截断并集分支，err 须留痕")
+        self.assertEqual(ids, {"alibaba/a"}, "sqlite 旧清单一律不并，已下线模型也不得复活")
+        self.assertEqual(err, "")
 
     def test_fallback_catalog_producer_filters_dead(self):
         """生产者点：_fallback_catalog 本身就不吐登记表死 ID。"""

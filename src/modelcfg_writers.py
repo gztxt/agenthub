@@ -603,7 +603,14 @@ def _pi_write(model: str):
     out = []
     text = _read_text(sp)
     changes = []
-    pairs = [("defaultModel", model), ("defaultProvider", PI_CCR_PROVIDER)]
+    # 2026-12-17：按 models.json 里真实的 provider 键落笔（生产是 magpie，夹具是 ccr-free）
+    pkey = PI_CCR_PROVIDER
+    if mp.exists():
+        try:
+            pkey = pi_provider_key(json.loads(_read_text(mp)))
+        except (json.JSONDecodeError, OSError):
+            pkey = PI_CCR_PROVIDER
+    pairs = [("defaultModel", model), ("defaultProvider", pkey)]
     # v0.13.181：定点替换优先（settings.json 未改动字节一律保留）
     new, olds = _json_set_many(text, [((k,), v) for k, v in pairs])
     if new is not None:
@@ -618,7 +625,7 @@ def _pi_write(model: str):
             changes.append({"where": f"settings.json:{k}", "from": old, "to": v, "op": "set"})
         stext = json.dumps(s, ensure_ascii=False, indent=2) + "\n"
     # 白名单里必须有它，否则 pi 取 scopedModels[0]（见 _pi_enabled_merge 的判据）
-    stext, ch3 = _pi_enabled_merge(stext, add=[f"{PI_CCR_PROVIDER}/{model}"])
+    stext, ch3 = _pi_enabled_merge(stext, add=[f"{pkey}/{model}"])
     if ch3:
         changes.append(ch3)
     out.append((sp, stext, changes))
@@ -626,13 +633,13 @@ def _pi_write(model: str):
     if mp.exists():
         mtext = _read_text(mp)
         m = json.loads(mtext)
-        prov = (m.get("providers") or {}).get(PI_CCR_PROVIDER)
+        prov = (m.get("providers") or {}).get(pkey)
         ch2: List[dict] = []
         if prov is None:
             prov = {"api": "openai-completions", "baseUrl": "http://127.0.0.1:3425/v1",
                     "apiKey": _api_key(), "models": []}
-            m.setdefault("providers", {})[PI_CCR_PROVIDER] = prov
-            ch2.append({"where": f"models.json:providers.{PI_CCR_PROVIDER}", "from": "",
+            m.setdefault("providers", {})[pkey] = prov
+            ch2.append({"where": f"models.json:providers.{pkey}", "from": "",
                         "to": "新建 provider（magpie :3425/v1）", "op": "add-section"})
             ids = []
         else:
@@ -642,13 +649,13 @@ def _pi_write(model: str):
             # 不带 contextWindow 会被 pi 静默兜底成 128000（pi-web 回显 128k）
             entry.update(_pi_model_specs(model, m))
             prov.setdefault("models", []).append(entry)
-            ch2.append({"where": f"models.json:providers.{PI_CCR_PROVIDER}.models",
+            ch2.append({"where": f"models.json:providers.{pkey}.models",
                         "from": f"{len(ids)} 条", "to": f"{len(ids) + 1} 条（+ {model}）", "op": "add-key"})
             # 追加走定点插入（只插新元素，160+ 行原样不动）；provider 是新建的
             # 或形状不认识时回落整份重写。
             try:
                 out.append((mp, jsonspan.append_object(
-                    mtext, ("providers", PI_CCR_PROVIDER, "models"), entry), ch2))
+                    mtext, ("providers", pkey, "models"), entry), ch2))
                 ch2_done = True
             except (KeyError, jsonspan.JsonSpanError):
                 ch2_done = False
@@ -692,9 +699,10 @@ def _pi_sync_models(ids, names=None, contexts=None) -> dict:
         return res
     try:
         m = json.loads(_read_text(mp))
-        prov = (m.get("providers") or {}).get(PI_CCR_PROVIDER)
+        pkey = pi_provider_key(m)
+        prov = (m.get("providers") or {}).get(pkey)
         if not isinstance(prov, dict):
-            res.update(ok=False, error=f"models.json 无 providers.{PI_CCR_PROVIDER}")
+            res.update(ok=False, error=f"models.json 无 providers.{pkey}")
             return res
         old = [x for x in (prov.get("models") or []) if isinstance(x, dict)]
         old_ids = [str(x.get("id") or "") for x in old]
@@ -711,7 +719,9 @@ def _pi_sync_models(ids, names=None, contexts=None) -> dict:
             if mid in want_set:
                 nm = (names or {}).get(mid)
                 ctx = (contexts or {}).get(mid)
-                if nm and e.get("name") != nm:
+                # 2026-12-17：已有展示名（magpie 写的「模型 · 厂商」）不覆盖，避免与 magpie
+                # 同步互相覆盖成每 10 分钟重写；仅在无名字/回退成 id 时才填。
+                if nm and (not e.get("name") or e.get("name") == mid):
                     e["name"] = nm
                 if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0 \
                         and e.get("contextWindow") != ctx:
@@ -750,14 +760,14 @@ def _pi_sync_models(ids, names=None, contexts=None) -> dict:
         # 白名单同步：CCR 模型要出现在 pi-web 下拉里，且默认模型在册才生效
         if sp.exists():
             stext = _read_text(sp)
-            adds = [f"{PI_CCR_PROVIDER}/{x}" for x in sorted(want)]
+            adds = [f"{pkey}/{x}" for x in sorted(want)]
             drops = []
             if allow_remove:
                 try:
                     _en = json.loads(stext).get("enabledModels") or []
                 except json.JSONDecodeError:
                     _en = []
-                prefix = PI_CCR_PROVIDER + "/"
+                prefix = pkey + "/"
                 drops = [str(r) for r in _en if isinstance(r, str)
                          and r.startswith(prefix) and r[len(prefix):] not in want_set]
             stext2, ch = _pi_enabled_merge(stext, add=adds, drop=drops)

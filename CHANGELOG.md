@@ -50,6 +50,8 @@
   codex（`MAGPIE_RUN_KEY` + `-c model_providers.magpie.env_key=...`）、dsh
   （`MAGPIE_GATEWAY_KEY`）。pi 仅 `--api-key` 生效（env 不采纳）故不在清单；签发失败不阻断派发。
   key 只进子进程 env（codex argv 只带变量名），TTL 到期自动失效。
+  实机走完整 adapter 路径各跑一次：claude-code/codex/dsh 均成功，usage 的
+  `caller_key_name` 分别命中对应 `hub-task-*` 名字（codex 1 行、claude 1 行、dsh 2 行）。
 - **P2-2 magpie 保留期**：`gatewayKeepDays 30`、`gatewayKeepMB 2048`（原 `-1` 无上限）。
 - **P2-3 配额闸门性能**：`magpie_client.recent_failures()` 改尾读 `usage.jsonl` 最后 2MB
   （`MAGPIE_ERR_TAIL_BYTES` 可调），不再每 30s 全量读 21MB 账本；截断半行丢弃、时间窗过滤不变。
@@ -60,8 +62,8 @@
 pytest 相关 14 文件（含新增 test_skill_magpie_delegate_l0 / test_mcp_magpie_boundary_l0 /
 test_magpie_security_l0）  322 passed, 15 subtests passed
 pytest cost/interop/plan   42 passed
-全量 L0：ran=5023 skipped=0 failures=0 errors=0，validity=pass
-收集器对账：unittest=5103 = pytest=5103（235.9s）
+全量 L0：ran=5035 skipped=0 failures=0 errors=0，validity=pass
+收集器对账：unittest=5115 = pytest=5115（232.7s）
 ```
 
 前端：`scripts/build_hubjs.sh` 重建 `static/hub.js`（14,024 行，md5 `bbbcbe8c`）。

@@ -77,7 +77,7 @@
   `daemon-reload`（新增 0600 `EnvironmentFile`，`deploy/agenthub.service` 镜像），但 hub 进程在
   本会话 cgroup 内且有活终端（`term_sessions=1`），按军规**未重启**，新代码待下次
   `term_sessions=0` 时执行 `bash scripts/hub-restart.sh --reason "v0.13.251 magpie 融合"` 后生效。
-- L0：`ran=5023 skipped=0 failures=0 errors=0`（validity=pass，收集器 5103=5103）；
+- L0：`ran=5035 skipped=0 failures=0 errors=0`（validity=pass，收集器 5115=5115）；
   L1 host：`ran=79 skipped=1 failures=0 errors=0`。
 
 ## 4. 回滚

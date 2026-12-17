@@ -240,7 +240,11 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.250"   # 2026-12-17 跟上 main.py（协同 A/B 修复批）
+    CURRENT_VERSION = "0.13.251"   # 2026-12-17 跟上 main.py（agenthub × magpie 统一融合）
+    #: v0.13.251：本轮改的是「agenthub × magpie 数据源/写者/边界/安全/成本」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.251"] = (
+        "magpie_usage", "library_skill_set_agents", "magpie_gateway",
+        "MAGPIE_WEB_KEY", "caller_key_name")
     #: v0.13.250：本轮改的是「协同护栏接线」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.250"] = (
         "_hb_prev", "task_run_budgets", "submitted", "reads", "deadline")

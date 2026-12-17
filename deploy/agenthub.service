@@ -36,6 +36,8 @@ Environment=HUB_CATALOG=1
 Environment=CHAIN_JUDGE=1
 # 2026-11-29 用户令 B1：agent 模型配置唯一写者为 magpie（jcode 第二字段白名单例外，
 # 由 hub 补写）。放在 unit 而非 .env：L0 测试跑仓库 .env，写在这里不会改变测试口径。
+# 2026-12-17：magpie web 页面 key 经 0600 EnvironmentFile 注入（镜像生产 unit，不含密文）。
+EnvironmentFile=/home/gztxt/.config/magpie/agenthub-web.env
 Environment=MODELCFG_WRITER=magpie
 # 注意：.env 由应用自身加载（src/config.py 覆盖模式），此处不重复注入，避免双份真值
 Restart=always

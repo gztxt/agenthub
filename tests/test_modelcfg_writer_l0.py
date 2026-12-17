@@ -9,9 +9,11 @@ codex 与 pi 是**双写者**：谁后写谁生效，两边日志都「成功」
 
 判据：
 1. `MODELCFG_WRITER` 默认 `hub` ⇒ 一个字节的行为都不能变；
-2. `=magpie` 时只对 magpie 认得的 agent 走代理，其余仍走 hub；
+2. `=magpie` 时对 magpie 可写名单（9 家）走代理，其余（qoder/cursor/omp/kimi）仍走 hub；
 3. magpie 返回成功但**文件里读不到**新值 ⇒ 判失败（不信它自己的自述）；
-4. 记账失败不许反过来报「设置失败」——文件已经改了，报错会让人重复点。
+4. 记账失败不许反过来报「设置失败」——文件已经改了，报错会让人重复点；
+5. CLI 参数必须带 `magpie/` 包装（temp HOME 实测裸 ID 会被 magpie 视为 agent 自带 provider）；
+6. 回读比较容忍 `[1m]` 上下文后缀与清单型 `catalog_ids`。
 """
 import os
 import pathlib
@@ -41,11 +43,12 @@ class TestWriterRouting(unittest.TestCase):
                 mock.patch.object(modelcfg, "catalog_ids", return_value={"checked": False}), \
                 mock.patch.object(modelcfg, "_spec_or_raise",
                                   side_effect=AssertionError("不该走 hub 写手")):
-            # 在名单里的 agent：委派成功
+            # 在名单里的 agent：委派成功（含本轮新收编的 hermes）
             self.assertEqual(modelcfg.apply_model("pi", "x/y")["writer"], "magpie")
-            # 不在名单里：必须回落到原路径（这里用异常标记证明它确实没走代理）
+            self.assertEqual(modelcfg.apply_model("hermes", "x/y")["writer"], "magpie")
+            # 不在名单里（qoder：native 名，magpie 写面形状不同）：必须回落到原路径
             with self.assertRaises(AssertionError):
-                modelcfg.apply_model("cursor", "x/y")
+                modelcfg.apply_model("qoder", "x/y")
 
 
 class TestApplyViaMagpie(unittest.TestCase):
@@ -54,7 +57,7 @@ class TestApplyViaMagpie(unittest.TestCase):
 
     def test_success_verifies_and_books(self):
         cp = mock.Mock(returncode=0, stdout="", stderr="")
-        with mock.patch("subprocess.run", return_value=cp), \
+        with mock.patch("subprocess.run", return_value=cp) as run, \
                 mock.patch.object(modelcfg, "_spec_or_raise", return_value=self._spec("new/m")), \
                 mock.patch.object(modelcfg, "set_hub_model") as setter, \
                 mock.patch.object(modelcfg, "_record_write") as rec, \
@@ -62,8 +65,34 @@ class TestApplyViaMagpie(unittest.TestCase):
             out = modelcfg._apply_via_magpie("pi", "new/m")
         self.assertTrue(out["verified"])
         self.assertEqual(out["bookkeeping_error"], "")
+        self.assertEqual(run.call_args[0][0][-1], "magpie/new/m",
+                         "裸 ID 会被 magpie 当成 agent 自带 provider；必须带 magpie/ 前缀")
         setter.assert_called_once_with("pi", "new/m")
         rec.assert_called_once()
+
+    def test_readback_tolerates_context_suffix(self):
+        cp = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch("subprocess.run", return_value=cp), \
+                mock.patch.object(modelcfg, "_spec_or_raise",
+                                  return_value=self._spec("workbuddy/x[1m]")), \
+                mock.patch.object(modelcfg, "set_hub_model"), \
+                mock.patch.object(modelcfg, "_record_write"), \
+                mock.patch.object(modelcfg, "terminal_argv", return_value=[]):
+            out = modelcfg._apply_via_magpie("claude", "workbuddy/x")
+        self.assertTrue(out["verified"], "[1m] 后缀等价，不应误判回读失败")
+
+    def test_readback_accepts_catalog_ids_reader(self):
+        cp = mock.Mock(returncode=0, stdout="", stderr="")
+        spec = {"read": lambda: {"current": "group/other",
+                                 "catalog_ids": ["group/other", "workbuddy/x"]},
+                "write": lambda m: []}
+        with mock.patch("subprocess.run", return_value=cp), \
+                mock.patch.object(modelcfg, "_spec_or_raise", return_value=spec), \
+                mock.patch.object(modelcfg, "set_hub_model"), \
+                mock.patch.object(modelcfg, "_record_write"), \
+                mock.patch.object(modelcfg, "terminal_argv", return_value=[]):
+            out = modelcfg._apply_via_magpie("codebuddy", "workbuddy/x")
+        self.assertTrue(out["verified"], "清单型落点（codebuddy）以 catalog_ids 含目标为准")
 
     def test_nonzero_rc_is_502(self):
         cp = mock.Mock(returncode=3, stdout="", stderr="bad model")

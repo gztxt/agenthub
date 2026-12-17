@@ -1,72 +1,30 @@
 # -*- coding: utf-8 -*-
-"""modelcalls 模型调用计量的 L0 测试（空 HOME、不连网、**不碰真 CCR 账本**）。
+"""modelcalls 模型调用计量的 L0 测试（空 HOME、不连网、**不碰生产账本**）。
 
 两组口径分别钉住：
   A. `record()` / `model_call_logs` —— agenthub 自身 manager LLM 调用的
      append-only 明细（成功/失败两态、token 缺失补 0 不丢行、未知场景落 other）。
-  B. `overview()` —— 设置页「模型计量」的**全 agent 用量**报表，数据源是 CCR
-     `usage_events`（经 `CCR_USAGE_DB` 注入临时账本），**不是** A 那张表。
-     钉住：按模型/来源聚合、时间窗、fail-closed 带 note 不静默 0、`recent()` 明细。
+  B. `overview()` / `recent()` —— 设置页「模型计量」的**全 agent 用量**报表，
+     数据源是 magpie 用量账本（`magpie_client.usage_rows()` → `magpie usage --csv`），
+     经 `magpie_usage` 纯聚合。B 组用 mock 提供 CSV 形态行，不启动 magpie 子进程。
+     钉住：按模型/来源聚合、时间窗、fail-closed 带 note 不静默 0、按天明细。
 
-2026-11-07 改判：原实现 overview 读 A 的空表 ⇒ 页面恒 0 行。B 组就是防止
-「再接回空表」的回归闸门（同 AGENTS.md 第 11 条反例）。
+2026-12-17 改判：CCR 已退役（账本停在 2026-11-17），全量计量改读 magpie 账本。
 """
 import os
-import sqlite3
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-# 2026-11-07：删掉模块级 `os.environ["HOME"] = tempfile.mkdtemp()`。
-# 本模块与 HOME 无关（只用 db），但那行在 **import 期**改全局环境：
-# unittest discover 会先把所有模块导入完再跑用例 ⇒ L1 的
-# test_hublog.test_real_systemd_unit_exists 随后读到假 HOME，报「真单元不存在」。
-# 需要隔离 HOME 的用例请在自己的 setUp 里改并还原。
 
 import db  # noqa: E402
+import magpie_client  # noqa: E402
+import magpie_usage  # noqa: E402
 import modelcalls  # noqa: E402
-import usage_ledger  # noqa: E402
-
-
-_LEDGER_DDL = """CREATE TABLE usage_events(
-    id INTEGER PRIMARY KEY, created_at TEXT, request_id TEXT, client TEXT,
-    method TEXT, path TEXT, model TEXT, logical_model TEXT, provider TEXT,
-    credential_id TEXT, status_code INTEGER, duration_ms INTEGER,
-    input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
-    cache_write_tokens INTEGER, total_tokens INTEGER, cost_usd REAL,
-    cost_source TEXT)"""
-
-
-def _iso_z(dt):
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-
-
-def _mk_ledger(rows=()):
-    """造临时 CCR 账本。rows = [(model, client, tin, tout, duration_ms, minutes_ago)]。
-
-    结构只取 `usage_ledger.summary()`/`recent()` 真正读的列；通过 `CCR_USAGE_DB`
-    覆盖点注入（`db_path()` 每次读 env），**绝不连生产账本**。
-    """
-    fd, p = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
-    conn = sqlite3.connect(p)
-    conn.execute(_LEDGER_DDL)
-    now = datetime.now(timezone.utc)
-    for i, (model, client, tin, tout, ms, age_min) in enumerate(rows):
-        conn.execute(
-            "INSERT INTO usage_events(created_at, request_id, client, model, provider,"
-            " status_code, duration_ms, input_tokens, output_tokens, cache_read_tokens,"
-            " cache_write_tokens, total_tokens, cost_usd, cost_source)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (_iso_z(now - timedelta(minutes=age_min)), "r%d" % i, client, model,
-             model.split("/", 1)[0] if "/" in model else "", 200, ms,
-             tin, tout, 0, 0, tin + tout, 0.01, "openrouter"))
-    conn.commit()
-    conn.close()
-    return p
 
 
 def _fresh_db():
@@ -76,33 +34,40 @@ def _fresh_db():
     modelcalls.ensure_schema()
 
 
+def _ts(age_hours):
+    return datetime.now(timezone.utc) - timedelta(hours=age_hours)
+
+
+def _row(model, agent, tin=0, tout=0, ms=0, age_h=0.0, status="200",
+         cost=0.01, credits=0.0, cost_missing=False):
+    t = _ts(age_h)
+    return {
+        "time": t.isoformat(),
+        "_t": t.timestamp(),
+        "agent": agent,
+        "requested_model": model,
+        "provider": model.split("/", 1)[0] if "/" in model else "",
+        "model": model.split("/", 1)[-1],
+        "served_model": model.split("/", 1)[-1],
+        "input_tokens": float(tin),
+        "output_tokens": float(tout),
+        "cache_read_tokens": 0.0,
+        "cache_write_tokens": 0.0,
+        "cost_usd": 0.0 if cost_missing else float(cost),
+        "credits": float(credits),
+        "duration_ms": float(ms),
+        "ttft_ms": 0.0,
+        "status": str(status),
+        "error": "false",
+        "error_message": "",
+        "_cost_missing": bool(cost_missing),
+    }
+
+
 class ModelCallsL0(unittest.TestCase):
-    """两类用例共用：把 CCR_USAGE_DB 指到临时账本，隔离生产数据。"""
-
-    def setUp(self):
-        self._saved_ccr = os.environ.get("CCR_USAGE_DB")
-        self._ledger = _mk_ledger()
-        os.environ["CCR_USAGE_DB"] = self._ledger
-
-    def tearDown(self):
-        if self._saved_ccr is None:
-            os.environ.pop("CCR_USAGE_DB", None)
-        else:
-            os.environ["CCR_USAGE_DB"] = self._saved_ccr
-        try:
-            os.unlink(self._ledger)
-        except OSError:
-            pass
-
-    def _use_ledger(self, rows):
-        """用例内换成带数据的账本（替换 setUp 的空账本），返回路径。"""
-        try:
-            os.unlink(self._ledger)
-        except OSError:
-            pass
-        self._ledger = _mk_ledger(rows)
-        os.environ["CCR_USAGE_DB"] = self._ledger
-        return self._ledger
+    def _patch_rows(self, rows, why=""):
+        return mock.patch.object(magpie_client, "usage_rows",
+                                 lambda days=7, ttl=None, home=None: (rows, why))
 
     # ── A 组：agenthub 自身 LLM 调用明细（record / model_call_logs）──
 
@@ -140,14 +105,14 @@ class ModelCallsL0(unittest.TestCase):
         self.assertEqual(rows[0]["scene"], "other")
 
     def test_04_record_noop_when_db_closed(self):
-        # 连接未 init ⇒ record/ensure_schema/overview 静默跳过，绝不抛（计量不打断调用方）
         import db as _dbmod
         saved = _dbmod._conn
         _dbmod._conn = None
         try:
-            modelcalls.ensure_schema()   # 不应抛
-            modelcalls.record("x/y", {})  # 不应抛
-            modelcalls.overview(7)        # 账本为空合法返回，不应抛
+            modelcalls.ensure_schema()
+            modelcalls.record("x/y", {})
+            with self._patch_rows([]):
+                modelcalls.overview(7)
         finally:
             _dbmod._conn = saved
 
@@ -163,22 +128,21 @@ class ModelCallsL0(unittest.TestCase):
         self.assertIn("/api/monitor/model-calls/overview", paths)
         self.assertIn("/api/monitor/model-calls", paths)
 
-    # ── B 组：全 agent 用量报表（overview / CCR usage_events）──
+    # ── B 组：全 agent 用量报表（overview / magpie usage）──
 
-    def test_07_overview_reads_ccr_ledger_not_local_table(self):
-        """核心回归：往 model_call_logs 写 3 行、往 CCR 账本写 3 行，
-        overview 必须读后者（页面不再恒 0）。"""
+    def test_07_overview_reads_magpie_ledger_not_local_table(self):
         _fresh_db()
         modelcalls.record("local/only", {"input_tokens": 1, "output_tokens": 1})
-        self._use_ledger([
-            ("alibaba/qwen3.8-flash", "Profile: Claude Code", 100, 50, 800, 1),
-            ("alibaba/qwen3.8-flash", "pi", 200, 100, 1200, 1),
-            ("deepseek-v4.1-flash", "Local Gateway", 10, 5, 300, 1),
-        ])
-        ov = modelcalls.overview(7)
+        rows = [
+            _row("alibaba/qwen3.8-flash", "Profile: Claude Code", 100, 50, 800, 1),
+            _row("alibaba/qwen3.8-flash", "pi", 200, 100, 1200, 1),
+            _row("deepseek-v4.1-flash", "Local Gateway", 10, 5, 300, 1),
+        ]
+        with self._patch_rows(rows):
+            ov = modelcalls.overview(7)
         self.assertEqual(ov["total_calls"], 3)
         self.assertEqual(ov["total_tokens"], 465)
-        self.assertEqual(ov["source"], "ccr_usage_events")
+        self.assertEqual(ov["source"], "magpie_usage")
         self.assertEqual(ov["by_scene"],
                          {"Profile: Claude Code": 1, "pi": 1, "Local Gateway": 1})
         m = next(x for x in ov["by_model"] if x["model"] == "alibaba/qwen3.8-flash")
@@ -189,117 +153,121 @@ class ModelCallsL0(unittest.TestCase):
         self.assertNotIn("note", ov)
 
     def test_08_overview_window_excludes_old_rows(self):
-        self._use_ledger([
-            ("m/recent", "pi", 10, 5, 100, 1),
-            ("m/old", "codex", 999, 999, 100, 40 * 24 * 60),  # 40 天前
-        ])
-        self.assertEqual(modelcalls.overview(7)["total_calls"], 1)
-        self.assertEqual(modelcalls.overview(30)["total_calls"], 1)
-        self.assertEqual(modelcalls.overview(90)["total_calls"], 2)
+        rows = [
+            _row("m/recent", "pi", 10, 5, 100, 1),
+            _row("m/old", "codex", 999, 999, 100, 40 * 24),
+        ]
+        with self._patch_rows(rows):
+            self.assertEqual(modelcalls.overview(7)["total_calls"], 1)
+            self.assertEqual(modelcalls.overview(30)["total_calls"], 1)
+            self.assertEqual(modelcalls.overview(90)["total_calls"], 2)
 
     def test_09_overview_empty_ledger_returns_zero_without_note(self):
-        ov = modelcalls.overview(7)
+        with self._patch_rows([]):
+            ov = modelcalls.overview(7)
         self.assertEqual(ov["total_calls"], 0)
         self.assertEqual(ov["total_tokens"], 0)
         self.assertEqual(ov["by_model"], [])
-        self.assertNotIn("note", ov)  # 空账本是合法状态，不是故障
+        self.assertNotIn("note", ov)
+        self.assertTrue(ov["rows_ok"])
 
     def test_10_overview_fail_closed_when_ledger_missing(self):
-        """账本缺失必须给 note 说明原因，不许静默 0 冒充「没调用」。"""
-        os.environ["CCR_USAGE_DB"] = "/nonexistent/dir/no-usage.sqlite"
-        ov = modelcalls.overview(7)
+        with self._patch_rows(None, "magpie 不可达"):
+            ov = modelcalls.overview(7)
         self.assertEqual(ov["total_calls"], 0)
         self.assertIn("note", ov)
-        self.assertIn("CCR 用量账本不可用", ov["note"])
+        self.assertIn("magpie 用量账本不可用", ov["note"])
+        self.assertFalse(ov["rows_ok"])
+        self.assertIsNotNone(ov["rows_note"])
 
-    def test_11_summary_rows_carry_avg_ms(self):
-        self._use_ledger([("m/x", "pi", 10, 5, 1500, 1)])
-        data = usage_ledger.summary(group_by=("model",))
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["rows"][0]["avg_ms"], 1500)
+    def test_11_group_summary_and_null_cost(self):
+        rows = [
+            _row("m/x", "pi", 10, 5, 1500, 1, cost=0.01, cost_missing=True),
+            _row("m/x", "pi", 20, 5, 500, 1, cost=0.5),
+        ]
+        d = magpie_usage.group_summary(rows, ("client", "model"))
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["total"]["requests"], 2)
+        self.assertEqual(d["total"]["null_cost"], 1)
+        self.assertEqual(d["total"]["cost_usd"], 0.5)
+        self.assertEqual(d["rows"][0]["avg_ms"], 1000.0)
 
     def test_12_recent_maps_client_to_scene(self):
-        self._use_ledger([("m/x", "Profile: Codex", 10, 5, 900, 1)])
-        data = usage_ledger.recent(limit=10)
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["count"], 1)
-        self.assertEqual(data["rows"][0]["scene"], "Profile: Codex")
-        self.assertEqual(data["rows"][0]["status"], "success")
+        rows = [_row("m/x", "Profile: Codex", 10, 5, 900, 1)]
+        d = magpie_usage.recent(rows, limit=10)
+        self.assertEqual(d["count"], 1)
+        self.assertEqual(d["rows"][0]["scene"], "Profile: Codex")
+        self.assertEqual(d["rows"][0]["status"], "success")
+        err = _row("m/x", "pi", 0, 0, 20, 1, status="429")
+        err["error"] = "true"
+        d2 = magpie_usage.recent([err], limit=10)
+        self.assertEqual(d2["rows"][0]["status"], "error")
+        self.assertEqual(d2["rows"][0]["raw_status"], "429")
 
-    # ── C 组：2026-11-08 overview 增 rows（按天 × agent × 模型的可排序明细）──
+    # ── C 组：overview 增 rows（按天 × agent × 模型的可排序明细）──
 
     def test_13_overview_rows_are_daily_x_client_x_model(self):
-        """rows 一行 = UTC 日 × client × model；旧字段仍由 summary 汇总、不回归。
-
-        前 3 行刻意用同一个 age_min ⇒ 时间戳完全相同、必然同一天（避免
-        「正好跨 00:00」让用例 flaky）；第 4 行 48 小时前 ⇒ 必然另一个 UTC 日。
-        """
-        self._use_ledger([
-            ("m/x", "pi", 10, 5, 1000, 1),
-            ("m/x", "pi", 20, 5, 3000, 1),
-            ("m/x", "codex", 30, 5, 500, 1),
-            ("m/y", "pi", 40, 5, 700, 48 * 60),
-        ])
-        ov = modelcalls.overview(7)
+        rows = [
+            _row("m/x", "pi", 10, 5, 1000, 1),
+            _row("m/x", "pi", 20, 5, 3000, 1),
+            _row("m/x", "codex", 30, 5, 500, 1),
+            _row("m/y", "pi", 40, 5, 700, 48),
+        ]
+        with self._patch_rows(rows):
+            ov = modelcalls.overview(7)
         self.assertTrue(ov["rows_ok"])
         self.assertIsNone(ov["rows_note"])
-        rows = ov["rows"]
-        self.assertEqual(len(rows), 3)
-        self.assertEqual(len({r["date"] for r in rows}), 2, "跨日必须拆成不同行")
-        r = next(x for x in rows if x["client"] == "pi" and x["model"] == "m/x")
+        rows_out = ov["rows"]
+        self.assertEqual(len(rows_out), 3)
+        self.assertEqual(len({r["date"] for r in rows_out}), 2, "跨日必须拆成不同行")
+        r = next(x for x in rows_out if x["client"] == "pi" and x["model"] == "m/x")
         self.assertEqual(r["requests"], 2)
         self.assertEqual(r["total_tokens"], 40)
         self.assertEqual(r["avg_ms"], 2000)
         self.assertEqual(r["total_ms"], 4000)
-        # 旧契约不回归
         self.assertEqual(ov["total_calls"], 4)
         self.assertEqual(ov["total_tokens"], 10 + 5 + 20 + 5 + 30 + 5 + 40 + 5)
         self.assertEqual(len(ov["by_model"]), 2)
-        self.assertEqual(ov["source"], "ccr_usage_events")
+        self.assertEqual(ov["source"], "magpie_usage")
 
     def test_14_overview_fail_closed_exposes_rows_state(self):
-        os.environ["CCR_USAGE_DB"] = "/nonexistent/dir/no-usage.sqlite"
-        ov = modelcalls.overview(7)
+        with self._patch_rows(None, "magpie 不可达"):
+            ov = modelcalls.overview(7)
         self.assertIn("note", ov)
         self.assertEqual(ov["rows"], [])
         self.assertFalse(ov["rows_ok"])
         self.assertIsNotNone(ov["rows_note"])
 
-    # ── D 组：Agent 归因（2026-11-08）──
-    # CCR 账本的 client 是**凭据名**不是 agent 名（实测全机共用一把 key `aoto`）。
-    # 这里钉住两条纪律：能映射的映射成 agents 清单里的名字；判不出的显式「未归属」
-    # 且保留原始凭据名，**不把凭据名冒充成 agent**。
+    # ── D 组：Agent 归因（magpie agent 列 / 历史 CCR client）──
 
     def test_15_agent_of_maps_known_clients_only(self):
         self.assertEqual(modelcalls.agent_of("Profile: Claude Code"), ("claude", "Claude Code"))
         self.assertEqual(modelcalls.agent_of("pi"), ("pi", "Pi Agent"))
         self.assertEqual(modelcalls.agent_of("Profile: Codex"), ("codex", "Codex CLI"))
         self.assertEqual(modelcalls.agent_of("Profile: Grok CLI"), ("grok", "Grok CLI"))
-        # 凭据名 / 未知值一律不认（宁可未归属，不可冒名）
         self.assertEqual(modelcalls.agent_of("aoto"), (None, None))
         self.assertEqual(modelcalls.agent_of("Local Gateway (rotated 10-18)"), (None, None))
         self.assertEqual(modelcalls.agent_of(""), (None, None))
 
     def test_16_overview_rows_carry_agent_and_raw_client(self):
         _fresh_db()
-        self._use_ledger([
-            ("m/x", "Profile: Claude Code", 10, 5, 100, 1),
-            ("m/x", "aoto", 20, 5, 200, 1),
-        ])
-        ov = modelcalls.overview(7)
+        rows = [
+            _row("m/x", "Profile: Claude Code", 10, 5, 100, 1),
+            _row("m/x", "aoto", 20, 5, 200, 1),
+        ]
+        with self._patch_rows(rows):
+            ov = modelcalls.overview(7)
         self.assertTrue(ov["rows_ok"])
         r_claude = next(r for r in ov["rows"] if r["client"] == "Profile: Claude Code")
         self.assertEqual(r_claude["agent_id"], "claude")
         self.assertEqual(r_claude["agent_name"], "Claude Code")
         self.assertTrue(r_claude["agent_known"])
         self.assertEqual(r_claude["client_raw"], "Profile: Claude Code")
-        # 共享凭据：不冒充 agent，但原始来源必须留在行里
         r_shared = next(r for r in ov["rows"] if r["client"] == "aoto")
         self.assertIsNone(r_shared["agent_id"])
         self.assertEqual(r_shared["agent_name"], "未归属")
         self.assertFalse(r_shared["agent_known"])
         self.assertEqual(r_shared["client_raw"], "aoto")
-        # by_agent 供页头展示，未归属合成一条而不是丢掉
         self.assertEqual(ov["by_agent"].get("Claude Code"), 1)
         self.assertEqual(ov["by_agent"].get("未归属"), 1)
 

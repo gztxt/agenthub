@@ -616,6 +616,29 @@ def _search_proj(source_id: str, q: str, limit: int, timeout: float) -> Dict:
     return r
 
 
+#: magpie memory 参与联邦检索的状态白名单（2026-12-17）：
+#: 实测 322 个 md 里 superseded=123 / archived=7，裸 rg 会把已作废事实召回进 RRF。
+#: candidate 保留（magpie 侧未确认但可用的推断事实），只排除明确失效的两档。
+_MAGPIE_MEM_ALLOWED = ("active", "candidate")
+
+
+def _magpie_mem_status(path: str) -> str:
+    """读 memory md 的 frontmatter `status:`（读不到/无 frontmatter 返回空串＝放行）。
+
+    只读性闸门 `test_memfeed_inject` 按字面量扫 `open(` —— 这里用 Path.read_bytes，
+    不引入写能力；只取文件开头 4096 字节（frontmatter 在头部）。
+    """
+    try:
+        head = Path(path).read_bytes()[:4096].decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = re.match(r"^\ufeff?---\s*\n(.*?)\n---", head, re.S)
+    if not m:
+        return ""
+    sm = re.search(r"^status:\s*([A-Za-z0-9_-]+)", m.group(1), re.M)
+    return sm.group(1).lower() if sm else ""
+
+
 def _search_rg_text(source_id: str, q: str, limit: int, timeout: float) -> Dict:
     t0 = time.monotonic()
     paths, glob = _RG_TARGETS[source_id]
@@ -623,7 +646,17 @@ def _search_rg_text(source_id: str, q: str, limit: int, timeout: float) -> Dict:
         return {"ok": False, "count": 0, "items": [], "error": "搜索根不存在"}
     try:
         lines = _rg_lines(paths, glob, q, min(limit, RG_ITEM_CAP), timeout)
-        items = [it for it in (_rg_item(source_id, ln) for ln in lines) if it]
+        items: List[dict] = []
+        for ln in lines:
+            it = _rg_item(source_id, ln)
+            if not it:
+                continue
+            if source_id == "magpie_memory":
+                fp = it["id"].rsplit(":", 1)[0]
+                st = _magpie_mem_status(fp)
+                if st and st not in _MAGPIE_MEM_ALLOWED:
+                    continue
+            items.append(it)
         return {"ok": True, "count": len(items), "items": items,
                 "ms": round((time.monotonic() - t0) * 1000, 1)}
     except Exception as e:  # noqa: BLE001

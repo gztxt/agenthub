@@ -60,13 +60,16 @@ _KNOWN_PREFIXES = ("alibaba/", "deepseek/", "openrouter/", "agnes/", "qwen")
 
 
 def normalize(model: str) -> str:
-    """把任何客户端的写法归一成 CCR 清单的裸 ID 形态。
+    """把任何客户端的写法归一成网关清单的裸 ID 形态。
 
-    `ccr/alibaba/qwen3.8-flash` → `alibaba/qwen3.8-flash`（opencode / omp 的写法）
+    `ccr/alibaba/qwen3.8-flash` / `magpie/alibaba/qwen3.8-flash` → `alibaba/qwen3.8-flash`
+    （opencode / omp / magpie 写面写法）；并剥 magpie 上下文后缀 `[1m]`。
     """
     m = str(model or "").strip()
-    if m.startswith("ccr/"):
-        m = m[4:]
+    for pre in ("ccr/", "magpie/"):
+        if m.startswith(pre):
+            m = m[len(pre):]
+    m = re.sub(r"\[[A-Za-z0-9._-]{1,16}\]$", "", m)
     return m
 
 # ── 写死 ID 集中登记表（T-23，单一真源）────────────────────────────────

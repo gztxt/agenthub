@@ -68,6 +68,16 @@ async function loadMcp() {
   mcpCatalog('');
   try {
     const s = await api('/mcp/servers');
+    /* P1-2：magpie library MCP 分发面只读展示（重名标出，不互相覆盖） */
+    const ml = s.magpie_library || [];
+    $('mcMagpieLib').innerHTML = s.magpie_error
+      ? '<span class="hint">magpie library 不可读：' + escapeHtml(s.magpie_error) + '</span>'
+      : (!ml.length ? '<span class="hint">library 无 MCP 条目</span>' :
+        '<table><thead><tr><th>名称</th><th>传输</th><th>agents</th><th>hub</th></tr></thead><tbody>' +
+        ml.map(x => '<tr><td><b>' + escapeHtml(x.name) + '</b></td><td>' + escapeHtml(x.transport || '') + '</td>' +
+          '<td class="hint">' + escapeHtml((x.agents || []).join(', ') || '-') + '</td>' +
+          '<td class="hint">' + (x.in_hub ? '同名（两个执行面）' : '仅 magpie') + '</td></tr>').join('') +
+        '</tbody></table>');
     $('mcServers').innerHTML = '<table><thead><tr><th>名称</th><th>传输</th><th>目标</th><th>来源</th><th>信任</th><th>版本</th><th>调用</th><th>最近使用</th><th></th></tr></thead><tbody>' +
       (s.servers || []).map(x => '<tr><td><b>' + escapeHtml(x.name) + '</b></td><td>' + x.transport + '</td>' +
         /* v0.13.40：补 white-space:nowrap —— 只写 overflow/text-overflow 而没 nowrap

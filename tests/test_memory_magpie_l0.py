@@ -37,6 +37,31 @@ class TestMagpieMemorySource(unittest.TestCase):
     def test_role_in_whitelist(self):
         self.assertIn("magpie_memory", memory.SOURCE_WHITELIST)
 
+    def test_federated_search_filters_superseded_and_archived(self):
+        """2026-12-17：裸 rg 会把 123 个 superseded / 7 个 archived 召回，必须按 status 过滤。"""
+        import os
+        import tempfile
+        td = tempfile.mkdtemp(prefix="l0magpiemem-")
+        old = memfed._RG_TARGETS["magpie_memory"]
+        try:
+            def mk(name, status, text):
+                with open(os.path.join(td, name), "w", encoding="utf-8") as fh:
+                    fh.write("---\nkind: fact\nstatus: %s\n---\n%s\n" % (status, text))
+            mk("a.md", "active", "端口统一约定 :3102 是 agenthub")
+            mk("b.md", "candidate", "端口统一约定 :3102 候选事实")
+            mk("c.md", "superseded", "端口统一约定 :3102 已作废事实")
+            mk("d.md", "archived", "端口统一约定 :3102 归档旧事实")
+            memfed._RG_TARGETS["magpie_memory"] = ([td], "*.md")
+            out = memfed._search_rg_text("magpie_memory", "端口统一约定", 20, 5.0)
+            self.assertTrue(out["ok"])
+            names = sorted(os.path.basename(it["id"].split(":")[0]) for it in out["items"])
+            self.assertEqual(names, ["a.md", "b.md"],
+                             "superseded/archived 不得进入联邦检索")
+        finally:
+            memfed._RG_TARGETS["magpie_memory"] = old
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

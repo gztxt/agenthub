@@ -108,7 +108,7 @@ def effective_state(agent_id: str) -> dict:
     if _ids is not None and want and want in [str(x) for x in _ids]:
         cur = want
     drift = None
-    if want and cur and agent_id not in DRIFT_EXEMPT and cur != want:
+    if want and cur and agent_id not in DRIFT_EXEMPT and not models_equal(cur, want, agent_id):
         drift = {"file": cur, "hub": want}
         warnings.append(f"配置文件现值 {cur} ≠ hub 值 {want}（漂移；巡检会按 hub 值写回）。")
 
@@ -176,7 +176,7 @@ def verify_model(agent_id: str, live: bool = False) -> dict:
     elif not want:
         add("配置文件落点", None, "无目标值")
     else:
-        ok = (eff["file_current"] == want)
+        ok = models_equal(eff["file_current"], want, agent_id)
         add("配置文件落点", ok,
             (f"{eff['file_current'] or '（空）'} == {want}") if ok
             else f"文件里是 {eff['file_current'] or '（空）'}，与 hub 值不一致")
@@ -260,7 +260,7 @@ def drift_report() -> List[dict]:
         # 判据是「**任一**落点与持久化值不一致就算漂移」，而不是"还剩下某个落点对得上就算没事"：
         # CCR 重启只改 env 三兄弟、顶层 `model` 原样留着 —— 而真正决定这次调用用哪个模型的
         # 恰好是被改掉的 env。所以这里比对的是**全部**落点，并把不一致的那几个摆出来。
-        bad = {k: v for k, v in owned.items() if v and v != want}
+        bad = {k: v for k, v in owned.items() if v and not models_equal(v, want, aid)}
         if bad:
             out.append({"id": aid, "hub_model": want,
                         "current": str(st.get("current") or ""),
@@ -300,7 +300,7 @@ def _drift_seen_externally(aid: str, files, want: str, current: str, drift_owned
     的互踩面由写后回读与 flock（hub 侧）对冲，此处只防巡检与外部写手来回踩。
     """
     cur = str(current or "")
-    if cur == want and not drift_owned:
+    if models_equal(cur, want, aid) and not drift_owned:
         _DRIFT_LAST_SIG.pop(aid, None)
         _DRIFT_SKIP_COUNTS.pop(aid, None)
         return False

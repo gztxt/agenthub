@@ -1,8 +1,9 @@
-"""magpie 只读互调客户端（2026-11-27）。
+"""magpie 互调客户端（2026-11-27）。
 
 ## 定位
 
-hub 与 magpie 的**唯一**数据读取入口。只读，不写 magpie 任何配置。
+hub 与 magpie 的**唯一**数据入口。读取全部只读（不直写 magpie 任何配置文件）；
+唯一写操作 `library_skill_set_agents` 走 magpie CLI 委托（magpie 是技能分发权威方）。
 
 - `GET /v1/models`          模型清单 + 能力元数据（context / pricing / reasoning / tools）
 - `GET /v1/magpie/quotas`   订阅账号额度（每卡若干 window，`remaining` 是**百分比** 0~100）
@@ -181,34 +182,45 @@ def recent_failures(minutes: Optional[float] = None) -> Dict[str, dict]:
         return {}
     from datetime import datetime, timedelta, timezone
     lo = datetime.now(timezone.utc) - timedelta(minutes=win)
+    # P2-3：账本 21MB+（每分钟都在涨）—— 只尾读最后 TAIL_BYTES 字节，不整文件扫。
+    # 尾读若截断到半行，丢第一行；时间窗过滤仍然生效（旧行本就不在窗口里）。
+    tail_bytes = int(os.getenv("MAGPIE_ERR_TAIL_BYTES", str(2 * 1024 * 1024)))
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                try:
-                    t = datetime.fromisoformat(str(row.get("t")))
-                except ValueError:
-                    continue
-                if t.tzinfo is None:
-                    t = t.replace(tzinfo=timezone.utc)
-                if t < lo:
-                    continue
-                prov = str(row.get("provider") or "")
-                if not prov:
-                    continue
-                slot = out.setdefault(prov, {"total": 0, "fail": 0, "ratio": 0.0,
-                                             "last_error": ""})
-                slot["total"] += 1
-                status = str(row.get("status"))
-                if status not in ("200", "0", ""):
-                    slot["fail"] += 1
-                    slot["last_error"] = "HTTP " + status
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            start = max(0, size - max(4096, tail_bytes))
+            fh.seek(start)
+            raw = fh.read()
+        text = raw.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        if start > 0 and lines:
+            lines = lines[1:]          # 第一行可能被截断
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            try:
+                t = datetime.fromisoformat(str(row.get("t")))
+            except ValueError:
+                continue
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            if t < lo:
+                continue
+            prov = str(row.get("provider") or "")
+            if not prov:
+                continue
+            slot = out.setdefault(prov, {"total": 0, "fail": 0, "ratio": 0.0,
+                                         "last_error": ""})
+            slot["total"] += 1
+            status = str(row.get("status"))
+            if status not in ("200", "0", ""):
+                slot["fail"] += 1
+                slot["last_error"] = "HTTP " + status
     except OSError:
         _err_cache = (now, {})
         return {}
@@ -333,10 +345,15 @@ def usage_rows(days: int = 1, ttl: Optional[float] = None,
             row["_t"] = _dt.fromisoformat(str(row.get("time") or "")).timestamp()
         except (ValueError, OverflowError):
             row["_t"] = None
-        for k in ("cost_usd", "credits", "ttft_ms", "input_tokens",
-                  "output_tokens", "cache_read_tokens"):
+        for k in ("cost_usd", "credits", "ttft_ms", "duration_ms",
+                  "input_tokens", "output_tokens", "cache_read_tokens",
+                  "cache_write_tokens"):
+            raw_v = row.get(k)
+            if k == "cost_usd":
+                # 空成本 = 「未计价」不是 0（报表要单列 null_cost）
+                row["_cost_missing"] = (raw_v is None or str(raw_v).strip() == "")
             try:
-                row[k] = float(row.get(k) or 0.0)
+                row[k] = float(raw_v or 0.0)
             except (TypeError, ValueError):
                 row[k] = 0.0
         rows.append(row)
@@ -517,6 +534,70 @@ def library_skills_map() -> Tuple[Dict[str, dict], str]:
             "from": s.get("from") or "",
             "kind": src.get("kind") or "",
         }
+    return out, ""
+
+
+def _library_skills_raw() -> Tuple[List[dict], str]:
+    data, why = library()
+    if data is None:
+        return [], why
+    rows = data.get("skills")
+    if not isinstance(rows, list):
+        return [], "library.json 无 skills 数组"
+    return rows, ""
+
+
+def _magpie_bin() -> str:
+    return os.getenv("MAGPIE_BIN", MAGPIE_BIN)
+
+
+def _run_magpie(args: List[str], timeout: float = 20.0) -> Tuple[bool, str]:
+    """跑一次 magpie CLI，返回 (ok, 输出摘要)。只给需要委托写操作的调用方用。"""
+    try:
+        p = subprocess.run([_magpie_bin()] + list(args), capture_output=True,
+                           text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "%s: %s" % (type(e).__name__, str(e)[:160])
+    out = ((p.stdout or "") + " " + (p.stderr or "")).strip()
+    return p.returncode == 0, out[:400]
+
+
+def library_skill_set_agents(name: str, agents: List[str]) -> Tuple[bool, str]:
+    """委托 magpie CLI 调整 library 技能的启用 agent 列表。
+
+    为什么必须走 CLI 而不是直接改 library.json：magpie 是分发权威方，
+    CLI 会同时更新 library.json 与各 agent 目录软链；直写文件会漂移。
+    写后清缓存，让紧接着的回读看到新状态。
+    """
+    global _lib_cache
+    clean = sorted({str(a).strip() for a in (agents or []) if str(a).strip()})
+    arg = ",".join(clean) if clean else "none"
+    ok, msg = _run_magpie(["library", "skill", "agents", str(name), arg])
+    _lib_cache = (0.0, {}, "")
+    return ok, msg
+
+
+def library_mcp_list() -> Tuple[List[dict], str]:
+    """读 magpie library 里的 MCP 列表（只读）。失败返回 ([], reason)。"""
+    data, why = library()
+    if data is None:
+        return [], why
+    rows = data.get("mcp")
+    if not isinstance(rows, list):
+        return [], "library.json 无 mcp 数组"
+    out: List[dict] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        out.append({
+            "name": r.get("name") or "",
+            "transport": r.get("transport") or "",
+            "command": r.get("command") or "",
+            "args": list(r.get("args") or []) if isinstance(r.get("args"), list) else [],
+            "url": r.get("url") or "",
+            "agents": list(r.get("agents") or []),
+            "local": bool(r.get("local")),
+        })
     return out, ""
 
 

@@ -6,9 +6,8 @@
 1. 配置模型 ∉ 网关清单 ⇒ apply 409（hub 写手既有口径），且 magpie 写手同闸；
 2. health 降级是纯函数：`model_gate.missing` 非空 ⇒ degraded（接线在 main.py，
    不在本单文件面 —— 见 work/wave5/T-23-report.md 的 BLOCKED 段）；
-3. 兜底清单只补「在册但响应截断」的 ID：登记表死 ID 不再从 sqlite 补回
-   （三个同源点：api_models._fallback_catalog 生产者、api_models._merge_catalog
-   消费端、modelcfg._fetch_catalog_ids 的 sqlite 并集）；
+3. 兜底不复活死 ID：CCR 退役后 config.sqlite 旧清单（含 api_models 兜底/合并）已删，
+   网关实时清单是唯一真源；登记表死 ID 仍由 modelgate.is_known_dead 判定；
 4. 写死 ID 集中登记表（modelgate 常量单一真源）；登记表外新增写死标签 ⇒ 本测试红。
 
 全程 hermetic：清单一律打桩，零网络、零落盘。
@@ -16,16 +15,13 @@
 import json
 import os
 import pathlib
-import sqlite3
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
-import api_models  # noqa: E402
 import modelcfg  # noqa: E402
 import modelgate  # noqa: E402
 
@@ -137,28 +133,6 @@ class TestHealthDegradePure(unittest.TestCase):
 
 
 class TestFallbackDoesNotResurrectDead(unittest.TestCase):
-    def test_merge_catalog_filters_dead_fallback_keeps_alive_and_gateway(self):
-        primary = {"models": [{"id": "商汤/x", "name": "x", "owner": "商汤"}],
-                   "groups": {"商汤": ["商汤/x"]}, "count": 1, "source": "ccr"}
-        fallback = {"models": [
-            {"id": "agnes/agnes-2.5-flash", "name": "a", "owner": "agnes"},
-            {"id": "alibaba/y", "name": "y", "owner": "alibaba"},
-        ], "groups": {"agnes": ["agnes/agnes-2.5-flash"], "alibaba": ["alibaba/y"]},
-            "count": 2}
-        m = api_models._merge_catalog(primary, fallback)
-        ids = [x["id"] for x in m["models"]]
-        self.assertEqual(ids, ["商汤/x", "alibaba/y"],
-                         "已截断而漏掉的在册 ID 照补，登记表死 ID 不补回")
-        self.assertNotIn("agnes", m["groups"])
-
-    def test_gateway_direct_dead_id_not_filtered_from_primary(self):
-        """网关直返的 ID 不因登记表被误杀（在册即活；过滤只作用于兜底补入）。"""
-        e = {"id": "agnes/agnes-2.5-flash", "name": "a", "owner": "agnes"}
-        primary = {"models": [e], "groups": {"agnes": ["agnes/agnes-2.5-flash"]},
-                   "count": 1}
-        m = api_models._merge_catalog(primary, {"models": [], "count": 0})
-        self.assertEqual([x["id"] for x in m["models"]], ["agnes/agnes-2.5-flash"])
-
     def test_drop_known_dead(self):
         got = modelcfg._drop_known_dead(
             {"agnes/agnes-2.5-flash", "alibaba/y", "minimax-m3:free"})
@@ -180,28 +154,6 @@ class TestFallbackDoesNotResurrectDead(unittest.TestCase):
             ids, _names, _ctx, err = modelcfg._fetch_catalog_ids()
         self.assertEqual(ids, {"alibaba/a"}, "sqlite 旧清单一律不并，已下线模型也不得复活")
         self.assertEqual(err, "")
-
-    def test_fallback_catalog_producer_filters_dead(self):
-        """生产者点：_fallback_catalog 本身就不吐登记表死 ID。"""
-        with tempfile.TemporaryDirectory() as td:
-            dbp = pathlib.Path(td) / "config.sqlite"
-            conn = sqlite3.connect(dbp)
-            conn.execute("CREATE TABLE app_config (key TEXT PRIMARY KEY, value_json TEXT)")
-            cfg = {"Providers": [
-                {"id": "provider-agnes-1234abcd", "name": "agnes",
-                 "account": {"enabled": True}, "models": ["agnes-2.5-flash"]},
-                {"id": "provider-alibaba-b600d5a733", "name": "alibaba",
-                 "account": {"enabled": True}, "models": ["qwen3.8-max"]},
-            ]}
-            conn.execute("INSERT INTO app_config VALUES ('default', ?)",
-                         (json.dumps(cfg),))
-            conn.commit()
-            conn.close()
-            with mock.patch.object(api_models, "_CCR_CONFIG_DB", dbp), \
-                    mock.patch.object(api_models, "_ccr_display_names", return_value={}):
-                fb, err = api_models._fallback_catalog()
-        self.assertEqual(err, "")
-        self.assertEqual([m["id"] for m in fb["models"]], ["alibaba/qwen3.8-max"])
 
 
 class TestRegistry(unittest.TestCase):

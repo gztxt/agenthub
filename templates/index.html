@@ -3159,7 +3159,7 @@
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>Servers 与聚合工具</h3>
-                        <div class="sp-r"><span class="hint">聚合工具缓存 60s · 点工具名选中后可在右侧试调用</span></div>
+                        <div class="sp-r"><span class="hint">聚合工具缓存 60s · 点工具名选中后可在右侧试调用 · 职责边界：hub 管进程内调用/ACL，magpie 管向 agent 分发</span></div>
                     </div>
                     <div class="sp-bd">
                         <div class="sp-grid">
@@ -3177,6 +3177,16 @@
                                 <pre class="code" id="mcCallOut" style="display:none"></pre>
                             </div>
                         </div>
+                    </div>
+                </div>
+                <!-- P1-2：magpie library 的 MCP 分发面（只读展示，重名标 in_hub；不在 hub 写 magpie） -->
+                <div class="sp-card">
+                    <div class="sp-hd">
+                        <h3>magpie Library · MCP 分发（只读）</h3>
+                        <div class="sp-r"><span class="hint">magpie 是 agent MCP 分发权威（library.json + MCP router）；与上方 hub 注册表同名属两个执行面，不互相覆盖</span></div>
+                    </div>
+                    <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)">
+                        <div id="mcMagpieLib" class="hint">加载中…</div>
                     </div>
                 </div>
                 <div class="sp-card">
@@ -4096,7 +4106,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=5643b223';
+      var HUB_SRC = '/static/hub.js?v=bbbcbe8c';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

@@ -1,142 +1,29 @@
 """领域路由 · 模型清单（C2：从 `main.py` 抽出）。
 
 只依赖 adapter 层与 `models_cache`（纯函数缓存层）；无共享状态。
-v0.13.190：加 CCR config.sqlite 兜底——当 /v1/models 返回明显少于配置时（CDN
-刷新失败导致 openrouter 模型丢失那类间歇性故障），从 SQLite 补全，保证设置页
-下拉至少能展示可用的候选。
+
+2026-12-17：CCR 已退役 —— 删除 config.sqlite 显示名/兜底目录/合并逻辑。
+网关（magpie :3425）`/v1/models` 是唯一模型清单真源；取不到时回带 `error` 的
+空清单（models_cache 不缓存失败），不拿退役配置里的死模型冒充。
 """
 from __future__ import annotations
 
-import json
-import os
-import re
-import sqlite3
-from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Query
 
 import models_cache
-import modelgate
 from registry import get_adapter
 
 router = APIRouter()
 
-#: 按 adapter 分桶的成功路径缓存（claude 与 jcode 共用 CCR，但接口各自可换）
+#: 按 adapter 分桶的成功路径缓存（claude 与 jcode 共用网关，但接口各自可换）
 _models_cache: dict = {}
 
-#: CCR config.sqlite 路径（readonly）
-_CCR_CONFIG_DB = Path.home() / ".claude-code-router" / "config.sqlite"
 
-#: provider ID 的短 hash 后缀（`openrouter-f86c8ca19f` → `openrouter`）
-_PROVIDER_SUFFIX_RE = re.compile(r'^(.*)-[0-9a-f]{8,}$')
-
-
-def _ccr_display_names() -> dict:
-    """从 CCR 配置取 `modelDisplayNames`（CCR `/v1/models` **不返回** display_name）。
-
-    CCR 的显示名只作用于它自己的 UI，网关清单里没有这个字段，所以设置页一直显示裸 ID。
-    这里按「与 `_fallback_catalog` 完全一致」的 provider 前缀规则拼出**客户端 ID**，
-    例如 `{"openrouter/stealth/crouton-alpha": "Crouton Alpha"}`。
-    读不到就是空表（不抛），调用方回落到裸 ID。
-    """
-    try:
-        conn = sqlite3.connect(f"file:{_CCR_CONFIG_DB}?mode=ro", uri=True, timeout=2.0)
-        rows = conn.execute("SELECT value_json FROM app_config WHERE key='default'").fetchall()
-        conn.close()
-        cfg = json.loads(rows[0][0]) if rows else {}
-    except Exception:  # noqa: BLE001 —— 显示名缺失不该让模型清单失败
-        return {}
-    out: dict = {}
-    for p in (cfg.get("Providers") or []):
-        raw = p.get("id", "").replace("provider-", "")
-        m = _PROVIDER_SUFFIX_RE.match(raw)
-        vendor = m.group(1) if m else raw
-        for mid, name in (p.get("modelDisplayNames") or {}).items():
-            if mid and name:
-                out[f"{vendor}/{mid}"] = name
-    return out
-
-
-def _label(mid: str, upstream: Optional[str], names: dict) -> str:
-    """显示名优先级：上游自带 > CCR 配置 > 裸 ID（三者都缺才用 ID）。"""
-    return upstream or names.get(mid) or mid
-
-
-def _fallback_catalog() -> tuple:
-    """从 CCR config.sqlite 读 enabled providers 的完整模型 ID 清单（带 provider 前缀）。
-
-    与 modelcfg._fetch_catalog_from_sqlite 同构，复用同一份配置；这里用同步 sqlite3
-    是因为 _fetch 是 async 上下文，但不能同步调 async 函数，所以拆出来让两边共用。
-    返回 (models_dict, error)，models_dict 是 {'models': [...], 'groups': {...}, 'count': N}。
-
-    ⚠ ID 形状对齐：SQLite 里 provider ID 带短 hash 后缀（如 'alibaba-b600d5a733'），
-    而 /v1/models 返回时 CCR 会去掉后缀（变成 'alibaba'）。这里用正则剥掉，确保
-    fallback 返回的 ID 与网关完全一致，不会造成前端 option value 与应用侧写入不匹配。
-    """
-    try:
-        conn = sqlite3.connect(f"file:{_CCR_CONFIG_DB}?mode=ro", uri=True, timeout=2.0)
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute("SELECT value_json FROM app_config WHERE key='default'").fetchall()
-        conn.close()
-    except Exception as e:  # noqa: BLE001
-        return {"models": [], "groups": {}, "count": 0}, f"sqlite: {e}"
-    if not rows:
-        return {"models": [], "groups": {}, "count": 0}, "no default row"
-    try:
-        cfg = json.loads(rows[0]["value_json"])
-    except json.JSONDecodeError as e:
-        return {"models": [], "groups": {}, "count": 0}, f"json: {e}"
-    models = []
-    groups: dict = {}
-    names = _ccr_display_names()
-    for p in (cfg.get("Providers") or []):
-        if not p.get("account", {}).get("enabled", False):
-            continue
-        raw_prefix = p.get("id", "").replace("provider-", "")
-        vendor = _PROVIDER_SUFFIX_RE.match(raw_prefix)
-        vendor = vendor.group(1) if vendor else raw_prefix
-        for m in (p.get("models") or []):
-            if not m:
-                continue
-            mid = f"{vendor}/{m}"
-            # T-23：兜底只补在册但响应截断的 ID；登记表死 ID 不从 sqlite 复活。
-            if modelgate.is_known_dead(mid):
-                continue
-            # 计费档只认 model_billing（全仓唯一判定点）。这里原先自己拼
-            # `m == "free" or endswith(":free")`，对 `openrouter/openrouter/free`
-            # 判成 paid（实测 2026-11-04），会在设置页弹一次假的「付费」确认。
-            billing = model_billing(mid)
-            models.append({"id": mid, "name": _label(mid, None, names),
-                           "owner": vendor, "billing": billing})
-            groups.setdefault(vendor, []).append(mid)
-    if not models:
-        return {"models": [], "groups": {}, "count": 0}, "no enabled providers"
-    return {"models": models, "groups": groups, "count": len(models)}, ""
-
-
-def _merge_catalog(primary: dict, fallback: dict) -> dict:
-    """把兜底清单**并进**网关清单，而不是整份替换。
-
-    ⚠ 为什么不能替换（2026-11-04 实测）：SQLite 里只有 82 条静态 provider 条目，
-    而网关还有 7 条 `商汤/*` 动态模型。替换会让这些模型从设置页下拉里消失，
-    用户已设置的 `商汤/...` 反而被判「不在清单里」。
-    """
-    models = list(primary.get("models") or [])
-    seen = {m.get("id") for m in models}
-    groups = {k: list(v) for k, v in (primary.get("groups") or {}).items()}
-    for m in fallback.get("models") or []:
-        mid = m.get("id")
-        if not mid or mid in seen:
-            continue
-        # T-23：差集补入时过滤登记表死 ID（primary 里网关直返的不动，网关在册即活）。
-        if modelgate.is_known_dead(mid):
-            continue
-        seen.add(mid)
-        models.append(m)
-        groups.setdefault(m.get("owner") or "default", []).append(mid)
-    return {"models": models, "groups": groups, "count": len(models),
-            "source": primary.get("source") or fallback.get("source")}
+def _label(mid: str, upstream: Optional[str]) -> str:
+    """显示名优先级：上游自带 > 裸 ID。"""
+    return upstream or mid
 
 
 @router.get("/api/models")
@@ -177,11 +64,8 @@ async def list_models(agent_id: Optional[str] = None,
         里 enabled providers 的完整清单**并入**网关结果（并集，不是替换），并带
         note 键说明来源。
         """
-        import asyncio
         import aiohttp as _aio
         out: list = []
-        # CCR 的显示名只在它自己配置里（`/v1/models` 不带），每次取一份传进去
-        _names = await asyncio.to_thread(_ccr_display_names)
         try:
             async with _aio.ClientSession() as s:
                 async with s.get(f"{base}/v1/models",
@@ -190,17 +74,13 @@ async def list_models(agent_id: Optional[str] = None,
                     if r.status == 200:
                         data = await r.json()
                         out = data.get("data") or []
-                        shaped = _shape_models(out, adapter_id, _names)
-                        # 2026-12-17：CCR 已退役，不再用 config.sqlite 的旧清单合并/兜底
-                        # （74 条只与网关 80 条重合 3 条 ⇒ 会把 71 条死模型并进下拉）。
-                        return shaped
+                        return _shape_models(out, adapter_id)
                     else:
-                        # 非 200 不带 sqlite 旧清单；必须带 error，否则会被缓存层当成功缓存
-                        return {**_shape_models([], adapter_id, _names),
+                        # 失败必须带 error，否则会被缓存层当成功缓存
+                        return {**_shape_models([], adapter_id),
                                 "error": "上游返回 HTTP %d" % r.status}
-        except Exception as e:  # noqa: BLE001 —— 语义与改前逐字一致：不抛，回 error 键
+        except Exception as e:  # noqa: BLE001 —— 不抛，回 error 键
             return {"models": [], "groups": {}, "error": str(e)[:200]}
-        return _shape_models(out, adapter_id, _names)
 
     try:
         payload, was_cached = await models_cache.cached_models(_bucket, _fetch, force=force)
@@ -250,9 +130,8 @@ def model_billing(mid: str) -> str:
 
 
 
-def _shape_models(out: list, adapter_id: str, names: Optional[dict] = None) -> dict:
+def _shape_models(out: list, adapter_id: str) -> dict:
     """把上游的原始 model 列表去重 + 分组（判据与缓存无关，故抽成独立纯函数）。"""
-    names = names or {}
     seen = set()
     groups: dict = {}
     cleaned = []
@@ -261,7 +140,7 @@ def _shape_models(out: list, adapter_id: str, names: Optional[dict] = None) -> d
         if not mid or mid in seen:
             continue
         seen.add(mid)
-        cleaned.append({"id": mid, "name": _label(mid, m.get("display_name"), names),
+        cleaned.append({"id": mid, "name": _label(mid, m.get("display_name")),
                         "owner": m.get("owned_by") or "?",
                         "billing": model_billing(mid)})
         # 分组键 = mid 第一段（vendor/）

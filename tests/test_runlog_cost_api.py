@@ -1,55 +1,34 @@
 #!/usr/bin/env python3
 """L0 hermetic：`GET /api/runlog/cost` 的鉴权 / 入参校验 / fail-closed（src/runlog.py）。
 
-这个端点读的是 **CCR 账本**（不是 hub 的 profile_events）⇒ 三道钉子：
+2026-12-17 改判：数据源从已停更的 CCR `usage.sqlite` 切到 **magpie 用量账本**
+（`magpie_client.usage_rows()` → `magpie usage --csv`，经 `magpie_usage.group_summary`）。
+三道钉子保持不变：
   ① 鉴权与 /api/runlog 同口径（GET 但按写方法判；账单＝数据外流面），
      且**无凭据不回显凭据**、用户库不可用必须 503（fail-closed，不是放行）；
   ② `group_by` 只收白名单，`logical_model` 明确 400（2026-09-07 判例）；
-  ③ 账本拿不到必须 **503 + ok:false**，绝不回 `{rows:[],total:0}` 那种「静默 0」——
-     免费模型 cost_usd 本就是 NULL，静默 0 会让成本看着比实际小。
+  ③ 账本拿不到必须 **503 + ok:false**，绝不回 `{rows:[],total:0}` 那种「静默 0」。
 """
 import asyncio
 import os
 import pathlib
 import shutil
-import sqlite3
 import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 sys.path.insert(0, str(_REPO))
 
-import db       # noqa: E402
-import runlog   # noqa: E402
+import db  # noqa: E402
+import magpie_client  # noqa: E402
+import magpie_usage  # noqa: E402
+import runlog  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
-
-SCHEMA = """
-CREATE TABLE usage_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL,
-    request_id TEXT NOT NULL DEFAULT '',
-    client TEXT NOT NULL DEFAULT 'unknown',
-    method TEXT NOT NULL,
-    path TEXT NOT NULL,
-    model TEXT NOT NULL DEFAULT 'unknown',
-    logical_model TEXT NOT NULL DEFAULT '',
-    provider TEXT NOT NULL DEFAULT 'unknown',
-    credential_id TEXT NOT NULL DEFAULT '',
-    status_code INTEGER NOT NULL DEFAULT 0,
-    duration_ms INTEGER NOT NULL DEFAULT 0,
-    input_tokens INTEGER NOT NULL DEFAULT 0,
-    output_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-    total_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_usd REAL,
-    cost_source TEXT NOT NULL DEFAULT ''
-);
-"""
 
 
 class _Req:
@@ -62,36 +41,47 @@ class _Req:
         self.state = types.SimpleNamespace(actor="user:term-token")
 
 
+def _row(agent, model, provider, tin, tout, cost, missing, age_min=1):
+    t = datetime.now(timezone.utc) - timedelta(minutes=age_min)
+    return {
+        "time": t.isoformat(), "_t": t.timestamp(),
+        "agent": agent, "requested_model": model, "provider": provider,
+        "model": model.split("/", 1)[-1], "served_model": model.split("/", 1)[-1],
+        "input_tokens": float(tin), "output_tokens": float(tout),
+        "cache_read_tokens": 0.0, "cache_write_tokens": 0.0,
+        "cost_usd": 0.0 if missing else float(cost),
+        "credits": 0.0, "duration_ms": 100.0, "ttft_ms": 0.0,
+        "status": "200", "error": "false", "error_message": "",
+        "_cost_missing": bool(missing),
+    }
+
+
+class _Unset:
+    pass
+
+
+_UNSET = _Unset()
+
+
 class TestRunlogCostApi(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="l0runlogcost-"))
-        self.ledger = self.tmp / "usage.sqlite"
-        conn = sqlite3.connect(str(self.ledger))
-        conn.executescript(SCHEMA)
-        conn.executemany(
-            "INSERT INTO usage_events(created_at,request_id,client,model,provider,"
-            "method,path,total_tokens,cost_usd,cost_source) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            [("2026-10-14T10:00:00.000Z", "r1", "API Key 1", "deepseek-v4.1-flash",
-              "alibaba", "POST", "/v1/messages", 100, 0.5, "models.dev"),
-             ("2026-10-14T11:00:00.000Z", "r2", "Local Gateway", "m:free",
-              "openrouter", "POST", "/v1/messages", 20, None, "")])
-        conn.commit()
-        conn.close()
-        # db 只被 runlog 的查询端点用，这里给个干净 tmp 库，避免沾到生产主库
         self._saved_conn = db._conn
         db.init_db(self.tmp / "hub.db")
-        self._saved_env = {k: os.environ.get(k) for k in ("CCR_USAGE_DB",)}
-        os.environ["CCR_USAGE_DB"] = str(self.ledger)
+        self.rows = [
+            _row("pi", "alibaba/deepseek-v4.1-flash", "alibaba", 60, 40, 0.5, False),
+            _row("Local Gateway", "openrouter/m:free", "openrouter", 10, 10, 0.0, True),
+        ]
         self.addCleanup(self._restore)
 
     def _restore(self):
         db._conn = self._saved_conn
-        for k, v in self._saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _patch(self, rows=_UNSET, why=""):
+        use = self.rows if rows is _UNSET else rows
+        return mock.patch.object(magpie_client, "usage_rows",
+                                 lambda days=7, ttl=None, home=None: (use, why))
 
     def _call(self, token="good", **kw):
         args = {"request": _Req(token), "group_by": "client,model", "window": 0, "limit": 100}
@@ -125,17 +115,17 @@ class TestRunlogCostApi(unittest.TestCase):
 
     # 正常路径 ------------------------------------------------------------
     def test_authorized_returns_aggregate(self):
-        with self._env():
+        with self._env(), self._patch():
             d = self._call()
         self.assertTrue(d["ok"], d)
-        self.assertEqual(d["mode"], "ro")
-        self.assertEqual(d["attribution"], runlog.usage_ledger.ATTRIBUTION)
+        self.assertEqual(d["mode"], "magpie_usage")
+        self.assertEqual(d["attribution"], magpie_usage.ATTRIBUTION)
         self.assertEqual(d["total"]["requests"], 2)
         self.assertEqual(d["total"]["null_cost"], 1, "NULL cost 必须显式回")
         self.assertEqual(d["group_by"], ["client", "model"])
 
     def test_group_by_is_whitelisted(self):
-        with self._env():
+        with self._env(), self._patch():
             d = self._call(group_by="provider")
         self.assertEqual(d["group_by"], ["provider"])
         self.assertEqual(d["count"], 2)
@@ -156,8 +146,7 @@ class TestRunlogCostApi(unittest.TestCase):
 
     # ③ fail-closed -------------------------------------------------------
     def test_missing_ledger_is_503_not_zeros(self):
-        os.environ["CCR_USAGE_DB"] = str(self.tmp / "nope.sqlite")
-        with self._env():
+        with self._env(), self._patch(rows=None, why="magpie down"):
             with self.assertRaises(HTTPException) as cm:
                 self._call()
         self.assertEqual(cm.exception.status_code, 503)

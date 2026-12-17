@@ -298,7 +298,8 @@ class TestEndpointCount(unittest.TestCase):
     def test_endpoint_count_unchanged_255(self):
         """端点数 245 → 255：T-36 新增 `GET /api/tasks/stream`（SSE）；borrow 批 +9 条 /api/borrow/*。
 
-        这个数字是**契约**：加路由必须同步这一行，否则就是「加了端点没人记账」。
+        2026-12-17（v0.13.251）：删除无调用方的 `GET /api/magpie/summary` ⇒ 255-1=254。
+        这个数字是**契约**：加/删路由必须同步这一行，否则就是「路由变动没人记账」。
         """
         pat = re.compile(r"@(router|app)\.(get|post|put|patch|delete|websocket)\(")
         total = 0
@@ -308,7 +309,8 @@ class TestEndpointCount(unittest.TestCase):
             total += len(pat.findall(p.read_text(encoding="utf-8", errors="replace")))
         # 2026-12-14 合并裁定：T-36 +1（/api/tasks/stream）+ borrow 批 +9
         # （engines/jobs×4/report/retry/import/health）⇒ 245+10=255。
-        self.assertEqual(total, 255)
+        # 2026-12-17（v0.13.251）：删 /api/magpie/summary（无调用方死 API）⇒ 254。
+        self.assertEqual(total, 254)
 
 
 if __name__ == "__main__":

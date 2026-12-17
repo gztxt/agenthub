@@ -74,7 +74,7 @@ RT_NEG_STREAK = int(os.getenv("VITALS_NEG_STREAK", "2"))
 # 实测 9 个全 `alibaba/*`，`grep agnes` 零命中；直打 400 `model_resolution`）。
 # 这个常量是幂等键，不是随便一个名字：`main.py` 把 `RT_MODEL` 直接送进
 # `gwprobe.configure(watch=[config.manager_llm_model, vitals_mod.RT_MODEL])`，
-# 所以它一死，`/health` 的 `ccr_gateway.watch` 就永久报 `agnes/agnes-2.5-flash: false`
+# 所以它一死，`/health` 的 `magpie_gateway.watch` 就永久报 `agnes/agnes-2.5-flash: false`
 # —— 而 `state` 仍是 `ok`，没人看得见（F3）。L4 的用途是「证明这个 agent 真能应答」，
 # 对模型能力无要求，只要在册且快 ⇒ 取 3.2–7.2s 的 flash 档。
 RT_MODEL = os.getenv("VITALS_RT_MODEL", "workbuddy/glm-5.3-flash")

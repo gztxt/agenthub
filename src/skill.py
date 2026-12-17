@@ -1768,6 +1768,28 @@ async def skill_status(force: bool = Query(default=False)):
 
 _NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\Z")
 
+#: P1-1：hub 发现点路由 → magpie agent 名。**只映射文件系统路径与 magpie 自身
+#: home 目录一致的 7 家**（实测 library.json home.entries）：
+#: claude→~/.claude/skills、pi→~/.pi/agent/skills、codex→~/.codex/skills、
+#: workbuddy→~/.workbuddy/skills、codebuddy→~/.codebuddy/skills、
+#: hermes→~/.hermes/skills、grok→~/.grok/skills。
+#: 不映射：
+#: - qoder：hub 路是 ~/.qoder/security/skills，magpie 写 ~/.qoder/skills（路径不同）；
+#: - agents：共享目录 ~/.agents/skills，在 magpie 里以共享位处理，不走单 agent 开关；
+#: - techdocs/superpowers/hermes-*/grok-bundled/picoclaw/qoderwake*/qoder-alpha/opencode：
+#:   无对应 magpie agent（扫描面/归档根/厂商目录）。
+#: 技能源由 magpie 托管（library.json 按 realpath 命中）时，这些目标的增删委托
+#: magpie CLI（唯一分发权威），其余目标仍走 hub 直接软链。
+MAGPIE_AGENT_ROUTES: Dict[str, str] = {
+    "claude": "claude",
+    "codex": "codex",
+    "pi": "pi",
+    "workbuddy": "workbuddy",
+    "codebuddy": "codebuddy",
+    "hermes": "hermes",
+    "grok": "grok",
+}
+
 
 class InstallRequest(BaseModel):
     name: str
@@ -1795,11 +1817,50 @@ async def skill_install(req: InstallRequest, request: Request):
     if not os.path.isfile(os.path.join(src, "SKILL.md")):
         raise HTTPException(400, f"{req.from_route}/{req.name} 没有 SKILL.md，不是可安装技能")
     src_rp = os.path.realpath(src)
+    pre_exist = {t: os.path.lexists(os.path.join(SKILL_DIRS[t], req.name))
+                 for t in req.targets}
+
+    # ── P1-1：magpie 托管的技能，分发目标增删委托 magpie（唯一权威）──────────
+    magpie_info = None
+    magpie_agents_added: List[str] = []
+    magpie_targets = [t for t in req.targets if t in MAGPIE_AGENT_ROUTES]
+    if magpie_targets:
+        import magpie_client
+        m, _why = magpie_client.library_skills_map()
+        info = m.get(src_rp) if m else None
+        if info and info.get("name"):
+            magpie_info = info
+            # 冲突检查先于写：已有指向别的副本 ⇒ 409（与 hub 路径同口径，绝不覆盖）
+            for t in req.targets:
+                dst = os.path.join(SKILL_DIRS[t], req.name)
+                if os.path.lexists(dst) and os.path.realpath(dst) != src_rp:
+                    raise HTTPException(409, f"目标已存在且指向不同的副本：{t}/{req.name} → "
+                                             f"{os.path.realpath(dst)}（拒绝覆盖，先人工处置）")
+            cur = [str(a) for a in (info.get("agents") or [])]
+            want: List[str] = []
+            for t in magpie_targets:
+                a = MAGPIE_AGENT_ROUTES[t]
+                if a not in cur and a not in want:
+                    want.append(a)
+            if want:
+                ok, msg = magpie_client.library_skill_set_agents(
+                    info["name"], cur + want)
+                if not ok:
+                    raise HTTPException(502, f"magpie 托管失败（library skill agents）：{msg}")
+                magpie_agents_added = want
 
     created: List[str] = []
     existed: List[str] = []
+    delegated = set(magpie_targets) if magpie_info else set()
     for t in req.targets:
         dst = os.path.join(SKILL_DIRS[t], req.name)
+        if t in delegated:
+            # 软链由 magpie CLI 落盘；回读确认，不在就是真失败（不许报成功）
+            if not (os.path.lexists(dst) and os.path.realpath(dst) == src_rp):
+                raise HTTPException(502, f"magpie 已接受 {magpie_info['name']}，"
+                                         f"但目标软链未就位：{t}/{req.name}")
+            (existed if pre_exist[t] else created).append(t)
+            continue
         if os.path.lexists(dst):
             if os.path.realpath(dst) == src_rp:
                 existed.append(t)          # 幂等：同源软链已就位
@@ -1808,12 +1869,18 @@ async def skill_install(req: InstallRequest, request: Request):
                                      f"{os.path.realpath(dst)}（拒绝覆盖，先人工处置）")
         os.symlink(src_rp, dst)
         created.append(t)
+    via = "magpie" if delegated else "hub"
     db.log_asset_event("skill", req.name, "bind", writeauth.actor_of(request), {
         "from_route": req.from_route, "created": created, "existed": existed,
-        "src_realpath": src_rp})
+        "src_realpath": src_rp, "via": via,
+        "magpie_agents_added": magpie_agents_added})
     _invalidate_scan_cache(req.from_route)   # 新装的要立刻可见，不等 30s TTL
-    return {"status": "installed", "name": req.name, "created": created,
-            "existed": existed, "src": src_rp}
+    out = {"status": "installed", "name": req.name, "created": created,
+           "existed": existed, "src": src_rp, "via": via}
+    if magpie_info:
+        out["magpie"] = {"name": magpie_info["name"],
+                         "agents_added": magpie_agents_added}
+    return out
 
 
 @router.delete("/remove")
@@ -1831,11 +1898,31 @@ async def skill_remove(name: str = Query(min_length=1, max_length=100),
     if not os.path.islink(target):
         raise HTTPException(409, f"{route}/{name} 是真实目录（权威副本），不从本端点删除；"
                                  f"只删软链（软链的删除不伤本体）")
-    os.unlink(target)
+    realpath = os.path.realpath(target)
+    via = "hub"
+    # P1-1：magpie 托管技能且该 agent 由 library 勾选 ⇒ 走 magpie CLI 撤回，由它删软链
+    if route in MAGPIE_AGENT_ROUTES:
+        import magpie_client
+        m, _why = magpie_client.library_skills_map()
+        info = m.get(realpath) if m else None
+        if info and info.get("name"):
+            agent = MAGPIE_AGENT_ROUTES[route]
+            cur = [str(a) for a in (info.get("agents") or [])]
+            if agent in cur:
+                ok, msg = magpie_client.library_skill_set_agents(
+                    info["name"], [a for a in cur if a != agent])
+                if not ok:
+                    raise HTTPException(502, f"magpie 撤回失败（library skill agents）：{msg}")
+                if os.path.lexists(target):
+                    raise HTTPException(502, f"magpie 已撤回 {info['name']} 的 {agent}，"
+                                             f"但软链仍在：{route}/{name}")
+                via = "magpie"
+    if via == "hub":
+        os.unlink(target)
     db.log_asset_event("skill", name, "unbind", writeauth.actor_of(request), {
-        "route": route, "realpath": os.path.realpath(target)})
+        "route": route, "realpath": realpath, "via": via})
     _invalidate_scan_cache(route)   # 删掉的要立刻消失，不等 30s TTL
-    return {"status": "removed", "name": name, "route": route}
+    return {"status": "removed", "name": name, "route": route, "via": via}
 
 
 # ── 相关性检索（D2）──────────────────────────────────────────────────

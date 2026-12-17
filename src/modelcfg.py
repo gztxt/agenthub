@@ -641,11 +641,44 @@ def preview(agent_id: str, model: str) -> dict:
 # 默认仍是 `hub`（生产行为不变），切换须显式改 .env 并重启。
 MAGPIE_BIN = os.getenv("MAGPIE_BIN", "/vol1/magpie-bin/magpie")
 #: magpie CLI 认得的 agent 键（`magpie ls` 的 id 列）。不在表里的仍走 hub 写手。
-MAGPIE_WRITABLE = {"claude", "codex", "pi", "jcode", "grok"}
+#: 2026-12-17（用户令：写者全收敛）：temp HOME 实测 magpie 可写全部 13 家；
+#: 能安全代理（写后文件形态与 hub reader 对齐）的 9 家入表：
+#:   claude/codex/pi/jcode/grok（原有）+ hermes/opencode/dsh/codebuddy（本轮消双写）
+#: 仍留 hub 的 4 家：
+#:   qoder（native 模型名，magpie 会写成 provider/model）；
+#:   cursor（temp 实测 magpie cursor 拒绝 magpie/ 形式，rc=1）；
+#:   omp（hub 侧 argv-only 不写文件，与 magpie 文件写不冲突；前缀见 VALUE_PREFIX）；
+#:   kimi（ccr 别名块需 hub 补 models 段）。
+MAGPIE_WRITABLE = {"claude", "codex", "pi", "jcode", "grok",
+                   "hermes", "opencode", "dsh", "codebuddy"}
 
 
 def writer_mode() -> str:
     return (os.getenv("MODELCFG_WRITER", "hub") or "hub").strip().lower()
+
+
+def _magpie_cli_model(agent_id: str, model: str) -> str:
+    """hub 落点值 → magpie CLI 认的模型参数。
+
+    magpie 把 `magpie/<provider>/<model>` 视为「经 magpie 网关的模型」；
+    裸 ID 会被当作 agent 自带 provider（temp HOME 实测：pi/hermes/dsh 会
+    「disconnected from magpie」）。所以先剥 hub/历史包装前缀，再加 `magpie/`。
+    上下文后缀（`[1m]`）不进 CLI 参数（magpie 自己按 agent 能力写回）。
+    """
+    bare = normalize_for_compare(model, agent_id)
+    return "magpie/" + bare
+
+
+def _model_matches_readback(agent_id: str, want: str, st: dict) -> bool:
+    """回读判据：current 归一相等，或清单型落点（codebuddy）的 catalog_ids 含目标。"""
+    got = str((st or {}).get("current") or "")
+    if models_equal(got, want, agent_id):
+        return True
+    cat = (st or {}).get("catalog_ids")
+    if cat is not None:
+        want_n = normalize_for_compare(want, agent_id)
+        return any(normalize_for_compare(x, agent_id) == want_n for x in (cat or []))
+    return False
 
 
 def _apply_via_magpie(agent_id: str, model: str) -> dict:
@@ -665,24 +698,29 @@ def _apply_via_magpie(agent_id: str, model: str) -> dict:
             f"请从下拉里重新选一个在册模型", 409)
     before = ""
     try:
-        before = str((spec["read"]() or {}).get("current") or "")
+        st_before = spec["read"]() or {}
+        before = str(st_before.get("current") or "")
     except Exception:  # noqa: BLE001
+        st_before = {}
         pass
+    arg_model = _magpie_cli_model(agent_id, model)
     try:
-        cp = subprocess.run([MAGPIE_BIN, agent_id, model], capture_output=True,
+        cp = subprocess.run([MAGPIE_BIN, agent_id, arg_model], capture_output=True,
                             text=True, timeout=float(os.getenv("MAGPIE_APPLY_TIMEOUT", "25")))
     except (OSError, subprocess.SubprocessError) as e:
         raise ModelCfgError("magpie 写入调用失败：%s: %s" % (type(e).__name__, e), 500)
     if cp.returncode != 0:
         raise ModelCfgError("magpie 拒绝写入（rc=%d）：%s" % (
             cp.returncode, (cp.stderr or cp.stdout or "").strip()[:300]), 502)
-    # 回读验证：文件里读到的必须就是刚设的值（含 bare id 形状差异时用子串兜底）
-    got = ""
+    # 回读验证：文件里读到的必须等价于刚设的值（容忍 [1m] 后缀 / magpie 前缀 /
+    # 清单型落点）；不信 magpie 自述。
+    st_after = {}
     try:
-        got = str((spec["read"]() or {}).get("current") or "")
+        st_after = spec["read"]() or {}
     except Exception:  # noqa: BLE001
-        got = ""
-    ok = got == model or (got and (got.endswith(model) or model.endswith(got)))
+        st_after = {}
+    got = str(st_after.get("current") or "")
+    ok = _model_matches_readback(agent_id, model, st_after)
     if not ok:
         raise ModelCfgError(
             "magpie 返回成功但文件里读不到 %s（读到 %s）⇒ 判失败，未记入 hub"
@@ -776,11 +814,15 @@ def _verify_hub_readback(agent_id: str, model: str, spec: dict, writes) -> None:
         st = {}
     catalog_ids_read = st.get("catalog_ids")
     got_core = got.split("#")[0].strip() if got else ""
-    read_ok = (got == model or got_core == model
+    read_ok = (models_equal(got, model, agent_id)
+               or models_equal(got_core, model, agent_id)
                or (got and (got.endswith(model) or model.endswith(got)))
                or (got_core and got_core.endswith(model)))
-    if catalog_ids_read is not None and model in [str(x) for x in (catalog_ids_read or [])]:
-        read_ok = True
+    if catalog_ids_read is not None:
+        want_n = normalize_for_compare(model, agent_id)
+        if any(normalize_for_compare(x, agent_id) == want_n
+               for x in (catalog_ids_read or [])):
+            read_ok = True
     if write_paths and not read_ok:
         fails.append("%s: 回读 current=%s ≠ 期望 %s" % (agent_id, got or "空", model))
     if fails:

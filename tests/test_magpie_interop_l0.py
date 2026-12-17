@@ -328,6 +328,50 @@ class TestCostMatch(unittest.TestCase):
         self.assertEqual(got["cost_confidence"], "none")
         self.assertNotIn("credits", got)
 
+    def test_caller_key_narrows_to_exact(self):
+        """P2-1：任务带 caller_key_name 时按账本 key 名收敛到唯一候选 ⇒ exact。"""
+        r1 = dict(self._row("workbuddy/x", credits="1"), caller_key_name="run-abc")
+        r2 = dict(self._row("workbuddy/x", credits="9"), caller_key_name="other-key")
+        task = dict(self.BASE, caller_key_name="run-abc")
+        got = cb.match_task(task, [r1, r2])
+        self.assertEqual(got["cost_confidence"], "exact")
+        self.assertEqual(got["credits"], 1.0)
+        self.assertTrue(got["key_matched"])
+
+    def test_caller_key_same_key_multiple_stays_approx(self):
+        r1 = dict(self._row("workbuddy/x"), caller_key_name="run-abc")
+        r2 = dict(self._row("workbuddy/x"), caller_key_name="run-abc")
+        got = cb.match_task(dict(self.BASE, caller_key_name="run-abc"), [r1, r2])
+        self.assertEqual(got["cost_confidence"], "approx")
+        self.assertTrue(got["key_matched"])
+
+
+class TestRecentFailuresTail(unittest.TestCase):
+    def test_tail_read_keeps_recent_and_skips_old(self):
+        """P2-3：尾读不因大文件/首行截断丢行，且旧窗口行不计入。"""
+        import tempfile
+        from datetime import timedelta
+        now = datetime.now(timezone.utc)
+        old_t = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+        new_t = now.isoformat()
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            p = fh.name
+            for i in range(200):
+                fh.write(json.dumps({"t": old_t, "provider": "oldprov", "status": "429"}) + "\n")
+            fh.write(json.dumps({"t": new_t, "provider": "p1", "status": "200"}) + "\n")
+            fh.write(json.dumps({"t": new_t, "provider": "p1", "status": "429"}) + "\n")
+        try:
+            env = dict(os.environ, MAGPIE_USAGE_PATH=p, MAGPIE_ERR_TAIL_BYTES="4096")
+            mc._err_cache = (0.0, {})
+            with mock.patch.dict(os.environ, env, clear=True):
+                out = mc.recent_failures(10)
+            self.assertEqual(out.get("p1", {}).get("total"), 2)
+            self.assertEqual(out.get("p1", {}).get("fail"), 1)
+            self.assertNotIn("oldprov", out)
+        finally:
+            mc._err_cache = (0.0, {})
+            os.unlink(p)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -467,7 +467,28 @@ async def list_servers():
     for r in rows:
         r["args"] = json.loads(r["args"] or "[]")
         r["env"] = "(redacted)" if r["env"] and json.loads(r["env"]) else "{}"
-    return {"servers": rows}
+    # P1-2：职责边界可见化 —— hub.mcp_servers 是 hub 进程内编排/注册表/ACL 的执行面；
+    # magpie library.mcp 是往各 agent 分发 MCP 的分发面（由 magpie MCP router 承接）。
+    # 两者可以同名但语义不同；这里只读并排暴露 + 标重名，不在两边互写（各自权威）。
+    try:
+        import magpie_client
+        ml, merr = magpie_client.library_mcp_list()
+    except Exception as e:  # noqa: BLE001 —— 互调失败不得让 MCP 页 500
+        ml, merr = [], "%s: %s" % (type(e).__name__, str(e)[:160])
+    hub_names = {str(r.get("name") or "") for r in rows if r.get("name")}
+    lib_names = {str(s.get("name") or "") for s in ml if s.get("name")}
+    for s in ml:
+        s["in_hub"] = str(s.get("name") or "") in hub_names
+    return {
+        "servers": rows,
+        "magpie_library": ml,
+        "magpie_error": merr,
+        "duplicates": sorted(hub_names & lib_names),
+        "boundary": {
+            "hub": "进程内聚合/调用/ACL（:3102 /mcp/*）+ 注册表缓存",
+            "magpie": "向各 agent 分发 MCP（library.json + MCP router :3425/mcp/*）",
+        },
+    }
 
 
 @router.delete("/mcp/servers/{sid}")

@@ -1,28 +1,26 @@
-"""magpie UI bridge: one place for the hub frontend to open magpie's own pages.
+"""magpie bridge API: hub 前端/外部的 magpie 统一入口。
 
 Why this exists (2026-11-20):
-- magpie already owns Memory, Sessions, Library (skills/MCP), Usage and the
-  Agents model picker. The hub's own copies are being retired; its frontend
-  should send the reader to magpie's implementation instead of drawing a
-  second one.
-- The magpie web page is key-gated. Returning the key here keeps the hub's
-  single sign-in; it is only handed to a loopback caller or a signed-in hub
-  user, never to an anonymous LAN client.
+- magpie owns the model gateway, quotas, usage, memory and Library distribution.
+- The hub keeps its own process-side orchestration (skills registry/MCP gateway/
+  memory federation) but should be able to hand readers to magpie's own pages
+  through one authenticated bridge instead of duplicating the page key in UI.
 
 Endpoints:
   GET /api/magpie/ui?view=memory|sessions|library|usage|agents|providers&tab=...
       -> {"url": "http://<host>:3430/?k=...&view=...", "view": "..."}
+  GET /api/magpie/status   -> 只读互调状态（模型/额度/写者/路由组）
+
+2026-12-17：删除无调用方的 `/api/magpie/summary`（死 API，且与 magpie
+`/api/memory` `/api/library` 重复）；`/api/magpie/ui` 保留为唯一 UI 跳转入口
+（凭据只发回环或已登录用户）。
 """
 from __future__ import annotations
 
-import http.cookiejar
 import ipaddress
-import json
 import os
-import time
-import urllib.request
 from typing import Optional
-from urllib.parse import urlsplit, urlunsplit, urlencode
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -50,20 +48,18 @@ def _loopback(host: str) -> bool:
 
 
 def _web_base(request: Request) -> str:
-    base = os.getenv("MAGPIE_WEB_URL", "http://127.0.0.1:3430").strip()
-    sp = urlsplit(base)
-    host = request.url.hostname or ""
-    # magpie web binds every address; the browser's host is the one that works
-    # from the LAN/Tailscale too. Replace only a loopback host in the default.
-    if host and (sp.hostname in ("127.0.0.1", "localhost", "::1")):
-        netloc = f"[{host}]" if ":" in host else host
-        port = sp.port or 3430
-        sp = sp._replace(netloc=f"{netloc}:{port}")
-    return urlunsplit(sp)
+    """magpie web 访问基址。
+
+    2026-12-17：magpie web 已收口为 127.0.0.1:3430（仅回环）；LAN/外网经 hub 桥
+    访问，不再把 loopback 改写成请求 Host（那会指向未监听的网卡地址）。
+    需要别的基址显式设 MAGPIE_WEB_URL。
+    """
+    return os.getenv("MAGPIE_WEB_URL", "http://127.0.0.1:3430").strip().rstrip("/")
 
 
 def _key() -> str:
-    return os.getenv("MAGPIE_WEB_KEY", "magpie_hub_embed_key_20261117")
+    """magpie web 页面 key：只从环境变量来，源码不携带默认凭据。"""
+    return os.getenv("MAGPIE_WEB_KEY", "").strip()
 
 
 @router.get("/api/magpie/ui")
@@ -81,18 +77,18 @@ def magpie_ui(request: Request,
         user = None
     if not _loopback(host) and not user:
         raise HTTPException(status_code=403, detail="sign in to the hub first")
+    key = _key()
+    if not key:
+        raise HTTPException(status_code=503,
+                            detail="MAGPIE_WEB_KEY 未配置（agenthub.service / 环境变量）")
 
     magpie_view, default_tab = VIEWS[view]
-    q = [("k", _key()), ("view", magpie_view)]
+    q = [("k", key), ("view", magpie_view)]
     t = tab or default_tab
     if t:
         q.append(("tab", t))
     url = _web_base(request) + "/?" + urlencode(q)
     return {"url": url, "view": magpie_view, "tab": t or "", "signed_in": bool(user)}
-
-
-#: 30s cache: memory/library counts change slowly; the page asks on every open.
-_summary_cache: dict[str, tuple[float, dict]] = {}
 
 
 @router.get("/api/magpie/status")
@@ -125,50 +121,4 @@ def magpie_status():
     except Exception as e:  # noqa: BLE001
         out["groups"] = {"error": "%s: %s" % (type(e).__name__, e)}
     out["writer_exceptions"] = {"jcode": "[providers.ccr] 由 hub 补写；[provider] 由 magpie 写"}
-    return out
-
-
-def _read_json(base: str, path: str) -> dict:
-    """Read a magpie web API with the page key's cookie (two steps: root, then API)."""
-    jar = http.cookiejar.CookieJar()
-    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-    op.open(base + "/?" + urlencode({"k": _key()}), timeout=4).read()
-    with op.open(base + path, timeout=4) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def _summary(base: str) -> dict:
-    mem = _read_json(base, "/api/memory")
-    lib = _read_json(base, "/api/library")
-    rows = mem.get("memories") or []
-    active = sum(1 for m in rows if (m.get("status") or "active") == "active")
-    archived = sum(1 for m in rows if m.get("status") == "archived")
-    return {
-        "memory": {"active": active, "archived": archived, "total": len(rows)},
-        "library": {"skills": len(lib.get("skills") or []),
-                    "mcp": len(lib.get("servers") or lib.get("mcp") or [])},
-        "as_of": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-    }
-
-
-@router.get("/api/magpie/summary")
-def magpie_summary(request: Request):
-    host = request.client.host if request.client else ""
-    user = None
-    try:
-        u, _p, _h = users_mod.identity_of(request)
-        user = u.get("username") if u else None
-    except Exception:  # noqa: BLE001
-        user = None
-    if not _loopback(host) and not user:
-        raise HTTPException(status_code=403, detail="sign in to the hub first")
-    base = _web_base(request)
-    hit = _summary_cache.get(base)
-    if hit and time.time() - hit[0] < 30:
-        return hit[1]
-    try:
-        out = _summary(base)
-    except Exception as e:  # noqa: BLE001 — the page says why, never a fake 0
-        out = {"error": f"magpie 不可读：{type(e).__name__}"}
-    _summary_cache[base] = (time.time(), out)
     return out

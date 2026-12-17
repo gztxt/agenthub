@@ -102,9 +102,12 @@ OPENCODE_JSON = {
     "mcp": {"some-server": {"type": "local", "command": ["node", "x.js"], "enabled": True}},
     "provider": {"ccr": {"npm": "@ai-sdk/openai-compatible", "name": "CCR local router",
                          "options": {"baseURL": "http://127.0.0.1:3425/v1", "apiKey": "k"},
-                         "models": {"old/model-b": {"name": "model-b"}}}},
-    "model": "ccr/old/model-b",
-    "small_model": "ccr/old/model-b",
+                         "models": {"old/model-b": {"name": "model-b"}}},
+                 "magpie": {"npm": "@ai-sdk/openai-compatible", "name": "magpie local router",
+                            "options": {"baseURL": "http://127.0.0.1:3425/v1", "apiKey": "k"},
+                            "models": {"old/model-b": {"name": "model-b"}}}},
+    "model": "magpie/old/model-b",
+    "small_model": "magpie/old/model-b",
     "permission": {"bash": "ask"},
 }
 QODER_JSON = {
@@ -197,9 +200,8 @@ class AReadCurrent(_HomeFixture):
         for aid, want in (("claude", "old/model-a"), ("jcode", "old/model-a"),
                           ("codex", "old/model-a"), ("pi", "old/model-a"),
                           ("grok", "old/model-a"), ("hermes", "old/model-a"),
-                          # v0.13.85 新增三家。⚠ opencode 的现值**自带 provider 前缀**
-                          # （`ccr/old/model-b`）—— 这是它文档要求的形状，不是脏数据。
-                          ("opencode", "ccr/old/model-b"), ("qoder", "Qwen3.8-Flash"),
+                          # opencode 的现值**自带 provider 前缀**（生产为 magpie/，夹具同上）
+                          ("opencode", "magpie/old/model-b"), ("qoder", "Qwen3.8-Flash"),
                           ("cursor", "old/model-a")):
             st = modelcfg.agent_state(aid)
             self.assertTrue(st["supported"], aid)
@@ -262,6 +264,14 @@ class BPreviewNoWrite(_HomeFixture):
         for bad in ("", "a b", 'x"y', "x\ny", "a" * 200):
             with self.assertRaises(modelcfg.ModelCfgError, msg=f"{bad!r} 本该被拒"):
                 modelcfg.validate_model(bad)
+
+    def test_context_suffix_model_id_accepted(self):
+        """magpie 给 claude 写 `...[1m]` 上下文窗口后缀：必须可比较/校验（2026-12-17）。"""
+        self.assertEqual(modelcfg.validate_model("workbuddy/deepseek-v4.1-flash[1m]"),
+                         "workbuddy/deepseek-v4.1-flash[1m]")
+        self.assertTrue(modelcfg.models_equal("workbuddy/x[1m]", "workbuddy/x"))
+        self.assertEqual(modelcfg.bare_model_id("claude", "magpie/workbuddy/x[1m]"),
+                         "workbuddy/x")
 
     def test_cjk_model_id_accepted(self):
         """CCR 给商汤 provider 用了中文 slug「商汤」（2026-11-03 实测 7 条），
@@ -768,7 +778,8 @@ class MValuePrefix(_HomeFixture):
 
     def test_value_prefix_exposed_for_opencode_only(self):
         st = {a["id"]: a for a in modelcfg.list_agents()}
-        self.assertEqual(st["opencode"]["value_prefix"], "ccr/")
+        self.assertEqual(st["opencode"]["value_prefix"], "magpie/")
+        self.assertEqual(st["omp"]["value_prefix"], "magpie/")
         for aid in ("claude", "qoder", "cursor", "codex"):
             self.assertEqual(st[aid]["value_prefix"], "", aid)
 
@@ -777,11 +788,11 @@ class MValuePrefix(_HomeFixture):
         st = {a["id"]: a for a in modelcfg.list_agents()}
         bare = "alibaba/qwen3.8-max"
         prefixed = st["opencode"]["value_prefix"] + bare
-        self.assertEqual(prefixed, "ccr/alibaba/qwen3.8-max")
+        self.assertEqual(prefixed, "magpie/alibaba/qwen3.8-max")
         modelcfg.apply_model("opencode", prefixed)          # 拼出来的值必须真能落笔
         d = json.loads(self._read(".config/opencode/opencode.json"))
         self.assertEqual(d["model"], prefixed)
-        self.assertIn(bare, d["provider"]["ccr"]["models"],
+        self.assertIn(bare, d["provider"]["magpie"]["models"],
                       "provider.models 的键是无前缀裸 ID（本机实测形状）")
         with self.assertRaises(modelcfg.ModelCfgError) as cm:
             modelcfg.apply_model("opencode", bare)          # 裸 ID 仍必须被拒（不许悄悄放行）
@@ -789,8 +800,8 @@ class MValuePrefix(_HomeFixture):
 
     def test_preview_carries_prefix_and_native_models(self):
         """预览与状态必须带同样的两列：前端选 agent 时与保存后刷新时走的是同一份形状。"""
-        pv = modelcfg.preview("opencode", "ccr/a/b")
-        self.assertEqual(pv["value_prefix"], "ccr/")
+        pv = modelcfg.preview("opencode", "magpie/a/b")
+        self.assertEqual(pv["value_prefix"], "magpie/")
         pv2 = modelcfg.preview("qoder", "Qwen3.8-Max")
         self.assertEqual(pv2["models"], ["Qwen3.8-Max", "Qwen3.8-Flash"])
         self.assertEqual(pv2["value_prefix"], "")
@@ -1049,16 +1060,16 @@ class MAutoDiscovery(_HomeFixture):
         self.assertEqual(st["write_mode"], "argv")
         self.assertEqual(st["files"], [], "omp 无明文配置文件（sqlite + models.yml）")
         self.assertIn("--model", st["note"])
-        self.assertEqual(st["value_prefix"], "ccr/",
-                         "omp 的 --model 收 <provider-key>/<id>（实测裸 ID 报 No API key）")
+        self.assertEqual(st["value_prefix"], "magpie/",
+                         "omp 的 --model 收 <provider-key>/<id>（models.yml 实测 provider=magpie）")
 
     def test_omp_apply_only_touches_hub_side(self):
-        # 值必须带 ccr/ 前缀 —— 2026-10-25 实测 omp --model 的形状（见 VALUE_PREFIX）。
-        out = modelcfg.apply_model("omp", "ccr/openrouter/openrouter/free")
+        # 值必须带 provider 前缀 —— 生产 models.yml 的 provider key 是 magpie（见 VALUE_PREFIX）。
+        out = modelcfg.apply_model("omp", "magpie/openrouter/openrouter/free")
         self.assertEqual(out["applied"], [], "argv-only 不许写任何文件")
-        self.assertEqual(modelcfg.hub_model("omp"), "ccr/openrouter/openrouter/free")
+        self.assertEqual(modelcfg.hub_model("omp"), "magpie/openrouter/openrouter/free")
         self.assertEqual(modelcfg.terminal_argv("omp", modelcfg.hub_model("omp")),
-                         ["--model", "ccr/openrouter/openrouter/free"],
+                         ["--model", "magpie/openrouter/openrouter/free"],
                          "hub 拉起 omp 终端必须追加 --model（term.py:912 同款通路）")
         # 假 HOME 里不该被创建出任何 omp 配置文件
         self.assertEqual(list((self.home / ".omp").glob("**/*.json")) if
@@ -1066,12 +1077,12 @@ class MAutoDiscovery(_HomeFixture):
                          "apply 不许顺手创建配置文件")
 
     def test_omp_preview_reports_injection_not_files(self):
-        p = modelcfg.preview("omp", "ccr/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
+        p = modelcfg.preview("omp", "magpie/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free")
         self.assertEqual(p["files"], [])
         self.assertEqual(p["argv"],
-                         ["--model", "ccr/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"])
+                         ["--model", "magpie/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"])
         self.assertEqual(p["write_mode"], "argv")
-        self.assertEqual(p["value_prefix"], "ccr/")
+        self.assertEqual(p["value_prefix"], "magpie/")
 
     def test_dsh_is_writable_via_profile(self):
         """2026-11-04 改判：「TUI 无 --model」不等于不支持。

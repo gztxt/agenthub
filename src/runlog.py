@@ -508,19 +508,15 @@ async def runlog_cost(request: Request,
                       group_by: str = Query(default="client,model", max_length=80),
                       window: int = Query(default=24, ge=0, le=8760),
                       limit: int = Query(default=100, ge=1, le=500)):
-    """单位成功任务成本：CCR usage 账本的**只读**聚合（P0-2）。
+    """单位成功任务成本：magpie 用量账本的**只读**聚合（2026-12-17 改判）。
 
-    单独一个 path、**不复用 /api/runlog**：数据源不同（那边是 hub 自己的
-    `profile_events`，这边是 CCR 的 `usage.sqlite`），混进一个回包会让「日志」与
-    「账单」两套语义互相污染（一个走 db.query、一个走只读 URI，连失败模式都不同）。
+    数据源从已停更的 CCR `usage.sqlite` 切到 magpie `usage --csv` 逐调用明细
+    （经 `magpie_usage.group_summary` 聚合）。单独一个 path、**不复用 /api/runlog**：
+    数据源不同（那边是 hub 自己的 `profile_events`）。
 
-    `group_by` 只收 `usage_ledger.GROUP_COLS`；`logical_model` **明确拒绝**
-    （2026-09-07 判例：账本逻辑名不是客户端/模型 ID，误用致 jcode 不可用）。
-    回包带 `attribution`：当前实测 CCR 不透传客户端 `X-Request-Id` ⇒ `approximate`
-    （按 client×model×时间窗近似），调用方不得当作精确对齐。
-
-    fail-closed：账本缺失/打不开 ⇒ **503 + ok:false**，绝不回 0 当成功
-    （免费模型 cost_usd 就是 NULL，静默 0 = 谎报成本）。
+    `group_by` 只收 `usage_ledger.GROUP_COLS`（client→magpie agent、model、provider、
+    credential_id→caller_key/account）；`logical_model` **明确拒绝**。
+    fail-closed：账本读不到 ⇒ **503 + ok:false**，绝不回 0 当成功。
     """
     _require_read(request)
 
@@ -533,8 +529,16 @@ async def runlog_cost(request: Request,
             400, f"group_by 只允许 {list(usage_ledger.GROUP_COLS)}，收到 {bad}"
                  "（logical_model 是 CCR 内部逻辑名，不是客户端/模型 ID）")
 
-    since, until = usage_ledger.window_bounds(window)
-    data = usage_ledger.summary(group_by=cols, since=since, until=until, limit=limit)
-    if not data.get("ok"):
-        raise HTTPException(503, f"usage ledger unavailable: {data.get('error')}")
+    import magpie_client
+    import magpie_usage
+    days = 365 if int(window) <= 0 else max(1, int((int(window) + 23) // 24))
+    rows, why = magpie_client.usage_rows(days=days)
+    if rows is None:
+        raise HTTPException(503, f"magpie usage unavailable: {why or 'unknown'}")
+    since_ts = None
+    if int(window) > 0:
+        import time as _time
+        since_ts = _time.time() - int(window) * 3600
+    data = magpie_usage.group_summary(rows, cols, limit=limit, since_ts=since_ts)
+    data["window"] = int(window)
     return data

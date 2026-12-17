@@ -1,4 +1,4 @@
-"""L0：上游网关体检（`src/gwprobe.py`）—— /health 的 `ccr_gateway` 情报源。
+"""L0：上游网关体检（`src/gwprobe.py`）—— /health 的 `magpie_gateway` 情报源。
 
 为什么值得单独钉闸门（2026-09-25 实测驱动，不是假想）：
   · 本机三次同源事故都是**模型 ID 失效而 /health 全绿**：09-06 `minimax-m3:free` HTTP 400、

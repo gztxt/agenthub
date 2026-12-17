@@ -42,6 +42,28 @@ EMBED_PROXY_MAP: Dict[str, str] = {}
 PI_WEB_SECRET_FILE = os.getenv("PI_WEB_SECRET_FILE", "/home/gztxt/.config/pi-web.secret")
 
 
+def _panel_url(p: dict) -> Optional[str]:
+    """返回面板浏览器 URL；`panel_key_env` 声明的密钥运行时从环境变量注入。
+
+    为什么不把 `?k=...` 写进 PROFILES 源码：源码会被提交/打包/导出，凭据不能落盘。
+    注入口：agenthub.service 的 Environment=MAGPIE_WEB_KEY（与 magpie.service 同值）。
+    """
+    url = p.get("panel")
+    if not url:
+        return url
+    env_name = p.get("panel_key_env")
+    if env_name:
+        key = os.getenv(env_name, "").strip()
+        if key:
+            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+            sp = urlsplit(url)
+            q = parse_qsl(sp.query, keep_blank_values=True)
+            if not any(k == "k" for k, _ in q):
+                q.append(("k", key))
+            url = urlunsplit((sp.scheme, sp.netloc, sp.path, urlencode(q), sp.fragment))
+    return url
+
+
 def embed_proxy_targets() -> List[Dict[str, object]]:
     """列出需要 ⌘K 桥代注入的 embed 上游（id / host / port）。
 
@@ -61,7 +83,7 @@ def embed_proxy_targets() -> List[Dict[str, object]]:
         else:
             url = None
         if not url and p.get("panel") and (not p.get("panel_auth") or p.get("bridge_secret")):
-            url = p["panel"]
+            url = _panel_url(p)
         if not url:
             continue
         sp = urlsplit(url)
@@ -749,9 +771,9 @@ PROFILES: List[dict] = [
     {"id": "magpie", "name": "magpie Gateway", "kind": "gateway",
      "detect": {"proc": [r"magpie serve", r"/magpie-bin/magpie"], "systemd": ["magpie"]},
      # 2026-11-17：magpie serve --web 同进程提供网关 :3425 + web 面板 :3430。
-     # panel 带固定 MAGPIE_WEB_KEY（?k=），桥保留 query 代注入 ⇒ 嵌入免二次登录（单一登录=hub）。
+     # 2026-12-17：key 不再写进源码；运行时从 MAGPIE_WEB_KEY 环境变量注入（panel_key_env）。
      "cli": "/vol1/magpie-bin/magpie", "port": 3425, "ui": None,
-     "panel": "http://127.0.0.1:3430/?k=magpie_hub_embed_key_20261117",
+     "panel": "http://127.0.0.1:3430/", "panel_key_env": "MAGPIE_WEB_KEY",
      "desc": "跨 agent 统一模型网关 :3425 + web 面板 :3430（magpie serve --web，用户级常驻；provider 待手动添加）"},
     # 2026-11-17：Agent2API 面板只绑回环 :3065（AGENT2API_HOST=127.0.0.1）。不给画像则 hub
     # 无 embed entry、前端只能直连回环 ⇒ 远程浏览器指向用户自己机器 ERR_CONNECTION_REFUSED。
@@ -1228,15 +1250,16 @@ def entries_for(p: dict, status: str) -> List[dict]:
             # 同 agent 口径：新窗口也走桥（没桥的 id 原样保留，不静默改地址）。
             # 典型收益：proxy-panel 的 401+WWW-Authenticate 不再弹原生 Basic 框，
             # 由桥按 hub_session 把门并代补 Authorization。
+            _purl = _panel_url(p)
             es.append({"type": "open", "label": "打开面板",
-                       "url": _embed_proxy_url(p["id"], p["panel"]),
+                       "url": _embed_proxy_url(p["id"], _purl),
                        "probe_port": panel_port(p)})
             # Basic 鉴权面板默认不生成 embed：浏览器禁止跨源 iframe 内弹认证框，嵌入必然 401 白屏。
             # 例外（2026-11-02）：画像声明了 `bridge_secret` ⇒ 由 hub 的桥自出登录页并代补
             # Authorization，此时嵌页可用（proxy-panel 即此路径）。
             if not p.get("panel_auth") or p.get("bridge_secret"):
                 es.append({"type": "embed", "label": "嵌入会话",
-                           "url": _embed_proxy_url(p["id"], p["panel"]),
+                           "url": _embed_proxy_url(p["id"], _purl),
                            "probe_port": panel_port(p)})
         if p.get("terminal"):
             es.append({"type": "term", "label": "终端", "agent": p["id"]})

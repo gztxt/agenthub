@@ -1,3 +1,75 @@
+## v0.13.251 — agenthub × magpie 统一融合：数据源/写者/边界/安全/成本（2026-12-17）
+
+**来源**：用户令「详细分析评估本机 agenthub 与 magpie 的互相结合和调用、功能互补与重叠，
+重叠部分选更适合项目的；授权全部按建议逐步执行、验证、提交、推送」。
+完整方案与证据见 `docs/MAGPIE-HUB-UNIFICATION-20261217.md`。
+
+### 一、P0（静默失效 / 双写者）
+
+| 项 | 根因（实测） | 修法 |
+|---|---|---|
+| P0-1 模型计量 | `modelcalls`/`runlog_cost` 仍读停更的 CCR `usage.sqlite`（最终更新停在 11-17）⇒ 计量静默 0 | 新增 `src/magpie_usage.py` 纯聚合；`magpie_client.usage_rows()` 补 `duration_ms`/`cache_write_tokens`/`_cost_missing`；`modelcalls`、`/api/monitor/model-calls`、`runlog_cost` 全切 magpie 用量账本，取不到 fail-closed 报错不写 0 |
+| P0-2 模型写者 | `MAGPIE_WRITABLE` 仅 6 家；CLI 传裸 ID 会被 magpie 写为 disconnected；`[1m]` 后缀与目录 ID 比较不等；omp/opencode 前缀仍 `ccr/` | 写者扩至 9 家（claude/codex/pi/jcode/grok/hermes/opencode/dsh/codebuddy）；`_magpie_cli_model()` 统一传 `magpie/<bare>` 且剥上下文后缀；`modelcfg_shape` 加 `strip_context_suffix`/`normalize_for_compare`/`models_equal`；`modelcfg_verify`、`modelgate.normalize` 同口径 |
+| P0-3 联邦记忆 | `memfed` 的 `magpie_memory` 源把 superseded(123)/archived(7) 也召回 | 按 frontmatter `status` 仅保留 active/candidate |
+
+### 二、P1（模块边界 / 安全收口）
+
+- **P1-1 技能分发收归 magpie**：`library.json` 托管的技能在 install/remove 目标映射到 magpie agent
+  （claude/codex/pi/workbuddy/codebuddy/hermes/grok）时，委托 `magpie library skill agents`
+  （`magpie_client.library_skill_set_agents`），写后回读软链校验；CLI 失败 502 fail-closed。
+  未托管技能/未映射路由仍走 hub 软链原路径；qoder 因目录不同（security/skills vs skills）不映射。
+- **P1-2 MCP 职责边界可见化**：`GET /mcp/servers` 保留 `servers`，新增只读 `magpie_library`、
+  `duplicates`、`magpie_error`、`boundary`；MCP 页新增只读「magpie Library · MCP 分发」表。
+  口径：hub 管进程内聚合/调用/ACL 与注册表，magpie 管向 agent 分发（library + MCP router）。
+- **P1-3 清理误标与死 API**：撤销 `_RETIRED_PREFIXES` 与 `retired_endpoint_headers`（记忆/技能/MCP/
+  模型计量页仍在用且带 hub 独有扩展）；删除无调用方的 `GET /api/magpie/summary`。
+- **P1-4 CCR 残留清理**：`api_models.py` 删除 `_CCR_CONFIG_DB`/`_ccr_display_names`/
+  `_fallback_catalog`/`_merge_catalog`（网关 `/v1/models` 为唯一真源）；`/health` 的
+  `ccr_gateway` 改名 `magpie_gateway`（`model_gate`/`gwprobe` 同步）。
+- **P1-5 magpie web 安全收口**：`magpie.service` `--web=0.0.0.0:3430` → `127.0.0.1:3430`
+  （仅回环；LAN/外网经 hub 桥鉴权）；源码移除 `MAGPIE_WEB_KEY` 默认值，运行时由
+  `agenthub.service` 的 0600 `EnvironmentFile=/home/gztxt/.config/magpie/agenthub-web.env`
+  注入（`deploy/agenthub.service` 同批镜像，不含密钥值；`api_magpie._key()` 未配 503；
+  `profiles._panel_url()` 通过 `panel_key_env` 动态拼 `?k=`）；`/api/magpie/ui` 不再把回环地址
+  改写成请求 Host。实测：`ss -ltn` 仅 `127.0.0.1:3430`，带 key 303 / 不带 key 401，
+  `:3425/v1/models` 200。
+
+### 三、P2（成本 / 保留期 / 性能）
+
+- **P2-1 成本精确化钩子**：`cost_backfill.match_task` 支持任务带 `caller_key_name`/
+  `gateway_key_name`/`key_name` 时按账本 `caller_key_name` 列过滤（唯一同模型候选 ⇒ `exact`，
+  同 key 多条仍 `approx` 并标 `key_matched`）。per-run key 注入仍需改 adapter 鉴权面（R1）。
+- **P2-2 magpie 保留期**：`gatewayKeepDays 30`、`gatewayKeepMB 2048`（原 `-1` 无上限）。
+- **P2-3 配额闸门性能**：`magpie_client.recent_failures()` 改尾读 `usage.jsonl` 最后 2MB
+  （`MAGPIE_ERR_TAIL_BYTES` 可调），不再每 30s 全量读 21MB 账本；截断半行丢弃、时间窗过滤不变。
+
+### 四、验证
+
+```
+pytest 相关 14 文件（含新增 test_skill_magpie_delegate_l0 / test_mcp_magpie_boundary_l0 /
+test_magpie_security_l0）  322 passed, 15 subtests passed
+pytest cost/interop/plan   42 passed
+全量 L0：ran=5023 skipped=0 failures=0 errors=0，validity=pass
+收集器对账：unittest=5103 = pytest=5103（235.9s）
+```
+
+前端：`scripts/build_hubjs.sh` 重建 `static/hub.js`（14,024 行，md5 `bbbcbe8c`）。
+生产：`magpie.service` 已 `daemon-reload` + 重启并端到端验证；`agenthub.service` 已切到 0600
+`EnvironmentFile` 并 `daemon-reload`（`deploy/agenthub.service` 同步镜像），hub 代码待下次
+`term_sessions=0` 经 `scripts/hub-restart.sh` 安全重启后生效（本会话在 agenthub cgroup 内有
+活终端，未强杀）。
+L1 host：`ran=79 skipped=1 failures=0 errors=0`（1 skip 为已知主机条件用例）。
+
+### 五、回滚
+
+- 代码：`git revert <commit>`；各改动文件同目录留有 `*.bak-20261217_*-{magpiecost,magpiewriter,magpiemem,skilldist,mcpbound,p1ui,ccrclean2,magpiesec,p2,v251}`。
+- systemd：`~/.config/systemd/user/magpie.service.bak-20261217_221615-loopback`、
+  `agenthub.service.bak-20261217_221615-webkeyenv`；恢复后 `systemctl --user daemon-reload`。
+- magpie 配置：`~/.config/magpie/settings.json.bak-20261217_*-retention`。
+- 未改 `.env`；`MAGPIE_WEB_KEY` 值未轮换（保持现网一致，避免运行中 hub 面板失效）。
+
+---
+
 ## v0.13.250 — 协同 A/B 批：把「声明了但没接线」的护栏接上（2026-12-17）
 
 **来源**：用户令「分析协同模块执行过的任务 → 对比联网资料与现有代码 → 修复和优化」，

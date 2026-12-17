@@ -1979,7 +1979,7 @@ async function usersPanelNew() {
 /* ── 模型调用计量面板（2026-11-07 上线，2026-11-08 改为行级明细 + 各列排序）──
    表格一行 = UTC 日 × agent(client) × model，列：Agent / 模型 / 日期 / 调用 /
    用量(tokens) / 均耗时 / 总耗时。排序纯前端内存排序，一次取数，不重复请求。
-   数据源 = /api/monitor/model-calls/overview（CCR usage_events 只读聚合）。 */
+   数据源 = /api/monitor/model-calls/overview（magpie 用量账本 usage --csv 只读聚合）。 */
 let mclRows = [];
 let mclSort = { key: 'total_tokens', dir: -1 };
 const MCL_COLS = [
@@ -2100,18 +2100,17 @@ function mclRender(d) {
   h += '<div id="mclTable"></div>';
   h += '<div class="hint" style="margin-top:8px">点击表头按该列排序（再点一次反向）。' +
        '用量 = total_tokens；均耗时 = 该组 AVG(duration_ms)；总耗时 = SUM(duration_ms)。</div>';
-  /* 归因口径必须写在页面上：Agent 列的名取自 agents 清单（profiles 注册表），
-     而网关账本只记**凭据名**。同一把 key 被多个 agent 共用时账本层面分不出，
-     这些行会显示「未归属」并保留原始凭据名 —— 不能让读的人以为是某某个 agent。 */
-  h += '<div class="hint" style="margin-top:4px">Agent 列取自 agents 清单；' +
-       '「未归属」= 网关凭据名无法对应到任何 agent（悬停行首列可看原始凭据名）。' +
-       '每种 agent 用独立网关凭据时才能逐 agent 精确归因。</div>';
+  /* 归因口径必须写在页面上：Agent 列取自 magpie 账本的 agent 列，再按 agents
+     清单映射显示名；非 agent 客户端（curl/Python/Provider 探测等）显示「未归属」并
+     保留原始来源值 —— 不能让读的人误以为是某某个 agent。 */
+  h += '<div class="hint" style="margin-top:4px">Agent 列取自 magpie 账本（agent 列）并按 agents 清单映射；' +
+       '「未归属」= 非 agent 客户端（原始来源见行首列悬停）。</div>';
   if (d.by_agent && Object.keys(d.by_agent).length) {
     h += '<div class="hint" style="margin-top:6px">Agent 调用分布：' +
          Object.entries(d.by_agent).map(([s, n]) => escapeHtml(s) + '=' + n).join(' · ') + '</div>';
   }
   if (d.by_scene && Object.keys(d.by_scene).length) {
-    h += '<div class="hint" style="margin-top:6px">网关凭据分布（非 agent）：' +
+    h += '<div class="hint" style="margin-top:6px">原始来源分布（magpie agent 列）：' +
          Object.entries(d.by_scene).map(([s, n]) => escapeHtml(s) + '=' + n).join(' · ') + '</div>';
   }
   box.innerHTML = h;

@@ -27,6 +27,11 @@ hub 自己的 `spent_tokens` 只是 adapter 回包里那段 usage（实测一次
 `magpie gateway-key issue` 能在协议层给出唯一关联键，但要求每个 run 注入独立凭据、
 并改 adapter 的鉴权注入路径 —— 属共享配置变更，本轮先不做；时间窗近似先跑通，
 精度不够再按 R1 申请。
+
+2026-12-17（P2-1）：已补上 `caller_key_name` 精确过滤钩子 —— 任务带
+`caller_key_name`/`gateway_key_name`/`key_name` 时，先用 magpie 账本的
+`caller_key_name` 列收敛候选（单条同模型 ⇒ exact）。待派发侧接通 per-run key 后
+自动生效，无 key 时行为与旧逻辑一致。
 """
 from __future__ import annotations
 
@@ -176,6 +181,20 @@ def match_task(task: dict, rows: Iterable[dict]) -> Dict[str, Any]:
     # 同 agent 的候选优先：同一模型被多个 agent 并发时，避免把别人的账算到本任务。
     best = max(c[2] for c in cands)
     same = [c for c in cands if c[2] == best]
+
+    # P2-1：若任务带 caller key 名（caller_key_name / gateway_key_name / key_name），
+    # 先按 magpie 账本的 caller_key_name 精确过滤 —— per-run/per-scene key 接通后，
+    # 同模型并发也能收敛到唯一候选（exact）。没带或没有匹配行时保持原时间窗口径。
+    key_name = str(task.get("caller_key_name") or task.get("gateway_key_name")
+                   or task.get("key_name") or "").strip().lower()
+    conf_override = ""
+    if key_name:
+        by_key = [c for c in cands
+                  if str(c[1].get("caller_key_name") or "").strip().lower() == key_name]
+        if by_key:
+            same = by_key
+            conf_override = "exact" if len(by_key) == 1 and by_key[0][0] == "exact" else "key"
+
     credits = 0.0
     cost_usd = 0.0
     ttft = None
@@ -193,11 +212,22 @@ def match_task(task: dict, rows: Iterable[dict]) -> Dict[str, Any]:
             ttft = v if ttft is None else min(ttft, v)
         except (TypeError, ValueError):
             pass
-    conf = "exact" if len(same) == 1 and same[0][0] == "exact" else "approx"
+    if conf_override == "exact":
+        conf = "exact"
+    elif conf_override == "key":
+        # 同一 caller key 下仍有多条：比无 key 的跨 agent 模糊匹配可信，但账目里无法
+        # 拆到单次调用 —— 仍按 approx 记（不伪造 exact），reason 注明 key 命中。
+        conf = "approx"
+    else:
+        conf = "exact" if len(same) == 1 and same[0][0] == "exact" else "approx"
+    reason = "" if conf == "exact" else (
+        "caller key 命中但同 key 下多条/靠 served 匹配" if conf_override == "key"
+        else "多条/靠 served 匹配")
     return {"credits": round(credits, 6), "cost_usd": round(cost_usd, 6),
             "ttft_ms": int(ttft) if ttft is not None else None,
             "cost_confidence": conf, "matches": len(same),
-            "reason": "" if conf == "exact" else "多条/靠 served 匹配"}
+            "key_matched": bool(conf_override),
+            "reason": reason}
 
 
 def backfill_run(db, run_id: str, *, now: Optional[datetime] = None,

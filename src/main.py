@@ -130,7 +130,33 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.250"
+VERSION = "0.13.251"
+# ── v0.13.251（2026-12-17）agenthub × magpie 统一融合：P0 数据源/写者/记忆 + P1 边界/安全 + P2 成本/保留期/性能 ─
+# 根因：magpie 已接替 CCR 成为模型网关/用量账本/技能分发/记忆控制面，但 hub 仍读退役 CCR 账本
+# （静默 0）、模型写者双写且 [1m] 后缀比较不等、联邦记忆混入 superseded/archived、技能增删绕过
+# library 双写软链、MCP 两执行面不可见、/api/magpie/ui 等被误标退役且 key 硬编码、usage.jsonl
+# 每次整文件扫。逐项修法（均有 L0 单测/实测证据）：
+#   ① 数据源/写者/记忆（P0）：P0-1 模型计量切 magpie_usage（magpie usage --csv 逐调用明细）
+#     + 成本聚合/回填 fail-closed；
+#   · P0-2 模型写者收敛：MAGPIE_WRITABLE 扩 9 家 + _magpie_cli_model 传 magpie/<bare>（剥 [1m]）
+#     + models_equal 归一；omp/opencode 前缀改 magpie/；
+#   · P0-3 memfed magpie_memory 源按 frontmatter status 过滤 superseded/archived；
+#   ② 模块边界（P1-1/P1-2/P1-3）：P1-1 技能安装/卸载对 magpie 托管技能委托
+#     library_skill_set_agents（回读校验，失败 502）；
+#   · P1-2 GET /mcp/servers 并排暴露 magpie_library/duplicates + 前端只读展示（边界：hub=进程内
+#     编排/ACL，magpie=向 agent 分发）；
+#   · P1-3 撤销 /api/memory|/api/skill|/api/mcp|/api/monitor/model-calls 的误标退役与 Deprecation
+#     头；删除无调用方的 /api/magpie/summary；
+#   ③ CCR 残留与 web 安全（P1-4/P1-5）：P1-4 删 api_models 的 CCR config.sqlite 兜底/合并/显示名；
+#     /health 的 ccr_gateway 改名 magpie_gateway；
+#   · P1-5 magpie web 收口 127.0.0.1:3430；MAGPIE_WEB_KEY 从源码移除、改由 systemd 环境变量注入
+#     （profiles panel_key_env / api_magpie._key，未配置 503 fail-closed）；
+#   ④ 成本/保留期/性能（P2）：P2-1 cost_backfill 支持 caller_key_name 精确过滤钩子
+#     （per-run key 接通后自动 exact）；
+#   · P2-2 magpie gatewayKeepDays=30 / gatewayKeepMB=2048；
+#   · P2-3 recent_failures 改尾读 usage.jsonl（默认 2MB），不再每次读整份 21MB 文件。
+# 生产生效：magpie.service 已重启并实测 3425/3430；agenthub 代码需下次 term_sessions=0 时经
+# scripts/hub-restart.sh 安全重启后生效（本会话有活终端，未强杀）。
 # ── v0.13.250（2026-12-17）协同 A/B 批：把「声明了但没接线」的护栏接上 ────────────
 # 根因一（心跳死代码）：`_execute_run` 引用了**未定义**的模块级 `_hb_prev`，整段被
 #   `except Exception: pass` 吞掉 ⇒ TASK_HEARTBEAT_STALL_S 自 T-10 起从未生效，
@@ -1124,18 +1150,9 @@ def _rate_prune(now: float) -> None:
         _api_rate.pop(oldest, None)
 
 
-#: 2026-11-20：这些域的 UI 已改由 magpie 提供；端点为老客户端保留一版，
-#: 响应带 Deprecation/Link，提醒调用方迁到 /api/magpie/ui 指向的 magpie 页面。
-_RETIRED_PREFIXES = ("/api/memory", "/api/skill", "/api/mcp", "/api/monitor/model-calls")
-
-
-@app.middleware("http")
-async def retired_endpoint_headers(request: Request, call_next):
-    resp = await call_next(request)
-    if any(request.url.path.startswith(p) for p in _RETIRED_PREFIXES):
-        resp.headers["Deprecation"] = "true"
-        resp.headers["Link"] = '</api/magpie/ui>; rel="successor-version"'
-    return resp
+#: 2026-11-20 曾把 /api/memory /api/skill /api/mcp /api/monitor/model-calls 标成「退役」
+#: 并加 Deprecation 头；2026-12-17 实测这些端点仍被 hub 前端（记忆/技能/MCP/模型计量页）
+#: 和独有扩展功能持续使用 ⇒ 撤销误标，不再向活跃端点注入 Deprecation/Link 头。
 
 
 @app.middleware("http")
@@ -1467,7 +1484,7 @@ async def health(request: Request):
     # 「静默不可用」家族。现在 watch 里的每个写死 ID 是否仍在册，直接是 /health 的可断言字段。
     # 纯读缓存（gwprobe 自己 stale-while-revalidate，TTL 300s），**不改 status**：
     # 上游网关不可达不等于 hub 坏了，与 code_stale / memory_backend 同一设计意图。
-    out["ccr_gateway"] = gwprobe.status()
+    out["magpie_gateway"] = gwprobe.status()
     # 配置模型 ⊂ 网关清单（2026-11-02 第 11 点）。为什么加：11-02 实测又一个死模型
     # （`agnes/agnes-2.5-flash` 整族被上游扁掉）—— 拆解 100% 400、后台压缩静默返空，
     # 而 /health 全绿 —— 这是 09-06 / 09-19 / 09-23 之后的**第四次同源事故**。
@@ -1475,7 +1492,7 @@ async def health(request: Request):
     # 口径：纯读（清单来自 gwprobe 缓存，不额外发网络），**不改 status**（网关不可达 ≠ hub 坏了），
     # 取不到清单时报 unknown（`checked:false`），不判死 —— 与 intake 的 count=0 口径同源。
     # 覆盖 9 类 16 处写死模型，明细见 src/modelgate.py 模块头。
-    out["model_gate"] = modelgate.status(catalog=out["ccr_gateway"].get("models") or [])
+    out["model_gate"] = modelgate.status(catalog=out["magpie_gateway"].get("models") or [])
     # 保留期清理状态：最近一轮删除数、完成时间与异常。
     # 只读进程内状态，不触发清理，也不改 status（无清理读数 ≠ hub 已坏）。
     try:
@@ -1939,7 +1956,7 @@ async def startup():
         _drift_log(_drift_tick(), "启动")
     except Exception as e:  # noqa: BLE001 —— 体检/写回出岔子不许拖垮整个启动
         log.warning(f"[modelcfg] 启动漂移处理异常：{type(e).__name__}: {str(e)[:160]}")
-    # 上游网关注入（/health 的 ccr_gateway 情报源）。watch 放两个「写死在配置里的模型 ID」：
+    # 上游网关注入（/health 的 magpie_gateway 情报源）。watch 放两个「写死在配置里的模型 ID」：
     # manager 用的那个 + vitals L4 探针用的那个。上游一旦改名/下架，watch.<id>=false 当天可见，
     # 不必等探活烧一轮 token 才发现（09-23 的 M1 阻塞「拿不到在线清单」就此长期解除）。
     gwprobe.configure(config.manager_llm_base, config.manager_llm_key,

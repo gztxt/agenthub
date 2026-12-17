@@ -2,7 +2,8 @@
 
 > 面向**新机器 / 外部用户**：本仓是**无头 Web 服务**（FastAPI + 原生 JS）。
 > 本文只讲「怎么把它跑起来、怎么确认它真的在跑」；功能语义见 [`../README.md`](../README.md)，
-> 设计决策见 [`../DESIGN.md`](../DESIGN.md)，版本历史见 [`../CHANGELOG.md`](../CHANGELOG.md)。
+> 设计决策见 [`../DESIGN.md`](../DESIGN.md)，版本历史见 [`../CHANGELOG.md`](../CHANGELOG.md)；
+> 跑起来之后每个页面、每条判据怎么用，见 [`HANDBOOK.md`](HANDBOOK.md)。
 > **所有命令都已在本机实测**（2026-10-12，v0.13.102）。
 
 ## 0. 前提

@@ -6,6 +6,8 @@ Qdrant sidecar）按本机 NAS 军规有意裁剪。评估全文见
 [`docs/Agent_Manager_融合评估报告.md`](docs/Agent_Manager_融合评估报告.md)（2026-09-06 融合裁定）。
 
 **第一次用请先读 [`docs/QUICKSTART.md`](docs/QUICKSTART.md)** —— 从零跑起来、配置、验收、故障排查。
+想知道「每个页面在做什么、每条判据怎么读」，读 [`docs/HANDBOOK.md`](docs/HANDBOOK.md) ——
+全貌与操作地图（分层、功能模块、接口分组、`/health`、起停与容量、测试闸门一页打通）。
 
 > **版本历史见 [`CHANGELOG.md`](CHANGELOG.md)** —— 本 README 只讲「现在是什么」，不讲「哪一版改了什么」。
 > 逐版本施工流水见 [`docs/HISTORY-features.md`](docs/HISTORY-features.md)。

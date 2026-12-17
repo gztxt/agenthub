@@ -24,14 +24,15 @@ hub 自己的 `spent_tokens` 只是 adapter 回包里那段 usage（实测一次
 
 ## 为何不用 per-run gateway key 做精确关联（R1）
 
-`magpie gateway-key issue` 能在协议层给出唯一关联键，但要求每个 run 注入独立凭据、
+`magpie gateway-key issue --ttl` 能在协议层给出唯一关联键，但要求每个 run 注入独立凭据、
 并改 adapter 的鉴权注入路径 —— 属共享配置变更，本轮先不做；时间窗近似先跑通，
 精度不够再按 R1 申请。
 
 2026-12-17（P2-1）：已补上 `caller_key_name` 精确过滤钩子 —— 任务带
-`caller_key_name`/`gateway_key_name`/`key_name` 时，先用 magpie 账本的
-`caller_key_name` 列收敛候选（单条同模型 ⇒ exact）。待派发侧接通 per-run key 后
-自动生效，无 key 时行为与旧逻辑一致。
+`caller_key_name` 时，先用 magpie 账本的 `caller_key_name` 列收敛候选（单条同模型 ⇒ exact）。
+派发侧可由 `COST_EXACT_KEYS=1` 打开「每任务短命 key」（`src/cost_keys.py`，默认关闭；
+只对实测支持环境变量鉴权的 claude-code/codex/dsh 生效），key 名随派发写入
+`tasks.caller_key_name`，回填自动收敛。无 key 时行为与旧逻辑一致。
 """
 from __future__ import annotations
 
@@ -60,6 +61,8 @@ _COLS = (
     ("ttft_ms", "INTEGER"),
     ("cost_confidence", "TEXT"),
     ("cost_matched_at", "TEXT"),
+    # 2026-12-17（P2-1）：派发时签发的短命 gateway key 名；回填按它收敛到唯一调用。
+    ("caller_key_name", "TEXT"),
 )
 
 
@@ -235,7 +238,8 @@ def backfill_run(db, run_id: str, *, now: Optional[datetime] = None,
     """回填一个 run 下所有已完成任务。返回摘要（不静默失败）。"""
     ensure_schema(db)
     tasks = db.query(
-        "SELECT task_id, agent_id, model, model_planned, started_at, finished_at, cost_confidence"
+        "SELECT task_id, agent_id, model, model_planned, started_at, finished_at,"
+        " cost_confidence, caller_key_name"
         " FROM tasks WHERE run_id=? AND status IN ('success','failed')", (run_id,))
     if not tasks:
         return {"run_id": run_id, "updated": 0, "reason": "无可回填任务"}

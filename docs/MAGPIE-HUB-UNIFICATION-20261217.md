@@ -57,7 +57,15 @@
   返回 False ⇒ `/api/magpie/ui` 对本机误判 403；已改为先解 `ipv4_mapped` 再判，并补 L0 用例。
 
 ### P2-1/2/3
-- **成本精确化**：`cost_backfill.match_task` 支持任务带 `caller_key_name`/`gateway_key_name`/`key_name` 时按账本 `caller_key_name` 过滤收敛（唯一 exact ⇒ `exact`；同 key 多条仍 `approx` + `key_matched`）。per-run key 注入需改 adapter 鉴权面（R1），本轮提供钩子不改共享配置。
+- **成本精确化**：`cost_backfill.match_task` 支持任务带 `caller_key_name`/`gateway_key_name`/`key_name` 时按账本 `caller_key_name` 过滤收敛（唯一 exact ⇒ `exact`；同 key 多条仍 `approx` + `key_matched`）。
+  - **2026-12-17 补：每任务短命 key（默认关闭）**。`COST_EXACT_KEYS=1` 时 `src/cost_keys.py`
+    在派发 `task-<trace>-<task>` 时调用 `magpie gateway-key issue --ttl 6h --name hub-<tag> --json`，
+    key 名写入 `tasks.caller_key_name`；TTL 到期自动失效，无需清理。
+  - 逐家实机验证（caller 列出现 `hub-cost-probe`）：claude-code 用 `ANTHROPIC_API_KEY`；
+    codex 用 `MAGPIE_RUN_KEY` + `-c model_providers.magpie.env_key="MAGPIE_RUN_KEY"`；
+    dsh 用 `MAGPIE_GATEWAY_KEY`（settings.yaml `apiKeyEnv`）。
+  - 排除：pi 的 env 不被采纳（只有 `--api-key`，密钥会进 argv）；omp/codebuddy/grok/hermes/cursor
+    的鉴权来自静态配置。签发失败只记日志、不阻断派发；key 只进子进程 env，codex argv 只带变量名。
 - **magpie 保留期**：`magpie settings set gatewayKeepDays 30`、`gatewayKeepMB 2048`（原 -1 无上限）。
 - **配额闸门**：`recent_failures()` 尾读 `usage.jsonl` 最后 2MB（`MAGPIE_ERR_TAIL_BYTES`），截断半行丢弃；新增测试。
 

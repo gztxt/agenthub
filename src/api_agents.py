@@ -474,7 +474,29 @@ async def _chat_dispatch(agent_id: str, message: str,
     # 适配器基类/全部实现都收 **kwargs，所以无 tag 时保持原调用形态。
     if tag:
         _chat_kw["tag"] = tag
+    # 2026-12-17（P2-1）：按需给每次派发签发短命 gateway key（默认关闭）。
+    # 只对实测支持环境变量鉴权的 CLI；失败/不支持 ⇒ None，不影响派发。
+    cost_key = None
+    try:
+        import cost_keys as _cost_keys
+        cost_key = _cost_keys.prepare(agent_id, tag or "")
+    except Exception as e:  # noqa: BLE001 —— 归因增强层绝不带倒派发
+        print("[cost_keys] 准备失败（不影响派发）：%s: %s" % (type(e).__name__, e))
+    if cost_key:
+        _chat_kw["cost_env"] = cost_key["env"]
+        _chat_kw["cost_argv"] = cost_key["argv"]
+        _chat_kw["cost_key_name"] = cost_key["name"]
     result = await adapter.chat(message, **_chat_kw)
+    if cost_key and tag:
+        # 把 key 名落到任务行：cost_backfill 优先按 caller_key_name 收敛到唯一调用。
+        try:
+            import cost_keys as _cost_keys
+            tt = _cost_keys.task_of_tag(tag)
+            if tt:
+                db.execute("UPDATE tasks SET caller_key_name=COALESCE(caller_key_name,?)"
+                           " WHERE trace_id=? AND task_id=?", (cost_key["name"], tt[0], tt[1]))
+        except Exception as e:  # noqa: BLE001 —— 落库失败不改派发结论
+            print("[cost_keys] 回写任务归因失败：%s: %s" % (type(e).__name__, e))
     # S2 画像埋点：append-only，成功率/耗时统计源
     dur = int((_time.monotonic() - t0) * 1000)
     db.log_profile_event("hub_chat", agent_id,

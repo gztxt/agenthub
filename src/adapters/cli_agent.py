@@ -586,6 +586,10 @@ class CliAgentAdapter(BaseAdapter):
         used_model = self.resolve_model(model)
         argv = [self.bin_path()] + self.spec["argv"](prompt, used_model,
                                                      _approve_flags(self.agent_id))
+        # 成本精确归因：调用方（_chat_dispatch）按需注入 env/argv；argv 只带变量名。
+        cost_argv = list(kwargs.get("cost_argv") or [])
+        if cost_argv:
+            argv = argv[:-1] + cost_argv + argv[-1:]
         try:
             timeout_s = float(kwargs.get("timeout_s") or 600)
         except (TypeError, ValueError):
@@ -599,6 +603,8 @@ class CliAgentAdapter(BaseAdapter):
                 env_vars.update(_art.env(art_run, art_task))
             except Exception as e:  # noqa: BLE001
                 print("[artifacts] TMPDIR 注入失败：%s: %s" % (type(e).__name__, e))
+        # 成本 key 最后覆盖（env 变量名与用户配置不同，不会覆盖普通配置）
+        env_vars.update(kwargs.get("cost_env") or {})
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdin=asyncio.subprocess.DEVNULL,
@@ -657,6 +663,8 @@ class CliAgentAdapter(BaseAdapter):
         base = {"agent": self.agent_id, "ms": dur, "exit_code": rc,
                 "model": used_model if self.spec.get("model_path") == "ccr" else "native",
                 "usage": usage, "raw_chars": len(stdout)}
+        if kwargs.get("cost_key_name"):
+            base["cost_key_name"] = kwargs["cost_key_name"]
         # 事后层（第 3 层强制）：把归属本任务的 /tmp 产物搬走；其余新增只记账。
         if art_run and art_task:
             try:
@@ -744,18 +752,23 @@ class CliAgentAdapter(BaseAdapter):
         used_model = self.resolve_model(model)
         argv = [self.bin_path()] + self.spec["argv"](prompt, used_model,
                                                      _approve_flags(self.agent_id))
+        cost_argv = list(kwargs.get("cost_argv") or [])
+        if cost_argv:
+            argv = argv[:-1] + cost_argv + argv[-1:]
         try:
             timeout_s = float(kwargs.get("timeout_s") or 600)
         except (TypeError, ValueError):
             timeout_s = 600.0
 
         t0 = time.monotonic()
+        env_vars = self.env()
+        env_vars.update(kwargs.get("cost_env") or {})
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 cwd=cwd or self.spec.get("cwd") or DEFAULT_CWD,
-                env=self.env(), start_new_session=True,
+                env=env_vars, start_new_session=True,
                 limit=4 * 1024 * 1024)     # NDJSON 单行可能远超默认 64KiB
         except Exception as e:  # noqa: BLE001
             yield em.error("provider_error",

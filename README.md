@@ -335,7 +335,10 @@ curl -s http://127.0.0.1:3102/health | python3 -m json.tool | \
 - `PORT` / `HOST`：监听端口（默认 `3102`）与地址（**必须 `::`**，双栈铁律）
 - `DATA_DIR` / `LOG_DIR`：数据与日志目录（默认仓内 `./data`、`./logs`）
 - `HUB_GATEWAY_OPENAI_KEY` 留空时自动读本机 jcode 的 provider env（magpie OpenAI 口）
-- `MANAGER_LLM_BASE_URL=http://127.0.0.1:8082`（FCC，Anthropic `/v1/messages`）+ `MANAGER_LLM_API_KEY` + `MANAGER_LLM_MODEL`
+- `MANAGER_LLM_BASE_URL=http://127.0.0.1:3425/v1`（magpie）+ `MANAGER_LLM_API_KEY` + `MANAGER_LLM_MODEL`
+- `COST_EXACT_KEYS=1`：派发时给每个任务签一枚 magpie 短命 gateway key（默认 `0` 关闭）。
+  只对实测支持环境变量鉴权的 `claude-code` / `codex` / `dsh` 生效；key 名写入
+  `tasks.caller_key_name`，成本回填据此收敛到唯一调用。`COST_KEY_TTL` 默认 `6h`。
 - `HOOK_AUTH_TOKEN` 留空=仅回环可写；对外接入必须设置
 - `TERM_RECORD`：终端录制开关（`0` 关闭，省容量，代价是没有回放）
 - `TERM_TOKEN`：**已废弃（2026-11-07 C 档）**，终端鉴权改走登录会话 Cookie / HTTP Basic，保留仅为兼容历史 .env

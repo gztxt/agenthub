@@ -148,6 +148,9 @@ _TASK_COLUMNS = (
     # 「按档位发的」与「Leader 显式点的」；不记 `tier` 就没法算难度到底有没有用。
     ("tier", "TEXT"),
     ("model_planned", "TEXT"),
+    # 2026-12-17（P2-1）：该次派发使用的 magpie gateway key 名（成本精确归因）。
+    # 空 = 未启用/CLI 不支持；cost_backfill 用它把账本收敛到唯一调用。
+    ("caller_key_name", "TEXT"),
     ("tier_reason", "TEXT"),
     # 执行者被难度地板抬上来的来源（空 = 没动）。与 `escalated_from_*` 是两个阶段：
     # 这里发生在**拆解期**（还没花钱），escalated 发生在**失败后**（已经花过一次）。

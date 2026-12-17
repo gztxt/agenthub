@@ -42,7 +42,14 @@
 
 - **P2-1 成本精确化钩子**：`cost_backfill.match_task` 支持任务带 `caller_key_name`/
   `gateway_key_name`/`key_name` 时按账本 `caller_key_name` 列过滤（唯一同模型候选 ⇒ `exact`，
-  同 key 多条仍 `approx` 并标 `key_matched`）。per-run key 注入仍需改 adapter 鉴权面（R1）。
+  同 key 多条仍 `approx` 并标 `key_matched`）。
+- **P2-1 补（每任务短命 gateway key，默认关闭）**：`COST_EXACT_KEYS=1` 时，
+  `src/cost_keys.py` 在派发 `task-<trace>-<task>` 时签 `magpie gateway-key issue --ttl 6h`
+  的短命 key，把 key 名写进 `tasks.caller_key_name`，回填按它收敛到唯一调用。
+  **只对逐家实机验证过环境变量鉴权的 CLI 开启**：claude-code（`ANTHROPIC_API_KEY`）、
+  codex（`MAGPIE_RUN_KEY` + `-c model_providers.magpie.env_key=...`）、dsh
+  （`MAGPIE_GATEWAY_KEY`）。pi 仅 `--api-key` 生效（env 不采纳）故不在清单；签发失败不阻断派发。
+  key 只进子进程 env（codex argv 只带变量名），TTL 到期自动失效。
 - **P2-2 magpie 保留期**：`gatewayKeepDays 30`、`gatewayKeepMB 2048`（原 `-1` 无上限）。
 - **P2-3 配额闸门性能**：`magpie_client.recent_failures()` 改尾读 `usage.jsonl` 最后 2MB
   （`MAGPIE_ERR_TAIL_BYTES` 可调），不再每 30s 全量读 21MB 账本；截断半行丢弃、时间窗过滤不变。

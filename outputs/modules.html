@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>功能模块 · AgentHub 智管</title>
+<meta name="description" content="AgentHub 的功能模块地图：工作台、Agent 工作区、项目资源、记忆知识、任务自动化、借鉴台与设置。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23070b11'/%3E%3Cg fill='none' stroke='%232fe3b4' stroke-width='1.6'%3E%3Crect x='4' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='4' y='14' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='14' width='6' height='6' rx='1.2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="modules">
+
+<div class="topbar">
+  <button class="menu-btn" aria-label="打开导航" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <span class="t">AgentHub 智管</span>
+  <span class="v">v0.13.250</span>
+</div>
+<div class="scrim"></div>
+
+<aside class="sidebar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/>
+        <rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/>
+        <path d="M9 6h6M6 9v6M18 9v6M9 18h6"/>
+      </svg>
+    </span>
+    <span class="brand-txt"><b>AgentHub 智管</b><span>Project Handbook</span></span>
+  </a>
+
+  <div>
+    <div class="nav-label">目录</div>
+    <nav class="nav">
+      <a href="index.html" data-for="index"><span class="idx">01</span>概览</a>
+      <a href="architecture.html" data-for="architecture"><span class="idx">02</span>架构与分层</a>
+      <a href="modules.html" data-for="modules"><span class="idx">03</span>功能模块</a>
+      <a href="quickstart.html" data-for="quickstart"><span class="idx">04</span>快速上手</a>
+      <a href="ops.html" data-for="ops"><span class="idx">05</span>接口与运维</a>
+    </nav>
+  </div>
+
+  <div class="side-foot">
+    <div class="row"><span>版本</span><span class="v">0.13.250</span></div>
+    <div class="row"><span>提交</span><span class="v">ef08231</span></div>
+    <div class="row"><span>状态</span><span class="v"><span class="dot"></span>运行中</span></div>
+    <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">局域网访问<br>hub.lan:3102</div>
+  </div>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <p class="kicker">Modules</p>
+  <h1>功能模块地图<br><span class="thin">从「谁需要我」到「改了什么」</span></h1>
+  <p class="lede">
+    七个分组，对应日常使用里七件不同的事。每组都标了入口位置与数据来源，方便你在界面上找到它、
+    在源码里定位它。右侧检索框可按关键词过滤。
+  </p>
+
+  <div class="filter-bar">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--tx-mute)" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg>
+    <input id="modFilter" type="search" placeholder="搜索模块、页面或关键词，例如：终端 / 记忆 / DAG / 端口" aria-label="搜索功能模块">
+    <span class="count" id="modCount">28 个模块</span>
+  </div>
+  <div class="empty" id="modEmpty">没有匹配的模块，换个关键词试试。</div>
+
+  <section data-mod-group>
+    <h2 id="workbench"><span class="h-num">01</span>总览与工作台</h2>
+    <p class="sub">打开首页的十秒内，先告诉你「有什么在等你」，再给你全局规模。</p>
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="工作台 待处理 注意力 需要你处理 总览 首页">
+        <div class="num">OVERVIEW 01</div>
+        <h3>工作台「需要你处理」</h3>
+        <p>按注意力排序的待办面板：失败的任务、等你确认的验收、异常 Agent、到期的定时任务都会浮到顶部。已停止的实体折叠在底部，不占注意力。</p>
+        <ul>
+          <li>答案不是「有多少 Agent」，而是「哪一件需要我动手」</li>
+          <li>数据由 <code>15-workbench.js</code> 单独拉取重渲</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="统计 图例 在线 可启动 离线 异常 注册 扫描">
+        <div class="num">OVERVIEW 02</div>
+        <h3>规模统计与四态图例</h3>
+        <p>Agent 总数、可用数、基础设施数、异常数四个口径并排；在线 / 可启动 / 离线 / 异常四色图例说明每张卡的颜色含义。</p>
+        <ul>
+          <li>「可用」是 vitals 实测能服，不是「装了」</li>
+          <li>注册自定义 Agent 与自动扫描的入口也在这里</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section data-mod-group>
+    <h2 id="agents"><span class="h-num">02</span>Agent 工作区</h2>
+    <p class="sub">同一个实体，按它自己的能力给出四种入口。前端不硬编码名单，能力由画像决定。</p>
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="入口 四形态 embed 终端 term 对话 chat 新窗口 UI">
+        <div class="num">WORKSPACE 01</div>
+        <h3>四种入口形态</h3>
+        <p>原生会话（embed）把 Agent 自带的 Web 界面嵌进来；终端（term）走 Hub 自建 PTY；对话（chat）走适配器把消息转成模型请求；↗UI 直接新窗口打开宿主界面。</p>
+        <ul>
+          <li>默认形态有唯一真源，不在两处各写一份优先级</li>
+          <li>切换形态时互相留出口，不会点进去出不来</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="终端 pty xterm websocket 会话 尺寸 录制">
+        <div class="num">WORKSPACE 02</div>
+        <h3>终端（PTY）</h3>
+        <p>Hub 在本机 fork 伪终端，前端用离线 xterm 渲染。命令由服务端按画像决定，客户端传不了 argv，也不经过 shell。</p>
+        <ul>
+          <li>多会话芯片并列，支持新建、重连、TTL 回收</li>
+          <li>终端内查找、右键复制/粘贴、字号调整</li>
+          <li>结构化事件面板只读转录，不污染终端字节流</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="对话 chat 模型 工作目录 会话 导出">
+        <div class="num">WORKSPACE 03</div>
+        <h3>对话与历史会话</h3>
+        <p>工具栏三件套：模型（从网关动态拉取）、工作目录（作为上下文注入）、会话（新建/重命名/删除/导出）。历史会话按 Agent 归档，可续聊。</p>
+        <ul>
+          <li>导出默认脱敏，凭据与私密路径不外带</li>
+          <li>历史会话仓库只读适配，不写不删</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="活动 忙碌点 轮询 侧栏 事件">
+        <div class="num">WORKSPACE 04</div>
+        <h3>活动指示与事件</h3>
+        <p>跨 Agent 的活动点以 8 秒独立轮询刷新，侧栏上能直接看到谁在忙；终端旁的事件面板把一次会话拆成可读的结构化记录。</p>
+        <ul>
+          <li>活动轮询与主轮询解耦，避免互相拖慢</li>
+          <li>事件只读磁盘转录，不改写会话</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>形态</th><th>适合</th><th>依赖</th><th>鉴权</th></tr></thead>
+        <tbody>
+          <tr><td><b>原生会话 embed</b></td><td>Agent 自带成熟 Web UI（如 CloudCLI 项目直达）</td><td>宿主界面地址可达</td><td>宿主自己的登录态</td></tr>
+          <tr><td><b>终端 term</b></td><td>需要完整 TUI、按键交互、长会话</td><td>本机 PTY + 本地 xterm</td><td>Hub 登录态</td></tr>
+          <tr><td><b>对话 chat</b></td><td>轻量提问、换模型对比、要留存历史</td><td>OpenAI 兼容适配器 + 网关</td><td>Hub 登录态</td></tr>
+          <tr><td><b>↗UI 新窗口</b></td><td>界面被 iframe 限制、需要浏览器能力</td><td>宿主界面地址可达</td><td>宿主自己的登录态</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section data-mod-group>
+    <h2 id="projects"><span class="h-num">03</span>项目与资源</h2>
+    <p class="sub">本机在跑什么、占了什么、开了哪些端口。原则是先只读看清，再决定动手。</p>
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="本机项目 目录 检索 自动发现">
+        <div class="num">PROJECT 01</div>
+        <h3>本机项目</h3>
+        <p>自动检索本机项目目录，标注最近活动与是否星标，可直接作为对话的工作目录，也能一键开新会话。</p>
+        <ul>
+          <li>项目清单来自本机扫描，不依赖手工登记</li>
+          <li>与 CloudCLI 项目清单打通，点行即直达</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="GitHub 远端 仓库 项目">
+        <div class="num">PROJECT 02</div>
+        <h3>GitHub 项目</h3>
+        <p>本机项目的远端半程：列出账号下的仓库与活跃度，把「本地这份对应哪个远端」对上号。</p>
+        <ul>
+          <li>需要配置 GitHub 访问令牌</li>
+          <li>与设置页的 GitHub 项共用凭据</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="资源 监控 CPU 内存 进程 kill 结束">
+        <div class="num">PROJECT 03</div>
+        <h3>资源监控</h3>
+        <p>列出运行中 Agent 的 CPU 与内存占用，支持 SIGTERM / SIGKILL。四道护栏：只对画像归类的 Agent 开放、杀前核对 cmdline 归属、目标已消失视为成功、前端二次确认 + 写鉴权。</p>
+        <ul>
+          <li>一句话口径：杀自己的 Agent 可以，杀别人的服务不行</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="端口 占用 只读 服务">
+        <div class="num">PROJECT 04</div>
+        <h3>端口占用</h3>
+        <p>枚举本机监听端口与归属进程，纯只读、没有 kill。NAS 上的服务归 systemd 与守护方管理，越权杀进程违反本机军规。</p>
+        <ul>
+          <li>排查「端口被谁占了」的第一站</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section data-mod-group>
+    <h2 id="knowledge"><span class="h-num">04</span>记忆・技能・知识</h2>
+    <p class="sub">跨会话的长期上下文。三层记忆解决「记什么」，技能与知识库解决「怎么用」。</p>
+
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="记忆 M1 M2 M3 最近 库 画像 FTS 语义 RRF">
+        <div class="num">CONTEXT 01</div>
+        <h3>记忆中心</h3>
+        <p>三层各司其职：M1 收会话摘录与任务轨迹，M2 是可检索的知识库，M3 是稳定偏好与禁止项。检索结果按 RRF 融合排序，可按 Agent、项目、任务过滤。</p>
+        <ul>
+          <li>M2 写入来自归档任务或人工钉住</li>
+          <li>M3 只接受人工或带引用的晋升</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="技能 skill 检索 权重 触发词 中心">
+        <div class="num">CONTEXT 02</div>
+        <h3>技能中心</h3>
+        <p>管理技能包与触发词，按使用反馈调整检索权重，让「什么任务该调哪个技能」有可解释的依据，而不是全量塞进上下文。</p>
+        <ul>
+          <li>支持相关性重排与使用统计</li>
+          <li>技能资产与注入脚本分离管理</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="知识库 KB turbovec TDAI 文档 检索">
+        <div class="num">CONTEXT 03</div>
+        <h3>知识库</h3>
+        <p>本机文档的检索层（turbovec + TDAI），与记忆库分开：知识库放「资料」，记忆库放「经验」，互不混写。</p>
+        <ul>
+          <li>支持按目录与来源查看索引状态</li>
+          <li>记忆后端不可用时可降级运行</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="MCP 服务器 registry 工具 协议">
+        <div class="num">CONTEXT 04</div>
+        <h3>MCP 服务器</h3>
+        <p>登记与管理 MCP 服务器，查看启停状态与工具清单，供 Agent 侧统一取用。</p>
+        <ul>
+          <li>服务器数量在侧栏徽标上可见</li>
+          <li>与技能中心的边界：MCP 给工具，技能给流程</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>层</th><th>界面名</th><th>内容</th><th>写入者</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">M1</td><td><b>最近</b></td><td>会话摘录、终端摘要、任务轨迹（默认 30 天）</td><td>Hub 自动</td></tr>
+          <tr><td class="mono">M2</td><td><b>库</b></td><td>FTS/LIKE + 远程语义 + RRF，可按 Agent / 项目 / 任务过滤</td><td>归档任务或人工钉住</td></tr>
+          <tr><td class="mono">M3</td><td><b>画像</b></td><td>稳定偏好、环境事实、禁止项</td><td>仅人工或带引用的晋升</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note">
+      早期文档里的 L1/L2/L3 口径已在 2026-11-07 作废，一律以 M1/M2/M3 为准。页面入口（记忆 / 技能 / MCP）在系统组内按版本与权限呈现，数据源统一，不在两处重复画同一份数据。
+    </div>
+  </section>
+
+  <section data-mod-group>
+    <h2 id="tasks"><span class="h-num">05</span>任务与自动化</h2>
+    <p class="sub">把「让 Agent 干活」从一次性对话，变成可依赖、可验收、可复盘的流程。</p>
+
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="协同 任务 DAG 依赖 并行 验收 三态 证据">
+        <div class="num">AUTOMATION 01</div>
+        <h3>协同任务（DAG）</h3>
+        <p>用声明式 DAG 描述步骤依赖与并行分支，每一步有独立验收结论。验收分三态：通过、不通过、判不了 —— 判不了是一等公民，不许被写成通过。</p>
+        <ul>
+          <li>执行者不得自证 success，证据要落盘可复核</li>
+          <li>支持重规划与分层难度路由</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="定时 cron 任务 周期 触发">
+        <div class="num">AUTOMATION 02</div>
+        <h3>定时任务</h3>
+        <p>按 cron 表达式触发 Agent 任务，侧栏徽标显示启用中的数量，运行记录可回看失败原因。</p>
+        <ul>
+          <li>与协同任务共用执行器与验收口径</li>
+          <li>任务定义与运行记录分开存储，便于审计</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="应用 CLI Apps 常驻 nanobot 管理">
+        <div class="num">AUTOMATION 03</div>
+        <h3>应用（CLI Apps）</h3>
+        <p>管理随仓库引入的常驻 CLI 应用模块，统一启停与状态展示，避免散落在各个 shell 脚本里。</p>
+        <ul>
+          <li>应用与 Agent 的区别：应用是工具，Agent 是对话方</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="借鉴台 borrow survey digest compare adopt 只读">
+        <div class="num">AUTOMATION 04</div>
+        <h3>借鉴台（见下节）</h3>
+        <p>给一个项目，自动产出模块地图、对标矩阵与落地方案。全程只读目标，不改一行代码。</p>
+        <ul>
+          <li>四阶段：survey → digest → compare → adopt</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>验收态</th><th>含义</th><th>后续动作</th></tr></thead>
+        <tbody>
+          <tr><td><b>通过</b></td><td>证据齐全且与验收条件逐条对应</td><td>可进入下游步骤</td></tr>
+          <tr><td><b>不通过</b></td><td>证据表明条件未满足</td><td>回到执行侧修正，保留原证据</td></tr>
+          <tr><td><b>判不了</b></td><td>证据不足、目标不可达或口径冲突</td><td>单独标记，不折算成通过，交人工裁定</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section data-mod-group>
+    <h2 id="borrow"><span class="h-num">06</span>借鉴台</h2>
+    <p class="sub">跨项目解构与对标工作台。适合「这个项目有什么值得抄」这类问题，不适合直接改目标仓库。</p>
+
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="survey 测绘 只读 模块地图 接口契约">
+        <div class="num">BORROW 01</div>
+        <h3>survey · 只读测绘</h3>
+        <p>扫描目标项目的目录与入口，生成模块地图与接口契约。只读 realpath、safe_child 三重护栏，闸门会用 stat 快照比对，确认没有写入。</p>
+      </div>
+      <div class="card" data-mod data-tags="digest 精读 归纳 摘要 LLM 降级">
+        <div class="num">BORROW 02</div>
+        <h3>digest · 精读归纳</h3>
+        <p>把测绘结果压缩成可读摘要再交给模型，模型只吃摘要。调用失败只降级为词法结果并标注 basis，不伪造结论。</p>
+      </div>
+      <div class="card" data-mod data-tags="compare 对标 矩阵 多目标">
+        <div class="num">BORROW 03</div>
+        <h3>compare · 对标矩阵</h3>
+        <p>支持多个目标并排比较，逐维度给出「有 / 无 / 不同做法」。单目标时明确标 skip，而不是假装通过。</p>
+      </div>
+      <div class="card" data-mod data-tags="adopt 落地方案 改造指令 草稿">
+        <div class="num">BORROW 04</div>
+        <h3>adopt · 落地方案</h3>
+        <p>输出「搬到本机要改哪几处」的方案与改造指令草稿，只出方案，不执行改动。是否采纳由人决定。</p>
+      </div>
+    </div>
+
+    <div class="note ok">
+      <b>为什么不做成自动改代码：</b>借鉴台的价值是判断，不是执行。只读 + 只出方案，才能保证它给的建议可以被人复核；
+      一旦允许写目标仓库，结论与改动就混在一起，没法追责。
+    </div>
+  </section>
+
+  <section data-mod-group>
+    <h2 id="settings"><span class="h-num">07</span>设置与治理</h2>
+    <p class="sub">把「谁能改什么、改了留没留痕」显式化。设置组里的每一项都对应一个写端点。</p>
+
+    <div class="grid g2">
+      <div class="card" data-mod data-tags="模型 计量 modelcalls token 成本 设置">
+        <div class="num">SETTINGS 01</div>
+        <h3>模型与计量</h3>
+        <p>配置各 Agent 使用的模型与网关地址，查看调用量与 token 成本。静默的 0 视为异常信号，不是「没花钱」。</p>
+        <ul>
+          <li>模型配置存在多条写入通道，改完要核对是否漂移</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="GitHub 令牌 设置 仓库">
+        <div class="num">SETTINGS 02</div>
+        <h3>GitHub</h3>
+        <p>配置访问令牌与默认账号，供 GitHub 项目页与仓库操作使用。令牌只落在受控文件里，不写进前端。</p>
+      </div>
+      <div class="card" data-mod data-tags="日志 运行日志 排查 设置">
+        <div class="num">SETTINGS 03</div>
+        <h3>日志</h3>
+        <p>运行日志与结构化事件集中查看，原「运行日志」独立页已并入此处，减少重复入口。</p>
+        <ul>
+          <li>按级别、来源、时间过滤</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="用户 授权 权限 perms 设置">
+        <div class="num">SETTINGS 04</div>
+        <h3>用户授权</h3>
+        <p>按用户分配页面与分组权限；无权限的组整组不渲染，避免留下「点了没东西」的空手风琴头。</p>
+        <ul>
+          <li>权限过滤在叶子级与分组级都生效</li>
+        </ul>
+      </div>
+      <div class="card" data-mod data-tags="重启 关机 设置 服务">
+        <div class="num">SETTINGS 05</div>
+        <h3>重启与关机</h3>
+        <p>通过页面触发服务重启或关机，走的是受鉴权的写端点；重启后以 <code>/health</code> 的提交与指纹为准，而不是「进程起来了」。</p>
+      </div>
+      <div class="card" data-mod data-tags="安全 边界 鉴权 脱敏 审计">
+        <div class="num">SETTINGS 06</div>
+        <h3>安全边界</h3>
+        <p>凭据只在 <code>.env</code>（0600）与被管 Agent 自己的 env 文件里；日志与导出默认脱敏；所有写操作留痕。</p>
+        <ul>
+          <li>失败方向是关闭：鉴权不了就不放行</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="endcap">
+    <div>
+      <h2>准备在自己机器上跑</h2>
+      <p>Python 3.11、venv、最小 .env、systemd 守护，四步内能到验收。</p>
+    </div>
+    <a class="btn primary" href="quickstart.html">看快速上手</a>
+  </div>
+
+  <footer>
+    <span>AgentHub 智管 · 功能模块</span>
+    <span>页面清单取自 templates/index.html 实测 · 2026-12-17</span>
+  </footer>
+</div>
+</main>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

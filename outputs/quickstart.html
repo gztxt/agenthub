@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>快速上手 · AgentHub 智管</title>
+<meta name="description" content="AgentHub 部署步骤：环境要求、最小 .env、启动、systemd 守护与验收。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23070b11'/%3E%3Cg fill='none' stroke='%232fe3b4' stroke-width='1.6'%3E%3Crect x='4' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='4' y='14' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='14' width='6' height='6' rx='1.2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="quickstart">
+
+<div class="topbar">
+  <button class="menu-btn" aria-label="打开导航" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <span class="t">AgentHub 智管</span>
+  <span class="v">v0.13.250</span>
+</div>
+<div class="scrim"></div>
+
+<aside class="sidebar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/>
+        <rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/>
+        <path d="M9 6h6M6 9v6M18 9v6M9 18h6"/>
+      </svg>
+    </span>
+    <span class="brand-txt"><b>AgentHub 智管</b><span>Project Handbook</span></span>
+  </a>
+
+  <div>
+    <div class="nav-label">目录</div>
+    <nav class="nav">
+      <a href="index.html" data-for="index"><span class="idx">01</span>概览</a>
+      <a href="architecture.html" data-for="architecture"><span class="idx">02</span>架构与分层</a>
+      <a href="modules.html" data-for="modules"><span class="idx">03</span>功能模块</a>
+      <a href="quickstart.html" data-for="quickstart"><span class="idx">04</span>快速上手</a>
+      <a href="ops.html" data-for="ops"><span class="idx">05</span>接口与运维</a>
+    </nav>
+  </div>
+
+  <div class="side-foot">
+    <div class="row"><span>版本</span><span class="v">0.13.250</span></div>
+    <div class="row"><span>提交</span><span class="v">ef08231</span></div>
+    <div class="row"><span>状态</span><span class="v"><span class="dot"></span>运行中</span></div>
+    <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">局域网访问<br>hub.lan:3102</div>
+  </div>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <p class="kicker">Quickstart</p>
+  <h1>三步跑起来<br><span class="thin">再花两步确认它跑对了</span></h1>
+  <p class="lede">
+    这一页只讲「怎么启动、怎么验收」。功能语义看功能模块页，设计取舍看架构页。
+    下面的命令都在本机实测过，路径按你的克隆位置替换。
+  </p>
+
+  <h2><span class="h-num">01</span>前提</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>项</th><th>要求</th><th>怎么验</th></tr></thead>
+      <tbody>
+        <tr><td><b>Python</b></td><td>3.11（本机 3.11.2；代码用了 <code>X | None</code> 注解与 <code>asyncio.to_thread</code>）</td><td class="mono">python3 -V</td></tr>
+        <tr><td><b>systemd user</b></td><td>有余量；不用它守护也可以裸跑</td><td class="mono">systemctl --user is-system-running</td></tr>
+        <tr><td><b>被管理的 Agent</b></td><td>本机自己装好、自己鉴权，Hub 不代装</td><td class="mono">which claude pi codex jcode</td></tr>
+        <tr><td><b>模型网关</b></td><td>OpenAI 兼容口；本机用 magpie <code>:3425</code>（旧 CCR <code>:3456</code> 已退役）</td><td class="mono">curl -s 127.0.0.1:3425/v1/models</td></tr>
+        <tr><td><b>记忆后端</b></td><td>可选。TDAI <code>:8420</code> 不配也能跑，记忆能力降级</td><td class="mono">curl -s 127.0.0.1:8420/health</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note">
+    <b>Hub 不含模型。</b>它管理的是「本机已有的 Agent」；对话与终端能力依赖被管理方自己的凭据。
+    Linux 是目标平台（PTY + systemd）；其他系统可以裸跑，但守护单元与进程假设不成立。
+  </div>
+
+  <h2><span class="h-num">02</span>三步启动</h2>
+
+  <div class="code">
+    <div class="code-hd"><span>1 · 克隆与依赖</span><button class="copy" type="button">复制</button></div>
+<pre>git clone https://github.com/gztxt/agenthub.git &amp;&amp; cd agenthub
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt</pre>
+  </div>
+
+  <div class="code">
+    <div class="code-hd"><span>2 · 最小 .env</span><button class="copy" type="button">复制</button></div>
+<pre><span class="c"># 仓库当前未附带 .env.example，按下表自建；.env 不入 git</span>
+PORT=3102
+HOST=::
+DATA_DIR=./data
+LOG_DIR=./logs
+
+<span class="c"># 对外接入遥测时才需要；留空 = 仅回环可写</span>
+HOOK_AUTH_TOKEN=
+
+<span class="c"># 可选：记忆后端与下游端点</span>
+TDAI_URL=http://127.0.0.1:8420</pre>
+  </div>
+
+  <div class="code">
+    <div class="code-hd"><span>3 · 前台起服务</span><button class="copy" type="button">复制</button></div>
+<pre>venv/bin/python run_dualstack.py</pre>
+  </div>
+
+  <div class="note warn">
+    <b>不要换成 <code>--host 0.0.0.0</code>。</b><code>run_dualstack.py</code> 自建 <code>V6ONLY=0</code> 的双栈 socket 再交给 uvicorn，
+    因为 uvicorn 的 <code>--host ::</code> 实测是 IPv6-only。用 IPv4-only 起服务不会报错，但外网打不开 ——
+    这类静默退化由 <code>/health</code> 的 <code>listen.listen_degraded</code> 点名。
+  </div>
+
+  <h2><span class="h-num">03</span>确认它跑对了</h2>
+
+  <div class="code">
+    <div class="code-hd"><span>健康检查</span><button class="copy" type="button">复制</button></div>
+<pre>curl -s http://127.0.0.1:3102/health</pre>
+  </div>
+
+  <p>返回里先看这四个字段，其他都可以稍后再读：</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>字段</th><th>期望</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">status</td><td class="mono">"ok"</td><td>服务自检汇总</td></tr>
+        <tr><td class="mono">db_ok</td><td class="mono">true</td><td>SQLite 可读写，迁移已完成</td></tr>
+        <tr><td class="mono">code_stale</td><td class="mono">false</td><td>改了代码但没重启会变 true</td></tr>
+        <tr><td class="mono">running_matches_head</td><td class="mono">true</td><td>跑的内容与 HEAD 一致，不只是进程活着</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2><span class="h-num">04</span>用 systemd user 守护</h2>
+  <p class="sub">本机生产做法。仓内 <code>deploy/agenthub.service</code> 与生产 unit 逐字镜像，有测试闸门钉住键值。</p>
+
+  <div class="code">
+    <div class="code-hd"><span>安装与启用</span><button class="copy" type="button">复制</button></div>
+<pre>cp deploy/agenthub.service ~/.config/systemd/user/agenthub.service
+<span class="c"># 按需改 WorkingDirectory / ExecStart 的绝对路径为本机 clone 位置</span>
+systemctl --user daemon-reload
+systemctl --user enable --now agenthub.service
+systemctl --user status agenthub.service</pre>
+  </div>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">UNIT 01</div>
+      <h3>RequiresMountsFor=</h3>
+      <p>ExecStart 落在挂载点上时必须让它等挂载，否则开机报 <code>203/EXEC</code>，大约有十几秒不可用，而日志里看不出是挂载没就绪。</p>
+    </div>
+    <div class="card">
+      <div class="num">UNIT 02</div>
+      <h3>Restart=always</h3>
+      <p>不要手工 kill 主进程。那不是「停服务」，而是等 systemd 立刻把你拉起来；要停就 <code>systemctl --user stop</code>。</p>
+    </div>
+  </div>
+
+  <h2><span class="h-num">05</span>首次登录</h2>
+  <p class="sub">2026-11-07 之后，共享令牌方案全部废弃，写端点统一走登录闸门。</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">AUTH 01</div>
+      <h3>浏览器</h3>
+      <p>首次打开会要求登录，成功后拿到 <code>hub_session</code> 会话 Cookie。终端只认登录态，没有 token 可以填。</p>
+    </div>
+    <div class="card">
+      <div class="num">AUTH 02</div>
+      <h3>机器侧</h3>
+      <p>脚本调用写端点用 HTTP Basic（同一份用户名 + 密码）。未登录 401；用户库不可用 503 —— fail-closed，不放行。</p>
+    </div>
+  </div>
+
+  <h2><span class="h-num">06</span>验收与排查</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>层</th><th>命令</th><th>期望</th></tr></thead>
+      <tbody>
+        <tr><td><b>L0 干净机器可跑</b></td><td class="mono">bash scripts/run_tests.sh hermetic</td><td>全绿、0 skip（用例数随版本变）</td></tr>
+        <tr><td><b>L1 本机形态</b></td><td class="mono">bash scripts/run_tests.sh all</td><td>L0 + L1 全绿，0 skip</td></tr>
+        <tr><td><b>推前闸门</b></td><td class="mono">bash scripts/prepush.sh</td><td>九步全 PASS；默认不推送，加 <code>--push</code> 才推</td></tr>
+        <tr><td><b>端点自证</b></td><td class="mono">curl -s 127.0.0.1:3102/health</td><td><code>status=ok</code>、<code>db_ok=true</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <details>
+    <summary>页面起不来 / 白屏</summary>
+    <div class="body"><p>先看 <code>/health</code> 的 <code>code_stale</code>。为 true 说明代码改了但进程还是旧的，<code>systemctl --user restart agenthub.service</code> 后再看。若 <code>/health</code> 也不通，再看 <code>systemctl --user status</code> 与 <code>logs/</code>。</p></div>
+  </details>
+  <details>
+    <summary>终端连不上，或反复要求登录</summary>
+    <div class="body"><p>先在页面完成登录拿到会话 Cookie。C 档之后终端只认登录态，<code>TERM_TOKEN</code> / <code>HUB_PASSCODE</code> 已废弃，配了也不会生效。</p></div>
+  </details>
+  <details>
+    <summary>某个 Agent 卡在启动</summary>
+    <div class="body"><p>多数是 PTY 初始尺寸问题：<code>0×0</code> 会让部分 TUI 永久卡死。确认用的是当前版本的 <code>src/term.py</code>，并检查前端是否显式传了尺寸。</p></div>
+  </details>
+  <details>
+    <summary>改完前端不生效</summary>
+    <div class="body"><p>静态资源走 ETag（由 <code>mtime + size</code> 算出），<code>?v=</code> 破不了端侧缓存，要硬刷新。改的是 <code>static/hub/*.js</code> 分片时，还要跑 <code>scripts/build_hubjs.sh</code> 重建 <code>hub.js</code>。</p></div>
+  </details>
+
+  <div class="endcap">
+    <div>
+      <h2>跑起来之后</h2>
+      <p>接口分组、自证字段、控制脚本与容量口径，都在接口与运维一页。</p>
+    </div>
+    <a class="btn primary" href="ops.html">继续看运维</a>
+  </div>
+
+  <footer>
+    <span>AgentHub 智管 · 快速上手</span>
+    <span>命令以 docs/QUICKSTART.md 为准 · 2026-12-17</span>
+  </footer>
+</div>
+</main>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

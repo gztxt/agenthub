@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>接口与运维 · AgentHub 智管</title>
+<meta name="description" content="AgentHub 的 API 分组、健康自证字段、控制脚本、容量与测试闸门。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23070b11'/%3E%3Cg fill='none' stroke='%232fe3b4' stroke-width='1.6'%3E%3Crect x='4' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='4' y='14' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='14' width='6' height='6' rx='1.2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="ops">
+
+<div class="topbar">
+  <button class="menu-btn" aria-label="打开导航" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <span class="t">AgentHub 智管</span>
+  <span class="v">v0.13.250</span>
+</div>
+<div class="scrim"></div>
+
+<aside class="sidebar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/>
+        <rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/>
+        <path d="M9 6h6M6 9v6M18 9v6M9 18h6"/>
+      </svg>
+    </span>
+    <span class="brand-txt"><b>AgentHub 智管</b><span>Project Handbook</span></span>
+  </a>
+
+  <div>
+    <div class="nav-label">目录</div>
+    <nav class="nav">
+      <a href="index.html" data-for="index"><span class="idx">01</span>概览</a>
+      <a href="architecture.html" data-for="architecture"><span class="idx">02</span>架构与分层</a>
+      <a href="modules.html" data-for="modules"><span class="idx">03</span>功能模块</a>
+      <a href="quickstart.html" data-for="quickstart"><span class="idx">04</span>快速上手</a>
+      <a href="ops.html" data-for="ops"><span class="idx">05</span>接口与运维</a>
+    </nav>
+  </div>
+
+  <div class="side-foot">
+    <div class="row"><span>版本</span><span class="v">0.13.250</span></div>
+    <div class="row"><span>提交</span><span class="v">ef08231</span></div>
+    <div class="row"><span>状态</span><span class="v"><span class="dot"></span>运行中</span></div>
+    <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">局域网访问<br>hub.lan:3102</div>
+  </div>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <p class="kicker">API &amp; Operations</p>
+  <h1>接口与运维<br><span class="thin">把「看起来正常」变成「可核对」</span></h1>
+  <p class="lede">
+    261 条路由按前缀分域，写端点统一鉴权；<code>/health</code> 是运维入口，也是自证入口。
+    这一页给的是口径与命令，不是完整接口文档 —— 逐模块的契约看各文件 docstring 与 <code>docs/CONTRACTS.md</code>。
+  </p>
+
+  <h2><span class="h-num">01</span>接口分组</h2>
+  <p class="sub">按 <code>@app / @router</code> 装饰器的真实路径统计，只列主干前缀。</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>前缀</th><th>路由数</th><th>用途</th><th>代表端点</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">/api/tasks</td><td>24</td><td>协同任务：DAG 定义、运行、验收、重规划</td><td class="mono">/api/tasks · /api/tasks/{id}/run</td></tr>
+        <tr><td class="mono">/api/memory</td><td>18</td><td>记忆检索、上下文装配、归档与重建</td><td class="mono">/api/memory/search · /api/memory/context</td></tr>
+        <tr><td class="mono">/api/settings</td><td>17</td><td>模型、GitHub、日志、用户等配置读写</td><td class="mono">/api/settings/*</td></tr>
+        <tr><td class="mono">/api/agents</td><td>14</td><td>纳管实体的增删查、探测、对话</td><td class="mono">/api/agents · /api/agents/{id}/chat</td></tr>
+        <tr><td class="mono">/api/users</td><td>12</td><td>账号与权限分配</td><td class="mono">/api/users/*</td></tr>
+        <tr><td class="mono">/api/term</td><td>9</td><td>终端会话、历史、WebSocket 升级</td><td class="mono">/api/term/sessions · /api/term/history/{id}</td></tr>
+        <tr><td class="mono">/api/borrow</td><td>9</td><td>借鉴台四阶段流水线</td><td class="mono">/api/borrow/survey · /adopt</td></tr>
+        <tr><td class="mono">/api/apps</td><td>9</td><td>CLI 应用的启停与清单</td><td class="mono">/api/apps/*</td></tr>
+        <tr><td class="mono">/api/sessions</td><td>5</td><td>统一会话与消息历史</td><td class="mono">/api/sessions/{id}/messages</td></tr>
+        <tr><td class="mono">/api/jobs</td><td>5</td><td>定时任务的增删改查与触发</td><td class="mono">/api/jobs/*</td></tr>
+        <tr><td class="mono">/api/resources</td><td>2</td><td>进程资源与结束进程</td><td class="mono">/api/resources/kill</td></tr>
+        <tr><td class="mono">/telemetry</td><td>3</td><td>遥测写入、事件查询、用量汇总</td><td class="mono">/telemetry/events · /usage/summary</td></tr>
+        <tr><td class="mono">/health</td><td>1</td><td>健康与自证</td><td class="mono">GET /health</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note">
+    <b>读与写不同权。</b>回环内的读端点可直接访问；非回环读端点需要登录；所有写端点走 <code>src/writeauth.py::decide</code>，
+    只认登录会话 Cookie 或 HTTP Basic，用户库不可用时返回 503 而不是放行。
+  </div>
+
+  <h2><span class="h-num">02</span>/health 字段怎么读</h2>
+  <p class="sub">这是排障时第一个该看的接口。它回答的不是「进程活着吗」，而是「跑的是不是这份代码」。</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>字段</th><th>含义</th><th>异常时说明什么</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">version</td><td>服务版本（单一版本源在 <code>main.py</code>）</td><td>与仓库 tag 不一致即部署错分支</td></tr>
+        <tr><td class="mono">git_sha_boot</td><td>进程启动时的提交</td><td>与 <code>git_sha_now</code> 不同 = 启动后仓库又动了</td></tr>
+        <tr><td class="mono">code_fp_boot / head / worktree</td><td>代码内容指纹三份对照</td><td>boot 与 worktree 不一致 = 改了没重启</td></tr>
+        <tr><td class="mono">running_matches_head</td><td>运行内容是否与 HEAD 一致</td><td>false 时页面可能仍是旧逻辑</td></tr>
+        <tr><td class="mono">code_stale</td><td>是否存在「有改动未生效」</td><td>true 的第一动作是重启，不是清缓存</td></tr>
+        <tr><td class="mono">db_ok</td><td>SQLite 可读写</td><td>false 时写端点会级联失败</td></tr>
+        <tr><td class="mono">term_sessions</td><td>当前终端会话数</td><td>重启前应等它归零，否则会杀到在跑的会话</td></tr>
+        <tr><td class="mono">memory_backend.state</td><td>记忆后端探针（含延迟与凭据来源）</td><td>degraded 时记忆检索降级，不影响主服务</td></tr>
+        <tr><td class="mono">ccr_gateway.state</td><td>模型网关探针</td><td>异常时对话能力受影响，终端不受影响</td></tr>
+        <tr><td class="mono">listen.listen_degraded</td><td>监听是否退化为单栈</td><td>true 通常是没走 <code>run_dualstack.py</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="code">
+    <div class="code-hd"><span>最小核对脚本</span><button class="copy" type="button">复制</button></div>
+<pre>curl -s http://127.0.0.1:3102/health | python3 -m json.tool | \
+  grep -E '"status"|"version"|"db_ok"|"code_stale"|"running_matches_head"|"term_sessions"'</pre>
+  </div>
+
+  <h2><span class="h-num">03</span>起停与重启</h2>
+  <p class="sub">一律经 systemd。仓内脚本只是包装，不自己维护 pidfile。</p>
+
+  <div class="code">
+    <div class="code-hd"><span>常用控制</span><button class="copy" type="button">复制</button></div>
+<pre>systemctl --user status agenthub.service
+systemctl --user restart agenthub.service      <span class="c"># 唯一正确的「重启」</span>
+bash agent-hubctl.sh {start|stop|restart|status|log}</pre>
+  </div>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">RESTART 01</div>
+      <h3>先看会话再重启</h3>
+      <p><code>term_sessions</code> 不为 0 时重启会掐断在跑的终端会话。本机重启脚本会先等停稳；强制重启需要显式开关，不要养成习惯。</p>
+    </div>
+    <div class="card">
+      <div class="num">RESTART 02</div>
+      <h3>重启后的验收口径</h3>
+      <p>不是「进程起来了」，而是 <code>running_matches_head=true</code>，且 <code>code_fp_boot</code> 与 <code>code_fp_head</code>、<code>code_fp_worktree</code> 三份一致。</p>
+    </div>
+  </div>
+
+  <h2><span class="h-num">04</span>容量与保留</h2>
+  <p class="sub">单机 SQLite 形态，容量问题基本都出在写入路径与录制上。</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">CAPACITY 01</div>
+      <h3>单写者数据库</h3>
+      <p><code>data/agents.db</code> 只有一个写者。本机历史上终端录制曾把它推到百万行级，写入路径做过三轮优化：进程内缓存、单行计数表加触发器、关闭 WAL 自动检查点改后台。</p>
+      <ul>
+        <li>不要在这条路径上再挂同步动作</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="num">CAPACITY 02</div>
+      <h3>终端录制可关</h3>
+      <p><code>TERM_RECORD=0</code> 停止录制，省容量，代价是没有终端回放。开启时按保留策略清理，别让录制表无限长。</p>
+      <ul>
+        <li>会话空闲按 TTL 回收，录制与回收是两件事</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2><span class="h-num">05</span>测试闸门与提交纪律</h2>
+  <p class="sub">这个仓库对「假绿」很敏感：闸门跑的是工作区，不是暂存区。</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>闸门</th><th>跑什么</th><th>注意</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">run_tests.sh hermetic</td><td>L0：不依赖本机形态的用例</td><td>要求 0 skip，skip 会被当成不充分</td></tr>
+        <tr><td class="mono">run_tests.sh all</td><td>L0 + L1 本机形态</td><td>L1 会碰真实端口与进程</td></tr>
+        <tr><td class="mono">run_tier.py all</td><td>hermetic + 密钥扫描 + 真调用自检</td><td>单次约数分钟；并行会话的在途改动会让闸门变红</td></tr>
+        <tr><td class="mono">prepush.sh</td><td>九步推前检查，含密钥扫描</td><td>默认不推送；失败先看真因，不要用 <code>--no-verify</code> 掩盖</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note warn">
+    <b>闸门红不等于网络问题。</b>常见真因是根分区满、L0 出现 skip、或别人工作区的在途改动。
+    先看具体失败项，再决定是否只提交自己的文件。
+  </div>
+
+  <h2><span class="h-num">06</span>安全边界</h2>
+  <div class="grid g3">
+    <div class="card">
+      <div class="num">BOUNDARY 01</div>
+      <h3>杀自己的可以</h3>
+      <p>资源页能 SIGTERM / SIGKILL 画像归类为 Agent 的进程，杀前核对 <code>/proc/&lt;pid&gt;/cmdline</code> 归属。别人的服务不行。</p>
+    </div>
+    <div class="card">
+      <div class="num">BOUNDARY 02</div>
+      <h3>端口只读</h3>
+      <p><code>/api/ports</code> 只枚举不杀。NAS 上的服务归 systemd 与守护方管理，越权杀进程违反本机军规。</p>
+    </div>
+    <div class="card">
+      <div class="num">BOUNDARY 03</div>
+      <h3>凭据不落前端</h3>
+      <p>凭据只在 <code>.env</code>（0600）与被管 Agent 自己的 env 文件里；日志、导出、前端一律脱敏。</p>
+    </div>
+  </div>
+
+  <h2><span class="h-num">07</span>容易踩的旧口径</h2>
+  <div class="steps">
+    <div class="step">
+      <div>
+        <h3>记忆层级</h3>
+        <p>旧文档的 L1/L2/L3 已于 2026-11-07 作废，现在是 M1 最近 / M2 库 / M3 画像。引用旧文时要按新口径改。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>前端文件</h3>
+        <p><code>static/hub.js</code> 是构建产物，手改会在下次构建被覆盖；真源是 <code>static/hub/*.js</code> 分片。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>共享令牌</h3>
+        <p><code>TERM_TOKEN</code> / <code>HUB_PASSCODE</code> / <code>?token=</code> 全部废弃且不再接受；只认登录态与 HTTP Basic。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>进程管理</h3>
+        <p>不生成也不采信 pidfile；<code>status</code> 与 <code>systemctl --user is-active</code> 同口径。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="endcap">
+    <div>
+      <h2>回到起点</h2>
+      <p>如果还没跑起来，先从快速上手的三步开始；如果已经跑起来，功能模块页帮你找入口。</p>
+    </div>
+    <a class="btn primary" href="quickstart.html">快速上手</a>
+    <a class="btn" href="modules.html">功能模块</a>
+  </div>
+
+  <footer>
+    <span>AgentHub 智管 · 接口与运维</span>
+    <span>路由数按装饰器实测 · 2026-12-17</span>
+  </footer>
+</div>
+</main>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

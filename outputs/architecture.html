@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>架构与分层 · AgentHub 智管</title>
+<meta name="description" content="AgentHub 的分层架构、请求生命周期、模块职责与关键设计约束。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23070b11'/%3E%3Cg fill='none' stroke='%232fe3b4' stroke-width='1.6'%3E%3Crect x='4' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='4' y='14' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='14' width='6' height='6' rx='1.2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="architecture">
+
+<div class="topbar">
+  <button class="menu-btn" aria-label="打开导航" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <span class="t">AgentHub 智管</span>
+  <span class="v">v0.13.250</span>
+</div>
+<div class="scrim"></div>
+
+<aside class="sidebar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/>
+        <rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/>
+        <path d="M9 6h6M6 9v6M18 9v6M9 18h6"/>
+      </svg>
+    </span>
+    <span class="brand-txt"><b>AgentHub 智管</b><span>Project Handbook</span></span>
+  </a>
+
+  <div>
+    <div class="nav-label">目录</div>
+    <nav class="nav">
+      <a href="index.html" data-for="index"><span class="idx">01</span>概览</a>
+      <a href="architecture.html" data-for="architecture"><span class="idx">02</span>架构与分层</a>
+      <a href="modules.html" data-for="modules"><span class="idx">03</span>功能模块</a>
+      <a href="quickstart.html" data-for="quickstart"><span class="idx">04</span>快速上手</a>
+      <a href="ops.html" data-for="ops"><span class="idx">05</span>接口与运维</a>
+    </nav>
+  </div>
+
+  <div class="side-foot">
+    <div class="row"><span>版本</span><span class="v">0.13.250</span></div>
+    <div class="row"><span>提交</span><span class="v">ef08231</span></div>
+    <div class="row"><span>状态</span><span class="v"><span class="dot"></span>运行中</span></div>
+    <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">局域网访问<br>hub.lan:3102</div>
+  </div>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <p class="kicker">Architecture</p>
+  <h1>一个无头服务<br><span class="thin">套住一堆有头 CLI</span></h1>
+  <p class="lede">
+    AgentHub 是单进程 FastAPI 应用：后端把本机 Agent 当作「可被探测、可被挂终端、可被对话」的受管资源，
+    前端是一份没有构建链的原生 JS 单页。它不代理模型推理，也不替 Agent 保存凭据，只负责纳管、呈现与留证。
+  </p>
+
+  <h2><span class="h-num">01</span>全景分层</h2>
+  <p class="sub">自上而下五层。上层只依赖下层的接口，不反向穿透。</p>
+
+  <div class="arch">
+    <div class="layer">
+      <div class="layer-k">访问层</div>
+      <div class="layer-v">
+        <span class="node">浏览器控制台<span class="n">hub.js</span></span>
+        <span class="node">局域网 / 回环<span class="n">:3102</span></span>
+        <span class="node">HTTP Basic / 登录 Cookie<span class="n">hub_session</span></span>
+        <span class="node">移动端窄屏形态</span>
+      </div>
+    </div>
+    <div class="layer">
+      <div class="layer-k">接入层</div>
+      <div class="layer-v">
+        <span class="node acc">FastAPI 应用<span class="n">main.py</span></span>
+        <span class="node">路由装配<span class="n">261 条</span></span>
+        <span class="node">统一写鉴权<span class="n">writeauth</span></span>
+        <span class="node blue">双栈监听<span class="n">run_dualstack.py</span></span>
+      </div>
+    </div>
+    <div class="layer">
+      <div class="layer-k">领域层</div>
+      <div class="layer-v">
+        <span class="node">纳管与画像<span class="n">profiles / registry</span></span>
+        <span class="node">终端与对话<span class="n">term / chat</span></span>
+        <span class="node">记忆与检索<span class="n">memory / memfed</span></span>
+        <span class="node">任务与编排<span class="n">tasks_dag</span></span>
+        <span class="node">知识与技能<span class="n">skill / kb</span></span>
+        <span class="node">治理<span class="n">authz / audit</span></span>
+      </div>
+    </div>
+    <div class="layer">
+      <div class="layer-k">适配层</div>
+      <div class="layer-v">
+        <span class="node">PTY 终端<span class="n">term.py + WebSocket</span></span>
+        <span class="node">OpenAI 兼容适配<span class="n">adapters/</span></span>
+        <span class="node">可嵌入 Web UI<span class="n">iframe</span></span>
+        <span class="node">只读会话适配<span class="n">sessions_store</span></span>
+      </div>
+    </div>
+    <div class="layer">
+      <div class="layer-k">数据与下游</div>
+      <div class="layer-v">
+        <span class="node blue">SQLite<span class="n">data/agents.db 单写者</span></span>
+        <span class="node">运行日志 / 终端录制<span class="n">data · logs</span></span>
+        <span class="node">Agent CLI 进程<span class="n">本机自装</span></span>
+        <span class="node">模型网关<span class="n">magpie :3425</span></span>
+        <span class="node">记忆后端<span class="n">TDAI :8420</span></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>一条判据：</b>Hub 不含任何模型。对话、终端、原生界面三种能力都依赖被管理 Agent 自己的安装与凭据；
+    网关只是被纳管的一项基础设施，不是 Hub 的组成部分。
+  </div>
+
+  <h2><span class="h-num">02</span>一次请求怎么走</h2>
+  <p class="sub">以「在终端里打开 Claude Code」为例，路径比「点一下」要长，但每一跳都有明确归属。</p>
+
+  <div class="steps">
+    <div class="step">
+      <div>
+        <h3>鉴权先于业务</h3>
+        <p>写操作统一进 <code>src/writeauth.py::decide</code>：只认登录会话 Cookie 或 HTTP Basic。用户库不可用直接 503，不放行 —— 失败方向是关闭，不是打开。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>解析实体与能力</h3>
+        <p><code>registry</code> 查实体，<code>profiles</code> 给出它的入口能力（能否 embed / term / chat）。前端按能力渲染模式 tab，不靠硬编码的 Agent 白名单。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>开一条 PTY</h3>
+        <p><code>src/term.py</code> 在本机 fork 出伪终端，argv 服务端决定、不经客户端、不经过 shell；初始尺寸必须显式给对，<code>0×0</code> 会让部分 TUI 永久卡死。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>WebSocket 双向透传</h3>
+        <p>前端用仓库内置的 xterm 6.0.0 渲染（离线 vendor，无 CDN）。尺寸意图由一侧 claim，另一侧 update，避免两边同时改窗口大小。</p>
+      </div>
+    </div>
+    <div class="step">
+      <div>
+        <h3>留痕与回收</h3>
+        <p>会话 ID 与摘要落库，空闲会话按 TTL 回收；开启 <code>TERM_RECORD</code> 时另写录制表。回收失败不会让进程泄漏，由守护单元兜底。</p>
+      </div>
+    </div>
+  </div>
+
+  <h2><span class="h-num">03</span>模块职责与边界</h2>
+  <p class="sub">src/ 是平铺结构（只有 <code>adapters/</code>、<code>catalog/</code> 两个子包），靠命名分域。下表按职责聚合。</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>职责</th><th>代表模块</th><th>边界与注意</th></tr></thead>
+      <tbody>
+        <tr><td><b>纳管与探测</b></td><td class="mono">profiles · registry · discovery · agentscan</td><td>画像签名在 <code>agent_signatures.json</code>；/proc + systemd + docker 三路判定，装了不等于可用</td></tr>
+        <tr><td><b>终端</b></td><td class="mono">term · term_events · term_record</td><td>本仓最大子系统；PTY、WS、TTL、尺寸所有权都在这里</td></tr>
+        <tr><td><b>对话与模型</b></td><td class="mono">llm · adapters · modelcfg · modelgate</td><td>零新增依赖，HTTP 只用 urllib；模型配置有三条写入通道，需防漂移</td></tr>
+        <tr><td><b>记忆</b></td><td class="mono">memory · memfed · memindex · memstats</td><td>M1/M2/M3 三层；M2 = FTS/LIKE + 远程语义 + RRF，本机无向量实现</td></tr>
+        <tr><td><b>任务</b></td><td class="mono">tasks · tasks_dag · tasks_runner · verifier</td><td>DAG + 验收三态；执行者不得自证 success</td></tr>
+        <tr><td><b>知识</b></td><td class="mono">kb · skill · skill_store · refscout</td><td>知识库走 turbovec + TDAI；技能有检索权重与触发词</td></tr>
+        <tr><td><b>可观测</b></td><td class="mono">healthx · selfattest · vitals · audit · hublog</td><td>自证层要能区分「没重启」与「不是最新代码」</td></tr>
+        <tr><td><b>治理</b></td><td class="mono">authz · users · writeauth · boundary · mask</td><td>写端点 fail-closed；日志与导出默认脱敏</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2><span class="h-num">04</span>关键设计约束</h2>
+  <p class="sub">这些约束改了会静默故障，因此都写进了测试闸门或自证字段。</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">CONSTRAINT 01</div>
+      <h3>必须双栈监听</h3>
+      <p>HTTP 服务绑 <code>::</code>。uvicorn 的 <code>--host ::</code> 实测是 IPv6-only，所以生产入口是 <code>run_dualstack.py</code>：自建 <code>V6ONLY=0</code> 的 socket 再交给 uvicorn。换成 <code>0.0.0.0</code> 会退化成 IPv4-only 且服务端零报错。</p>
+    </div>
+    <div class="card">
+      <div class="num">CONSTRAINT 02</div>
+      <h3>SQLite 单写者</h3>
+      <p><code>data/agents.db</code> 只有一个写者。写入路径做过三轮优化（进程内缓存 → 计数表 + 触发器 → 后台检查点），不要在这条路径上再挂同步动作。</p>
+    </div>
+    <div class="card">
+      <div class="num">CONSTRAINT 03</div>
+      <h3>前端产物不可手改</h3>
+      <p><code>static/hub.js</code> 是 21 个分片拼出的构建产物，真源在 <code>static/hub/*.js</code>。改分片后由 <code>scripts/build_hubjs.sh</code> 重建，直接手改产物会在下次构建被覆盖。</p>
+    </div>
+    <div class="card">
+      <div class="num">CONSTRAINT 04</div>
+      <h3>写端点 fail-closed</h3>
+      <p>未登录 401，用户库不可用 503。终端只认登录态，旧的 <code>TERM_TOKEN</code> / <code>HUB_PASSCODE</code> 共享令牌已废弃，不再接受。</p>
+    </div>
+    <div class="card">
+      <div class="num">CONSTRAINT 05</div>
+      <h3>零新增第三方依赖</h3>
+      <p>不用 httpx、tenacity、pyyaml，HTTP 只用标准库 urllib。依赖版本锁在 <code>requirements.txt</code>，取自生产 venv 的 <code>pip freeze</code> 实测值。</p>
+    </div>
+    <div class="card">
+      <div class="num">CONSTRAINT 06</div>
+      <h3>进程归 systemd 管</h3>
+      <p>起停一律走 <code>systemctl --user agenthub.service</code>，不再生成 pidfile。<code>Restart=always</code> 意味着手工 kill 主进程不是「重启」，而是等守护把你拉起来。</p>
+    </div>
+  </div>
+
+  <h2><span class="h-num">05</span>目录结构</h2>
+  <p class="sub">克隆下来先认这九处，其余的按需再读。</p>
+
+  <div class="code">
+    <div class="code-hd"><span>agenthub/</span><button class="copy" type="button">复制</button></div>
+<pre>agenthub/
+├── src/                    <span class="c"># 180 个 .py（73,646 行）：顶层 141 个平铺 + adapters/ catalog/ 两个子包</span>
+│   ├── main.py             <span class="c"># FastAPI 入口：VERSION 单一版本源 + 路由装配</span>
+│   ├── config.py           <span class="c"># 读 .env（覆盖模式，环境变量优先）</span>
+│   ├── term.py             <span class="c"># PTY + WebSocket + TTL + 尺寸所有权</span>
+│   ├── profiles.py         <span class="c"># 画像驱动检测（/proc + systemd + docker）</span>
+│   ├── memory.py           <span class="c"># M1/M2/M3 三层记忆</span>
+│   ├── tasks_dag.py        <span class="c"># 声明式 DAG 与验收三态</span>
+│   ├── borrow.py           <span class="c"># 借鉴台四阶段流水线</span>
+│   └── writeauth.py        <span class="c"># 写端点统一鉴权（fail-closed）</span>
+├── static/
+│   ├── hub/                <span class="c"># 21 个前端分片（真源）</span>
+│   ├── hub.js              <span class="c"># 构建产物，由 build_hubjs.sh 生成</span>
+│   └── vendor/             <span class="c"># xterm 6.0.0 与 addon（离线）</span>
+├── templates/index.html    <span class="c"># 唯一模板：结构 + :root 设计 token</span>
+├── tests/                  <span class="c"># 416 个测试文件，L0 hermetic + L1 host</span>
+├── docs/                   <span class="c"># 18 篇设计、评估与施工文档（含 superpowers/ 子目录）</span>
+├── scripts/                <span class="c"># 构建、测试闸门、重启与自检脚本</span>
+├── deploy/                 <span class="c"># systemd unit 副本（与生产逐字一致）</span>
+├── data/                   <span class="c"># 运行时数据：agents.db / 日志 / 录制，不入 git</span>
+└── run_dualstack.py        <span class="c"># 生产入口：双栈监听</span></pre>
+  </div>
+
+  <h2><span class="h-num">06</span>前端组织方式</h2>
+  <p class="sub">没有框架、没有 npm、没有打包器。21 个分片按加载顺序拼成一个 <code>hub.js</code>，靠约定而非模块系统隔离。</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>分片</th><th>负责</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">01-core-boot</td><td>启动、<code>api()</code>、加载实体、Esc 出口</td><td>健康状态的单一真源</td></tr>
+        <tr><td class="mono">02-nav-and-poll</td><td>侧栏渲染、轮询</td><td>分组与权限过滤</td></tr>
+        <tr><td class="mono">03-agents-cards</td><td>Agent 卡片、终端渲染器分支</td><td>改 xterm 必看</td></tr>
+        <tr><td class="mono">04-terminal-ws</td><td>终端 WS 客户端、尺寸 claim/update</td><td>各页顶层状态在此声明</td></tr>
+        <tr><td class="mono">05-chat-and-history</td><td>对话、历史会话、侧栏忙碌点</td><td>会话切换与导出</td></tr>
+        <tr><td class="mono">06-manager-tasks</td><td>Manager 对话、任务页、Esc 优先级</td><td>全局快捷键出口</td></tr>
+        <tr><td class="mono">09–13</td><td>本机项目、GitHub 项目、资源、活动、终端触控</td><td>资源页懒加载，活动 8s 独立轮询</td></tr>
+        <tr><td class="mono">15–24</td><td>工作台、事件、应用、协作、借鉴台、记忆、对话页、技能、知识库/端口、协同任务</td><td>按页拆片，避免单文件膨胀</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note warn">
+    <b>没有 07 / 08 / 14 号分片。</b>编号是历史演进的痕迹，不是缺文件；分片清单由 <code>tests/test_ls_guard.py</code> 闸门锁住，少一个或多个都会红。
+  </div>
+
+  <div class="endcap">
+    <div>
+      <h2>看懂结构之后</h2>
+      <p>功能模块一页按页面分组，说明每组解决什么问题、数据从哪来。</p>
+    </div>
+    <a class="btn primary" href="modules.html">查看功能模块</a>
+  </div>
+
+  <footer>
+    <span>AgentHub 智管 · 架构与分层</span>
+    <span>口径取自仓库实测 · 2026-12-17</span>
+  </footer>
+</div>
+</main>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

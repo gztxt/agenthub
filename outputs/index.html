@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentHub 智管 · 本机多 Agent 统一管理中心</title>
+<meta name="description" content="AgentHub（智管）项目展示：架构、功能模块、快速上手与运维口径。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23070b11'/%3E%3Cg fill='none' stroke='%232fe3b4' stroke-width='1.6'%3E%3Crect x='4' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='4' width='6' height='6' rx='1.2'/%3E%3Crect x='4' y='14' width='6' height='6' rx='1.2'/%3E%3Crect x='14' y='14' width='6' height='6' rx='1.2'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="index">
+
+<div class="topbar">
+  <button class="menu-btn" aria-label="打开导航" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <span class="t">AgentHub 智管</span>
+  <span class="v">v0.13.250</span>
+</div>
+<div class="scrim"></div>
+
+<aside class="sidebar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="3" width="6" height="6" rx="1.5"/>
+        <rect x="3" y="15" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/>
+        <path d="M9 6h6M6 9v6M18 9v6M9 18h6"/>
+      </svg>
+    </span>
+    <span class="brand-txt"><b>AgentHub 智管</b><span>Project Handbook</span></span>
+  </a>
+
+  <div>
+    <div class="nav-label">目录</div>
+    <nav class="nav">
+      <a href="index.html" data-for="index"><span class="idx">01</span>概览</a>
+      <a href="architecture.html" data-for="architecture"><span class="idx">02</span>架构与分层</a>
+      <a href="modules.html" data-for="modules"><span class="idx">03</span>功能模块</a>
+      <a href="quickstart.html" data-for="quickstart"><span class="idx">04</span>快速上手</a>
+      <a href="ops.html" data-for="ops"><span class="idx">05</span>接口与运维</a>
+    </nav>
+  </div>
+
+  <div class="side-foot">
+    <div class="row"><span>版本</span><span class="v">0.13.250</span></div>
+    <div class="row"><span>提交</span><span class="v">ef08231</span></div>
+    <div class="row"><span>状态</span><span class="v"><span class="dot"></span>运行中</span></div>
+    <div style="margin-top:8px;border-top:1px solid var(--line);padding-top:8px">局域网访问<br>hub.lan:3102</div>
+  </div>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <section class="hero">
+    <div>
+      <p class="kicker">Multi-Agent Control Plane</p>
+      <h1>把本机所有 Agent<br><span class="thin">收进一个控制台</span></h1>
+      <p class="lede">
+        AgentHub（智管）是一套无头 Web 版的多 Agent 统一管理中心：一个页面纳管 Claude Code、Codex、
+        Pi、JCode 等本机 CLI，给出终端、原生界面、对话三种工作区，并把记忆、任务、技能、项目与运行状态
+        收敛到同一套口径里。它不含模型，管的是你已经装好的 Agent。
+      </p>
+      <div class="chips">
+        <span class="chip acc">v0.13.250</span>
+        <span class="chip">Python 3.11</span>
+        <span class="chip">FastAPI</span>
+        <span class="chip">原生 JS · 无构建</span>
+        <span class="chip">SQLite 单写者</span>
+        <span class="chip">systemd user</span>
+      </div>
+      <div class="cta-row">
+        <a class="btn primary" href="quickstart.html">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+          三步跑起来
+        </a>
+        <a class="btn" href="architecture.html">先看架构</a>
+        <a class="btn" href="modules.html">功能地图</a>
+      </div>
+    </div>
+
+    <div class="term" aria-label="健康检查返回示例">
+      <div class="term-bar"><i></i><i></i><i></i><span>health · 2026-12-17 实测</span></div>
+      <div class="term-body"><span class="p">$</span> curl -s 127.0.0.1:3102/health
+{
+  <span class="k">"status"</span>: <span class="s">"ok"</span>,
+  <span class="k">"version"</span>: <span class="s">"0.13.250"</span>,
+  <span class="k">"git_sha_boot"</span>: <span class="s">"ef082318"</span>,
+  <span class="k">"running_matches_head"</span>: <span class="w">true</span>,
+  <span class="k">"code_stale"</span>: <span class="w">false</span>,
+  <span class="k">"db_ok"</span>: <span class="w">true</span>,
+  <span class="k">"term_sessions"</span>: 1
+}</div>
+    </div>
+  </section>
+
+  <div class="stats">
+    <div class="stat"><b>31<em>个</em></b><span>纳管对象（含 23 个 Agent）</span></div>
+    <div class="stat"><b>261<em>路由</em></b><span>HTTP + 终端 WebSocket</span></div>
+    <div class="stat"><b>180<em>模块</em></b><span>src/ 下 73,646 行 Python</span></div>
+    <div class="stat"><b>21<em>分片</em></b><span>前端真源 → hub.js 构建产物</span></div>
+  </div>
+
+  <h2><span class="h-num">01</span>先看一眼界面</h2>
+  <p class="sub">左侧收拢实体与分组，右侧按每个 Agent 自己的能力给出工作区。下面按真实控制台的信息层级重绘，仅作示意。</p>
+
+  <div class="ui-frame" role="img" aria-label="AgentHub 控制台界面示意图：左侧实体列表，右侧 Agent 工作区与终端">
+    <div class="ui-bar">
+      <span class="dots"><i></i><i></i><i></i></span>
+      <span class="addr">hub.lan:3102</span>
+      <span class="badge">界面示意</span>
+    </div>
+    <div class="ui-body">
+      <div class="ui-rail">
+        <div class="r-brand">AgentHub 智管</div>
+        <div class="ui-nav">
+          <span class="on">总览</span><span>工作台</span><span>项目与资源</span><span>记忆 · 技能</span><span>任务</span><span>设置</span>
+        </div>
+        <div class="r-sec">AGENTS · 23</div>
+        <div class="ui-agent"><i class="on"></i>Claude Code<em>term</em></div>
+        <div class="ui-agent"><i class="on"></i>Codex CLI<em>chat</em></div>
+        <div class="ui-agent"><i class="mid"></i>Pi Agent<em>embed</em></div>
+        <div class="ui-agent"><i></i>JCode<em>—</em></div>
+        <div class="ui-agent"><i class="on"></i>Hermes<em>term</em></div>
+      </div>
+      <div class="ui-main">
+        <div class="ui-head">
+          <b>Agent 工作区</b><span>入口形态由画像决定</span><span class="state">● 在线</span>
+        </div>
+        <div class="ui-tabs"><span class="on">原生界面</span><span>终端</span><span>对话</span><span>↗ 新窗口</span></div>
+        <div class="ui-panes">
+          <div class="ui-term">
+            <div class="tb">term · pty · 会话 1</div>
+            <div class="tbc"><span class="p">$</span> claude
+<span class="c"># 按键直达 TUI，尺寸由服务端校验</span>
+<span class="c"># 摘要与退出码落库，空闲按 TTL 回收</span></div>
+          </div>
+          <div class="ui-side">
+            <div class="ui-mini"><b>记忆 M1</b><span>本会话摘录 · 30 天</span></div>
+            <div class="ui-mini"><b>验收三态</b><span>通过 / 不通过 / 判不了</span></div>
+            <div class="ui-mini"><b>活动</b><span>8s 独立轮询 · 谁在忙</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="ui-cap">示意图：布局与信息层级取自真实控制台，未包含真实账号、路径与任务数据。</p>
+
+  <h2><span class="h-num">02</span>它解决什么问题</h2>
+  <p class="sub">不是再造一个 Agent，而是把「已经装了一堆 Agent」之后的混乱收口。</p>
+
+  <div class="grid g3">
+    <div class="card">
+      <div class="num">PAIN 01</div>
+      <h3>入口太多，状态看不见</h3>
+      <p>每个 CLI 有自己的启动方式、自己的目录、自己的登录态。哪个在跑、哪个只是装着、哪个报错，过去只能逐个敲命令确认。</p>
+      <ul>
+        <li>一张卡片墙 + 左侧手风琴收拢全部实体</li>
+        <li>在线 / 可启动 / 离线 / 异常四态</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="num">PAIN 02</div>
+      <h3>「跑的是最新代码吗」说不清</h3>
+      <p>进程活着不等于代码生效。改了文件没重启、重启了但工作区有脏改动，都会让判断失效。</p>
+      <ul>
+        <li><code>/health</code> 回 <code>git_sha_boot</code> 与内容指纹</li>
+        <li>能区分「改了没重启」与「跑的就是最新」</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="num">PAIN 03</div>
+      <h3>记忆与任务散在会话里</h3>
+      <p>聊过的结论、跑过的任务、验证过的证据，各自留在不同 CLI 的历史里，换一个 Agent 就等于从零开始。</p>
+      <ul>
+        <li>记忆分三层：最近 / 库 / 画像</li>
+        <li>任务声明式 DAG + 验收三态</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2><span class="h-num">03</span>四层能力</h2>
+  <p class="sub">四件事构成项目的骨架，后面的功能模块都挂在这四层上。</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">CAPABILITY 01</div>
+      <h3>画像驱动检测</h3>
+      <p>不靠端口猜。每个 Agent 有一份画像（签名），用 <code>/proc</code>、systemd、docker 三路判定它到底处于什么状态，再把「装了≠能用」的假卡挡在外面。</p>
+    </div>
+    <div class="card">
+      <div class="num">CAPABILITY 02</div>
+      <h3>三层记忆中心</h3>
+      <p>M1 最近、M2 库、M3 画像。M2 走 FTS/LIKE + 远程语义 + RRF 融合检索，可按 Agent、项目、任务过滤；M3 只接受人工或带引用的晋升。</p>
+    </div>
+    <div class="card">
+      <div class="num">CAPABILITY 03</div>
+      <h3>任务编排与验收</h3>
+      <p>声明式 DAG 描述依赖与并行，验收分三态：通过、不通过、判不了。执行者不得自证 success，证据要落盘可复核。</p>
+    </div>
+    <div class="card">
+      <div class="num">CAPABILITY 04</div>
+      <h3>自证层</h3>
+      <p><code>/health</code> 不只回 200：它同时报启动时提交、当前工作区指纹、是否落后于 HEAD，以及记忆与网关后端探针，让「看起来全绿」变成可核对的结论。</p>
+    </div>
+  </div>
+
+  <h2><span class="h-num">04</span>功能地图</h2>
+  <p class="sub">六个入口覆盖日常使用。点进去看每组页面的用途与操作要点。</p>
+
+  <div class="grid g3">
+    <a class="card" href="modules.html#workbench">
+      <div class="num">MAP 01</div>
+      <h3>总览与工作台</h3>
+      <p>首页先回答「谁需要我」：待处理事项按注意力排序，已停止的折叠在底部。</p>
+      <span class="tag">10 秒判断</span>
+    </a>
+    <a class="card" href="modules.html#agents">
+      <div class="num">MAP 02</div>
+      <h3>Agent 工作区</h3>
+      <p>原生界面 / 终端 / 对话 / 新窗口四种形态，按每个 Agent 的能力动态给出。</p>
+      <span class="tag">23 个 Agent</span>
+    </a>
+    <a class="card" href="modules.html#projects">
+      <div class="num">MAP 03</div>
+      <h3>项目与资源</h3>
+      <p>本机项目、GitHub 项目、进程资源与端口占用，一屏看完本机在跑什么。</p>
+      <span class="tag">只读优先</span>
+    </a>
+    <a class="card" href="modules.html#knowledge">
+      <div class="num">MAP 04</div>
+      <h3>记忆・技能・知识</h3>
+      <p>记忆中心、技能中心、知识库、MCP 服务器，构成跨会话的长期上下文。</p>
+      <span class="tag">M1 / M2 / M3</span>
+    </a>
+    <a class="card" href="modules.html#tasks">
+      <div class="num">MAP 05</div>
+      <h3>任务与自动化</h3>
+      <p>协同任务用 DAG 编排，定时任务按 cron 触发，应用页管理常驻 CLI 应用。</p>
+      <span class="tag">验收三态</span>
+    </a>
+    <a class="card" href="modules.html#borrow">
+      <div class="num">MAP 06</div>
+      <h3>借鉴台</h3>
+      <p>给一个项目，只读跑完测绘、精读、对标、落地方案四个阶段，不改目标代码。</p>
+      <span class="tag">全程只读</span>
+    </a>
+  </div>
+
+  <h2><span class="h-num">05</span>适合谁，不适合谁</h2>
+  <p class="sub">边界写清楚，比功能列表更能说明一个项目该不该用。</p>
+
+  <div class="grid g2">
+    <div class="card">
+      <div class="num">FIT</div>
+      <h3>适合</h3>
+      <ul>
+        <li>本机装了多个编码 Agent，想要一个统一入口的人</li>
+        <li>需要长期记忆与任务闭环，而不是一次性对话的人</li>
+        <li>愿意用 systemd 守护、能接受 SQLite 单机形态的个人或小团队</li>
+        <li>想把「服务到底跑没跑对」变成可核对字段的运维者</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="num">NOT FIT</div>
+      <h3>不适合</h3>
+      <ul>
+        <li>需要多租户隔离、水平扩展的企业平台场景</li>
+        <li>期望 Hub 自带模型或替你安装 Agent —— 它一个模型都不含</li>
+        <li>需要容器化交付的环境：本项目的进程隔离假设建立在宿主机 pty 上</li>
+        <li>只要一个聊天框的用户：这是控制台，不是聊天产品</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2><span class="h-num">06</span>本机纳管的实体</h2>
+  <p class="sub">下面是当前 NAS 实例 <code>/api/agents</code> 的实测清单，不是规划稿。</p>
+
+  <div class="card" style="padding:20px">
+    <p style="font-family:var(--mono);font-size:11px;letter-spacing:.12em;color:var(--tx-mute);margin-bottom:12px">AGENTS · 23</p>
+    <div class="chips" style="margin:0 0 20px">
+      <span class="chip">Claude Code</span><span class="chip">CloudCLI</span><span class="chip">Pi</span>
+      <span class="chip">oh-my-pi</span><span class="chip">DSH</span><span class="chip">JCode</span>
+      <span class="chip">Codex</span><span class="chip">Hermes</span><span class="chip">Grok</span>
+      <span class="chip">Antigravity</span><span class="chip">QwenPaw</span><span class="chip">CodeBuddy</span>
+      <span class="chip">QoderWake</span><span class="chip">OpenCode</span><span class="chip">PicoClaw</span>
+      <span class="chip">nanobot</span><span class="chip">ZCode</span><span class="chip">Kimi</span>
+      <span class="chip">Cursor</span><span class="chip">Goose</span><span class="chip">Reasonix</span>
+      <span class="chip">Prime Agent</span><span class="chip">Freehand</span>
+    </div>
+    <p style="font-family:var(--mono);font-size:11px;letter-spacing:.12em;color:var(--tx-mute);margin-bottom:12px">INFRA · 8</p>
+    <div class="chips" style="margin:0">
+      <span class="chip">magpie 网关</span><span class="chip">Agent2API</span><span class="chip">Proxy Panel</span>
+      <span class="chip">Pi Web LAN relay</span><span class="chip">XERJ 文档检索节点</span>
+      <span class="chip">TDAI 记忆</span><span class="chip">文件管理</span><span class="chip">系统终端</span>
+    </div>
+  </div>
+
+  <div class="endcap">
+    <div>
+      <h2>下一步：把它跑起来</h2>
+      <p>环境要求、最小 .env、systemd 守护与验收命令，都在快速上手一页里。</p>
+    </div>
+    <a class="btn primary" href="quickstart.html">进入快速上手</a>
+  </div>
+
+  <footer>
+    <span>AgentHub 智管 · 项目展示站</span>
+    <span>数据取自运行实例 · 2026-12-17 · 内网资料</span>
+  </footer>
+</div>
+</main>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

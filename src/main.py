@@ -130,7 +130,18 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.252"
+VERSION = "0.13.253"
+# ── v0.13.253（2026-12-19）资源页 Argus 式增强（Linux 原生实现，不搬 AGPL 源码） ──
+# 根因：① 用户要求按 Ray-lea/Argus 的进程页思路升级资源模块；Argus 是 Windows/GPUI 原生
+#   桌面任务管理器（Win32/NT API + DirectX），本机 Debian Linux 无法直接运行 ⇒ 只借鉴交互
+#   与数据模型（进程树/排序搜索/详情/批量结束），在 agenthub 做 Linux 原生实现，不复制其
+#   AGPL-3.0 代码；② 采集侧与 kill 侧各有一份 /proc 匹配逻辑（MainThread 佐证缺失曾致误杀）
+#   ⇒ 收口到 `_proc_matches` / `_match_procs` 单一真源；③ kill 缺 PID 复用防线 ⇒ 列表带
+#   start_ticks，kill 前核对 start_ticks + 新鲜 comm/cmdline 复核；④ 新字段 ppid/threads/
+#   fd_count/io/exe/cwd/start_time/state 的 /proc 详情读取走 asyncio.to_thread，不阻塞
+#   事件循环（P0-5）。前端静态产物已重建；后端改动需下次 term_sessions=0 经
+#   scripts/hub-restart.sh 重启生效。
+# 验证：L0 资源/版本/分片闸门 + 实机 /api/resources 读取核对（详见 CHANGELOG.md）。
 # ── v0.13.252（2026-12-18）P0 事故修复：/health 不再阻塞事件循环；catalog WAL 收口 ─
 # 来源：12-18 双事故（判例 agent-knowledge/912）。实测证据：
 #   ① /health 是 async def 但整段同步（DB/目录遍历/git 子进程/网关探针），盘一慢全站假死：

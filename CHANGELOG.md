@@ -1,3 +1,45 @@
+## v0.13.253 — 资源页 Argus 式增强：进程树 / 搜索排序 / 详情 / 批量结束 / PID 复用防护（2026-12-19）
+
+**来源**：用户令「分析理解评估 https://github.com/Ray-lea/Argus 把 agenthub 的资源功能模块替换」，
+评估后确认 Argus 是 Windows 10/11 原生桌面任务管理器（Rust/GPUI + Win32/NT API + DirectX 11，
+AGPL-3.0-or-later，MCP 只读且依赖运行中的 Windows 实例），本机 Debian 12 Linux 无法直接安装替换；
+按用户选定方案 A，只在 agenthub 内做 **Linux 原生「Argus 式」增强**（不复制其源码）。
+
+### 一、后端 `src/resources.py`
+
+- **字段扩展**：`GET /api/resources` 的每个进程新增 `ppid`、`state`、`threads`、`fd_count`、
+  `io_read_bytes`、`io_write_bytes`、`exe`、`cwd`（home 前缀折成 `~`）、`start_ticks`、`start_time`；
+  Agent `summary` 新增 `threads`、`fd_count`、`io_read_bytes`、`io_write_bytes`，顶层新增
+  `total_processes`、`total_threads`。旧字段全部保留（向后兼容）。
+- **单一匹配真源**：`_proc_matches()` / `_match_procs()` 统一采集侧与 kill 侧的 `/proc` 匹配，
+  删除两份重复逻辑（含 MainThread 的 cmdline 佐证 `.ccr` / `claude-code-router`）。
+- **PID 复用防护**：`POST /api/resources/kill` 新增可选 `start_ticks`（来自列表）；传了就与当前
+  `/proc/<pid>/stat` 第 22 字段核对，不等返回 409；批量/旧客户端也会在杀前做一次新鲜
+  comm/cmdline 复核，目标已消失仍按既有语义视为成功；UID 校验、只读权限、写鉴权与审计日志保留。
+- **不阻塞事件循环**：`/proc/<pid>/fd|io|exe|cwd` 详情读取走 `asyncio.to_thread`；采样期间若
+  starttime 变化（PID 复用）直接丢弃该样本。
+
+### 二、前端 `static/hub/11-resources.js` + `templates/index.html`
+
+- 工具栏新增搜索框（Agent / 进程 / PID / 命令行 / exe / cwd）、排序下拉（内存 / CPU / 名称 / PID）、
+  自动刷新开关（并入 `06-manager-tasks.js` 的统一轮询 `pollPageBits`：6s、自带 document.hidden 守卫与
+  visibilitychange 唤醒，不新增 setInterval —— 前端 timer 预算 11 已满）。
+- 进程表新增进程树缩进（按 ppid）、线程/FD/IO 列与「详情」行（PPID/状态/启动时间/线程/FD/IO/exe/cwd）。
+- 每个进程的「结束/强杀」按钮携带 `data-start` 防误杀；每张 Agent 卡片新增「结束全部」。
+- 仍全部走 data-* 事件委托、`escapeHtml`、`:root` token，无 inline onclick、无字面色；
+  重渲染保持展开/搜索/排序状态，静态产物 `static/hub.js` 已重建并同步模板 `?v=` 提手。
+
+### 三、验证与生效
+
+- 改动文件按备份纪律留 `.bak-20261219_004012-argus-p1`。
+- L0：资源相关闸门（`test_resources_*`、`test_probe_cache`、`test_p1_batch_20260930`、
+  `test_hubjs_split`、`test_cache_policy`、`test_changelog_drift`、
+  `test_term_scroll_sensitivity` 等）与新增 `test_resources_argus_style.py` 见下节实测。
+- 生效：前端静态产物即时生效；后端路由改动在下次 `term_sessions=0` 时经
+  `scripts/hub-restart.sh` 合法重启后生效（本次未强杀活终端会话）。
+
+---
+
 ## v0.13.252 — 12-18 事故修复：/health 不再阻塞事件循环 + catalog WAL 收口（2026-12-18）
 
 **来源**：12-18 双事故（`/vol1` btrfs chunk 耗尽 → 全卷 ENOSPC；随后救援把卷变成 2 设备导致不可挂载）。

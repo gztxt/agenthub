@@ -214,8 +214,11 @@ agenthub/
 
 - **本机项目**：自动检索项目目录，标注最近活动与星标，可直接作为对话工作目录或开新会话。
 - **GitHub 项目**：列出账号下的仓库与活跃度，把「本地这份对应哪个远端」对上号；需要访问令牌。
-- **资源监控**：运行中 Agent 的 CPU/内存，支持 SIGTERM/SIGKILL。四道护栏：只对画像归类的 Agent 开放、
-  杀前核对 `/proc/<pid>/cmdline` 归属、目标已消失视为成功、前端二次确认 + 写鉴权。
+- **资源监控**（v0.13.253 Argus 式增强）：运行中 Agent 的 CPU/内存/线程/FD/IO 与进程树，
+  支持搜索/排序/详情（ppid、状态、启动时间、exe/cwd）、单进程 SIGTERM/SIGKILL、按 Agent 批量结束、
+  自动刷新（并入统一页面轮询，页面不可见时暂停）。四道护栏：只对画像归类的 Agent 开放、
+  杀前核对 `/proc/<pid>/cmdline` 归属（采集与 kill 共用 `_proc_matches` 单一真源）、
+  目标已消失视为成功、前端二次确认 + 写鉴权；另核对 `start_ticks` 防 PID 复用误杀。
 - **端口占用**：只枚举不 kill —— 「杀自己的 Agent 可以，杀别人的服务不行」。
 
 ### 4. 记忆・技能・知识
@@ -404,11 +407,13 @@ Cloudflare Tunnel 发布、Skill 共享库、L1 自动提取（Hook 采集→LLM
 1. **kill 的边界划在「谁的东西」上，不是「一律不做」**：
    - 端口枚举（`/api/ports`）**只读无 kill**——服务归 systemd/守护方管理，
      越权杀进程违反本机军规（`src/ports.py` 头注释即此意）。
-   - 但**本机 Agent 自己的进程可一键结束**（`/api/resources/kill`，v0.13.52 起）：
-     资源监控页列出运行中 Agent 的 CPU/内存，支持 SIGTERM/SIGKILL。四道护栏：
+   - 但**本机 Agent 自己的进程可一键结束**（`/api/resources/kill`，v0.13.52 起；v0.13.253 增强）：
+     资源监控页列出运行中 Agent 的进程资源，支持 SIGTERM/SIGKILL 与批量结束。四道护栏：
      ① 只对画像归类为 Agent 的进程开放；② 杀前校 `/proc/<pid>/cmdline` 归属，
-     不属于该 Agent 直接 404；③ 目标进程**已不存在视为成功**（目标状态已达成，
+     不属于该 Agent 直接 404（v0.13.253 起与采集侧共用 `_proc_matches`/`_match_procs` 单一真源，
+     并在杀前做一次新鲜 comm/cmdline 复核）；③ 目标进程**已不存在视为成功**（目标状态已达成，
      不是失败）；④ 前端二次确认 + 写端点鉴权（`writeauth`，fail-closed）。
+     另：列表返回 `start_ticks`，kill 时携带则核对 `/proc/<pid>/stat` starttime，防 PID 复用误杀。
    - 一句话：**杀自己的 Agent 可以，杀别人的服务不行。**
 2. **凭据不落前端**：凭据仅在 `.env`（0600）与被管 Agent 自己的 env 文件里，不引入机器名派生加密反模式；
    日志、导出、前端一律脱敏。

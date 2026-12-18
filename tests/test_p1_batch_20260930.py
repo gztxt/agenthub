@@ -144,10 +144,13 @@ class TestP1ResourcesReCache(unittest.TestCase):
         m = re.search(r"@lru_cache[^\n]*\ndef _proc_re\(rx: str\):\n(?:.*\n)*?\s*return re\.compile\(rx\)", s)
         self.assertIsNotNone(m, "_proc_re 应是 lru_cache 包装的预编译入口")
 
-    def test_both_match_sites_use_helper(self):
+    def test_proc_match_single_helper(self):
         s = _src("resources.py")
-        self.assertEqual(s.count("pat = _proc_re(rx)"), 2,
-                         "采集侧与 kill 侧两处都应改用预编译入口")
+        self.assertEqual(s.count("pat = _proc_re(rx)"), 1,
+                         "正则预编译入口应只在 _proc_matches 一处（采集与 kill 共用单一真源）")
+        self.assertIn("def _proc_matches(", s)
+        self.assertGreaterEqual(s.count("_match_procs("), 3,
+                                "定义之外，采集侧与 kill 侧都应调用 _match_procs()")
 
 
 class TestP1CorsDefault(unittest.TestCase):

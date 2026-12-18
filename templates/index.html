@@ -2389,13 +2389,22 @@
             </div>
         </section>
 
-        <!-- 资源监控（v0.13.52）：列出所有运行中 Agent 的进程资源占用（CPU%、RSS），
-             点击 Agent 行展开进程详情，每个进程后有 Kill 按钮（SIGTERM/SIGKILL）。
-             页面四件套：侧栏按钮 + #page-resources + PAGE_LABELS + go() 懒加载钩子。 -->
+        <!-- 资源监控（v0.13.52 起；v0.13.253 Argus 式增强）：列出所有运行中 Agent 的
+             进程资源占用（CPU%、RSS、线程/FD/IO、进程树、详情），支持 Kill 与批量结束。
+             页面四件套：侧栏按钮 + #page-resources + PAGE_LABELS + go() 懒加载钩子。
+             工具栏控件只给 id，事件统一在 11-resources.js 里 addEventListener 绑定。 -->
         <section class="page sys" id="page-resources">
             <div class="panel" style="flex:1;min-height:0;display:flex;flex-direction:column;margin-bottom:0">
                 <div class="toolbar">
                     <button class="btn sm ghost" onclick="loadResources(true)" title="重新采样所有进程资源"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+                    <input id="resSearch" type="search" placeholder="搜索 Agent / 进程 / PID / 命令行…" aria-label="搜索资源" autocomplete="off">
+                    <select id="resSort" aria-label="排序方式" title="排序方式" style="max-width:150px">
+                        <option value="rss">按内存</option>
+                        <option value="cpu">按 CPU</option>
+                        <option value="name">按名称</option>
+                        <option value="pid">按 PID</option>
+                    </select>
+                    <button class="btn sm ghost" id="resAutoBtn" type="button" title="随统一页面轮询每 6 秒自动刷新（页面不可见时暂停）" aria-pressed="false">自动刷新：关</button>
                     <span class="hint" id="resHint"></span>
                 </div>
                 <div class="toolbar" style="font-size:12px;color:var(--text-2)">
@@ -4106,7 +4115,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=bbbcbe8c';
+      var HUB_SRC = '/static/hub.js?v=46516da3';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

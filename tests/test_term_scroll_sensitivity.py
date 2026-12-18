@@ -240,7 +240,11 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.252"   # 2026-12-18 跟上 main.py（12-18 事故修复：/health 挪线程池 + WAL 收口）
+    CURRENT_VERSION = "0.13.253"   # 2026-12-19 跟上 main.py（资源页 Argus 式增强）
+    #: v0.13.253：本轮改的是「资源页 Argus 式 Linux 原生增强」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.253"] = (
+        "Argus", "Windows", "_proc_matches", "_match_procs", "start_ticks", "asyncio.to_thread",
+    )
     #: v0.13.252：本轮改的是「事故修复，不是终端滚动」；版本钉照常跟版本号走。
     #: 两条根因都必须能在 main.py 的版本注释里逐字寻址（注释被删就红）：
     #:   ① `/health` 是 async def 但整段同步（DB/目录遍历/git 子进程/网关探针），

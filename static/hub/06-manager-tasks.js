@@ -497,6 +497,10 @@ function pollPageBits() {
   // 只看 termPane 的 on 不够：整块 page-chat 被 display:none 藏起来时它仍是 on，白轮询
   if (document.getElementById('page-chat').classList.contains('on')
       && document.getElementById('termPane').classList.contains('on')) termRefreshList();
+  // v0.13.253 资源页自动刷新：复用统一轮询（6s + 隐藏守卫 + visibilitychange 唤醒），
+  // 不新增 setInterval（前端 timer 预算 MAX_SETINTERVAL=11 已满）。
+  if (typeof resState !== 'undefined' && resState.auto
+      && document.getElementById('page-resources').classList.contains('on')) loadResources(true);
 }
 setInterval(pollPageBits, 6000);
 startTaskStream();

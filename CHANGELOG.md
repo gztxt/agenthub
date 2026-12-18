@@ -1,3 +1,39 @@
+## v0.13.252 — 12-18 事故修复：/health 不再阻塞事件循环 + catalog WAL 收口（2026-12-18）
+
+**来源**：12-18 双事故（`/vol1` btrfs chunk 耗尽 → 全卷 ENOSPC；随后救援把卷变成 2 设备导致不可挂载）。
+判例 `agent-knowledge/912-12-18双事故复盘-ENOSPC救援升级为卷不可挂载.md`。
+
+**为什么 hub 要改**：事故期间 agenthub 单次开机重启 **39 次**，`/health` 从 10ms 劣化到 **39.19s**
+（另一次 20s 超时，而 TCP connect 只要 0.46ms）。这两个都不是"盘慢所以慢"，是两个独立的实现缺陷
+把磁盘问题放大成了全站不可用。
+
+### 一、P0-1 `/health` 阻塞事件循环
+
+| 项 | 根因（实测） | 修法 |
+|---|---|---|
+| `/health` 全站假死 | `async def health()` 内部整段同步：`db.query` + `memview.memory_snapshot` + `selfattest.snapshot`（内含 `subprocess.run(git ls-tree)`）+ `tdai_client.backend_status` + `gwprobe.status` + `modelgate.status`。任一步落到慢盘/等锁，**整个事件循环停摆** | 路由体改为 `return await asyncio.to_thread(_health_body, request)`；原实现整体搬到新函数 `_health_body`，**签名、字段、语义零改动**（前端 `pollHealth` 与既有单测不受影响） |
+
+**佐证**：故障期服务日志里 6 个请求（`/health`、`/api/agents`、`/api/term/sessions`、`/api/term/activity`）
+在 **同一秒** 批量返回 —— 典型的队列堵死后一次性放行，而非逐请求变慢。
+
+### 二、P0-2 `catalog.db-wal` 无界
+
+| 项 | 根因（实测） | 修法 |
+|---|---|---|
+| WAL 停在 1.56GiB 一整天 | 实测 `catalog.db-wal` = 1,559,043,544 B，mtime 停在 14:02（当天再没动过）。SQLite 的自动检查点只在**后续还有写**时触发；`hub-catalog-scan.sh` 扫描一结束就没人写了 ⇒ 永远不收口。之后任何读都要穿巨大的 wal-index ⇒ 读放大 + 事件循环更容易被拖死 | `CatalogWriter.close()` 增加 `PRAGMA wal_checkpoint(TRUNCATE)`，`try/except sqlite3.Error` 包裹（有活跃读者时返回 busy，**不阻塞、不抛错**），放在 `con.close()` 之前 |
+
+### 三、验证
+
+- `py_compile` 通过。
+- `pytest tests/test_catalog.py tests/test_health_selfattest.py tests/test_health_verdict_single_source.py tests/test_catalog_drift_l0.py`
+  → **102 passed, 28 subtests passed**（79s）。
+- ⚠ 提交时**未重启**：`/health` 报 `term_sessions=1`，按《生产单元重启军规》禁止 restart。
+  改动在下次合法重启生效；届时 `/health.code_stale` 会先报 stale（HEAD 已变、boot 指纹未变），这是设计意图。
+- 修复后预期：盘慢时 `/health` 仍会变慢（它本来就要读盘），但**不再拖死其它接口**；
+  WAL 在每次扫描结束后回到 0。
+
+---
+
 ## v0.13.251 — agenthub × magpie 统一融合：数据源/写者/边界/安全/成本（2026-12-17）
 
 **来源**：用户令「详细分析评估本机 agenthub 与 magpie 的互相结合和调用、功能互补与重叠，

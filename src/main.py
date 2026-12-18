@@ -130,7 +130,18 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.251"
+VERSION = "0.13.252"
+# ── v0.13.252（2026-12-18）P0 事故修复：/health 不再阻塞事件循环；catalog WAL 收口 ─
+# 来源：12-18 双事故（判例 agent-knowledge/912）。实测证据：
+#   ① /health 是 async def 但整段同步（DB/目录遍历/git 子进程/网关探针），盘一慢全站假死：
+#      故障期响应 39.19s（另一次 20s 超时，connect 仅 0.46ms），且日志里 6 个请求在同秒批量返回。
+#      ⇒ 整段搬进 asyncio.to_thread(_health_body, request)，路由签名与返回体零改动；
+#   ② catalog.db-wal 停在 1.56GiB 一整天不回落（mtime 14:02）：自动检查点只在「后续还有写」时
+#      触发，扫描一停没人写就永远不收口，之后每次读都要穿巨大的 wal-index。
+#      ⇒ CatalogWriter.close() 增加 PRAGMA wal_checkpoint(TRUNCATE)（try/except，有活跃读者返回
+#      busy 而不阻塞、不抛错）。
+# 验证：py_compile 通过；pytest test_catalog / test_health_selfattest /
+#      test_health_verdict_single_source / test_catalog_drift_l0 → 102 passed + 28 subtests。
 # ── v0.13.251（2026-12-17）agenthub × magpie 统一融合：P0 数据源/写者/记忆 + P1 边界/安全 + P2 成本/保留期/性能 ─
 # 根因：magpie 已接替 CCR 成为模型网关/用量账本/技能分发/记忆控制面，但 hub 仍读退役 CCR 账本
 # （静默 0）、模型写者双写且 [1m] 后缀比较不等、联邦记忆混入 superseded/archived、技能增删绕过
@@ -1443,6 +1454,14 @@ async def health(request: Request):
     新增字段全 additive；前端 pollHealth 只读 status，不会被改坏。
     code_stale 只兑情报、不改 status：代码改了没重启不等于服务坏了。
     """
+    # 2026-12-18 事故修复：本函数整段是**纯同步**实现（DB 查询 / 目录遍历 /
+    # git 子进程 / 网关探针）。原来直接跑在事件循环里，盘一慢就全站假死：
+    # 实测 /health 39.2s，且日志里 6 个请求在同一秒批量返回（队列全堵住）。
+    # 挪进线程池后响应体与语义完全不变，但不再阻塞其它协程。
+    return await asyncio.to_thread(_health_body, request)
+
+
+def _health_body(request: Request) -> dict:
     try:
         db.query("SELECT 1 FROM sqlite_master LIMIT 1")
         db_ok = True

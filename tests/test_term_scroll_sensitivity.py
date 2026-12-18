@@ -240,7 +240,20 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.251"   # 2026-12-17 跟上 main.py（agenthub × magpie 统一融合）
+    CURRENT_VERSION = "0.13.252"   # 2026-12-18 跟上 main.py（12-18 事故修复：/health 挪线程池 + WAL 收口）
+    #: v0.13.252：本轮改的是「事故修复，不是终端滚动」；版本钉照常跟版本号走。
+    #: 两条根因都必须能在 main.py 的版本注释里逐字寻址（注释被删就红）：
+    #:   ① `/health` 是 async def 但整段同步（DB/目录遍历/git 子进程/网关探针），
+    #:      盘一慢就**停掉整个事件循环** ⇒ 故障期 39.19s（connect 仅 0.46ms），
+    #:      且日志里 6 个请求在同秒批量返回；修法是整体搬进 `asyncio.to_thread`
+    #:      并抽成 `_health_body`（签名/字段/语义零改动）；
+    #:   ② `catalog.db-wal` 停在 **1.56GiB** 一整天不回落（自动检查点只在「后续还有写」
+    #:      时触发，扫描结束就没人写了）⇒ 读放大；修法是写者退出时
+    #:      `PRAGMA wal_checkpoint(TRUNCATE)`。
+    VERSION_ROOT_CAUSES["0.13.252"] = (
+        "asyncio.to_thread", "_health_body", "39.19s", "事件循环",
+        "wal_checkpoint(TRUNCATE)", "1.56GiB",
+    )
     #: v0.13.251：本轮改的是「agenthub × magpie 数据源/写者/边界/安全/成本」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.251"] = (
         "magpie_usage", "library_skill_set_agents", "magpie_gateway",

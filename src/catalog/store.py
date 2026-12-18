@@ -94,6 +94,15 @@ class CatalogWriter:
                 self.con.execute("PRAGMA optimize")
             except sqlite3.Error:
                 pass
+            # 2026-12-18 事故修复：WAL 收口。
+            # 实测：扫描结束后 -wal 停在 1.56GiB 一整天不回落（mtime 14:02），
+            # 因为 SQLite 的自动检查点只在「后续还有写」时触发，扫描一停就没人写了；
+            # 之后任何读都要穿这个巨大的 wal-index ⇒ 读放大 + hub 事件循环卡死。
+            # TRUNCATE 只在写者退出时做一次；有活跃读者时返回 busy 而不阻塞、不抛错。
+            try:
+                self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
             self.con.close()
             self.con = None
 

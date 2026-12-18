@@ -90,6 +90,17 @@ class TestFallbackTarget(unittest.TestCase):
     TIERS = {"t1": ["m1", "m1b"], "t2": ["m2", "m2b"], "t3": ["m3"]}
     CAT = {"m1", "m1b", "m2", "m2b", "m3"}
 
+    def setUp(self):
+        # 2026-12-18：本类原先**不是 hermetic 的** —— `model_fallback_target()` 里
+        # `_unhealthy_providers()` 会实时问 magpie `blocked_providers()`，把当前真被限流/
+        # 额度闸门判坏的 provider 从候选里滤掉。实测 12-18 23:53 的 vitals 刷新把 `raccoon`
+        # 标坏后，断言「换到 raccoon/m2」的用例就改拿 `workbuddy/m3` 而红 —— 且 HEAD 上同样红、
+        # 与任何人的改动无关（判例 agent-knowledge/912 §7.2）。
+        # 测试要钉的是**选择逻辑**，不是线上此刻的健康快照 ⇒ 固定为空集。
+        p = mock.patch.object(tiers, "_unhealthy_providers", return_value=set())
+        p.start()
+        self.addCleanup(p.stop)
+
     def _pick(self, agent="pi", tier="t2", tried=(), checked=True):
         return tiers.model_fallback_target(
             agent, tier, list(tried), catalog=self.CAT, catalog_checked=checked,
@@ -160,6 +171,12 @@ class TestRetrySchedulesModelFallback(unittest.TestCase):
     def setUp(self):
         tasks.set_context(agent_ids_fn=lambda: {"pi", "claude-code", "codex"})
         self.addCleanup(tasks.set_context, chat_fn=None, agent_ids_fn=lambda: set())
+        # 同 TestFallbackTarget.setUp：把「实时 provider 健康」固定掉，否则 429 用例
+        # 会因 raccoon 被标坏而拿到 workbuddy 的 agent 默认模型（`_agent_default_model`
+        # 读的是 cli_agent.SPECS["pi"]["model_fallback"] 这个活常量）。
+        p = mock.patch.object(tiers, "_unhealthy_providers", return_value=set())
+        p.start()
+        self.addCleanup(p.stop)
         self.row = {"task_id": "t2", "agent_id": "pi", "trace_id": "run1",
                     "tier": "t2", "model_planned": "bad/model",
                     "model_sent": "bad/model", "model_fallbacks": 0}

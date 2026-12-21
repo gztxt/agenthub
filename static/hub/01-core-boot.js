@@ -725,6 +725,8 @@ function go(page) {
   /* v0.13.247 借鉴台：进页即拉一次（内部有 bwCur 记忆，重复进页不重置详情）。
      typeof 守卫而不是布尔闸：分片缺失时这里只少一个加载器，不该让整页导航抛错。 */
   if (page === 'borrow' && typeof borrowLoad === 'function') borrowLoad();
+  /* v0.13.256 Token 监控：每次进页重读（用量随时间变；后端 60s 缓存兜底）。 */
+  if (page === 'tokenmon' && typeof tmLoad === 'function') tmLoad();
   if (page === 'github' && !ghLoaded) { ghLoaded = true; loadGithubRepos(); }   // v0.13.31 GitHub 项目页（10 分片）
   // v0.13.43 设置页：与系统页同口径，进页才拉（GitHub 现值）
   if (page === 'settings-github' && !setGithubPageLoaded) { setGithubPageLoaded = true; settingsGithubLoad(); }

@@ -322,7 +322,8 @@ class TestEndpointCount(unittest.TestCase):
         # 2026-12-21（T6-04）：+1 条 GET /api/quality/metrics（质量指标）⇒ 296。
         # 2026-12-21（T6-05）：+1 条 GET /api/alerts（自动告警）⇒ 297。
         # 2026-12-21（T7-02）：+1 条 GET /api/contract（统一 API 契约）⇒ 298。
-        self.assertEqual(total, 298)
+        # 2026-12-21（v0.13.256）：+2 条 Token 监控只读桥（/api/tokenmon/health、/api/tokenmon/summary）⇒ 300。
+        self.assertEqual(total, 300)
 
 
 if __name__ == "__main__":

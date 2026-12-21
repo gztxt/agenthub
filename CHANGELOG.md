@@ -1,3 +1,34 @@
+## v0.13.256 — 系统菜单接入「Token 监控」子菜单：token-monitor 只读桥（导出文件 / Hub API）（2026-12-21）
+
+**来源**：用户令「分析理解评估 https://github.com/Javis603/token-monitor 并把它集成到 agenthub
+项目的系统菜单栏，建立子菜单」。
+
+### 对 token-monitor 的评估（先说结论）
+- 它是一个**本地优先的用量采集器**（Electron 桌面 + Node Hub + Cloudflare Worker，
+  MIT）：直接读 57+ AI 编码工具的本地会话文件/数据库，产出 token / 成本 / 限额，
+  支持多设备同步、CLI 与插件。强项在**采集面与覆盖面**。
+- 它**没有可嵌入的 Web 前端/页面**（界面在 Electron 渲染进程里），也不提供
+  admin 级写接口；可用的集成面只有两处：① Data export 的
+  `token-monitor-export.json`/CSV；② Hub 的只读 HTTP API（`/api/health`、
+  `/api/stats`、`/api/history`，Bearer 密钥）。
+- 因此 hub 侧的正确姿势是**只读桥**：不重写一份采集，只把它已产出的数据
+  接进系统菜单，口径沿用上游，避免两套统计漂移。
+
+### 改动
+- 新增 `src/tokenmon.py`：`GET /api/tokenmon/health`（数据源体检）、
+  `GET /api/tokenmon/summary`（用量汇总，60s 进程内缓存，`force=1` 跳过）。
+  导出目录默认 `data/token-monitor/`（`AH_TOKENMON_EXPORT_DIR` 可覆盖）；
+  Hub 走 `AH_TOKENMON_HUB_URL` + `AH_TOKENMON_HUB_SECRET`（Bearer 头，密钥不回显）。
+  出站过 `outbound` 准入（允许内网自建 Hub，云元数据端点仍拒）；Hub 记录里的
+  accountKey/邮箱/设备名一律不返回，只留 provider、窗口百分比与重置时间。
+- 系统菜单新增「Token 监控」子菜单：`SYS_PAGES` +`['tokenmon','Token 监控','cpu']`、
+  `PAGE_LABELS`、go() 进页钩子、`#page-tokenmon` 页面与 `static/hub/26-tokenmon.js`
+  （工具 / 模型 / 每日趋势 / 限额 / 接入 五个视图，全部 data-* 委托，无 inline onclick）。
+- 未接入 / Hub 不可达 / 导出解析失败都在页内如实上屏；KPI 在无来源时显示空态而非 0。
+- 闸门同步：`authz.READ_ROUTE_SCOPES` +2（process.inspect，读表 151→153）；
+  `test_sys_pages_layout.SYS_PAGES` +tokenmon；前端预算（分片数 / bundle / index）
+  按实测上调并写明理由；新增 `tests/test_tokenmon_l0.py`（解析/聚合/身份字段剥离/出站准入/路由声明）。
+
 ## v0.13.255 — GitHub 项目页持久缓存：拉取一次跨重启/重开页面不重拉（2026-12-19）
 
 **来源**：用户反馈「GitHub 项目拉取一次应该要有缓存，不能每次打开都重新拉取一次」。

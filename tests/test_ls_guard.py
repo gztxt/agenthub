@@ -56,7 +56,8 @@ SHARDS_AFTER_RED = ["09-local-projects.js",
                     "18-collab.js",  # 2026-11-27：协同页分片（v0.13.221 建、v0.13.222 扩）
                     "19-borrow.js", "20-memory-page.js",  # 2026-12-13：借鉴台分片（v0.13.247 建）
                     "21-chat-page.js", "22-skill-center.js", "23-kb-ports.js", "24-collab-tasks.js",  # 2026-12-14：T-30 第二段（04 按分节拆出）
-                    "25-workflow-nav.js"]  # 2026-12-21：T7-03 工作流导航（红基线 SHA 上不存在）
+                    "25-workflow-nav.js",  # 2026-12-21：T7-03 工作流导航（红基线 SHA 上不存在）
+                    "26-tokenmon.js"]  # 2026-12-21：v0.13.256 Token 监控（红基线 SHA 上不存在）
 HUBJS = ROOT / "static" / "hub.js"   # 产物也一起纳入零丢行断言
 HUB = ROOT / "static" / "hub.js"
 TPL = ROOT / "templates" / "index.html"
@@ -308,7 +309,7 @@ class TestLsGuardStatic(unittest.TestCase):
                           "13-term-touch.js", "15-workbench.js",
                           "16-events-panel.js", "17-apps.js", "18-collab.js", "19-borrow.js", "20-memory-page.js",
                           "21-chat-page.js", "22-skill-center.js", "23-kb-ports.js", "24-collab-tasks.js",
-                          "25-workflow-nav.js"],
+                          "25-workflow-nav.js", "26-tokenmon.js"],   # 2026-12-21：Token 监控（v0.13.256）
                          "分片清单变了 ⇒ 逐文件计数与红基线要一起核")
 
     def test_R1_no_bare_localStorage_in_shards(self):

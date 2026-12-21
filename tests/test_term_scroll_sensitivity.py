@@ -240,7 +240,12 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.255"   # 2026-12-19 跟上 main.py（GitHub 项目页持久缓存）
+    CURRENT_VERSION = "0.13.256"   # 2026-12-21 跟上 main.py（Token 监控只读桥）
+    #: v0.13.256：本轮改的是「系统菜单 Token 监控（token-monitor 只读桥）」，不是终端滚动；
+    #: 版本钉照常跟版本号走，关键词取 main.py 版本注释里实际写下的字句。
+    VERSION_ROOT_CAUSES["0.13.256"] = (
+        "token-monitor", "只读桥", "导出文件", "Hub API", "身份字段",
+    )
     #: v0.13.255：本轮改的是「GitHub 项目页持久缓存」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.255"] = (
         "持久缓存", "github_repo_cache", "token 指纹", "age_s", "force=1",

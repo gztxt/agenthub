@@ -80,7 +80,8 @@ class FineScopeTable(unittest.TestCase):
         self.assertEqual(len(authz.FINE_SCOPE_BY_PATH), len(authz.WRITE_ROUTE_FINE_SCOPES))
 
     def test_read_table_get_only_and_known(self):
-        self.assertEqual(len(authz.READ_ROUTE_SCOPES), 151)
+        # 2026-12-21：151 → 153（Token 监控只读桥 /api/tokenmon/health + summary）
+        self.assertEqual(len(authz.READ_ROUTE_SCOPES), 153)
         bad = [(k, v) for k, v in authz.READ_ROUTE_SCOPES.items()
                if k[1] != "GET" or v not in authz.FINE_SCOPES]
         self.assertEqual(bad, [], f"读表非法条目：{bad}")

@@ -486,6 +486,8 @@ READ_ROUTE_SCOPES = {
     ("borrow", "GET", "/api/borrow/jobs"): "knowledge.read",
     ("borrow", "GET", "/api/borrow/jobs/{job_id}"): "knowledge.read",
     ("borrow", "GET", "/api/borrow/jobs/{job_id}/report.md"): "knowledge.read",
+    ("tokenmon", "GET", "/api/tokenmon/health"): "process.inspect",
+    ("tokenmon", "GET", "/api/tokenmon/summary"): "process.inspect",
     ("botboy", "GET", "/api/botboy/overview"): "project.read",
     ("cloudcli", "GET", "/projects"): "project.read",
     ("cronjobs", "GET", "/api/jobs"): "process.inspect",

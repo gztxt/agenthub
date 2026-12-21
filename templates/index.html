@@ -3088,6 +3088,62 @@
             </div>
         </section>
 
+
+        <!-- v0.13.256 Token 监控（用户令 2026-12-21）：系统菜单新增子菜单，
+             只读桥接 Javis603/token-monitor（桌面版导出文件 / 自建 Hub API）。
+             页内五个视图（工具/模型/每日趋势/限额/接入）由 26-tokenmon.js 渲染；
+             未接入时如实显示空态 —— 不把「没数据」画成「零用量」。 -->
+        <section class="page sys" id="page-tokenmon">
+            <div class="sp">
+                <div class="sp-grid">
+                    <div class="sp-col">
+                        <div class="sp-card">
+                            <div class="sp-hd">
+                                <h3>数据源</h3>
+                                <div class="sp-r"><span class="hint" id="tmSrcHint">加载中…</span></div>
+                            </div>
+                            <div class="sp-tools">
+                                <div class="toolbar">
+                                    <button class="btn sm ghost" data-tmact="refresh" title="重新读取导出文件与 Hub">刷新</button>
+                                    <span class="hint" id="tmAsOf"></span>
+                                </div>
+                            </div>
+                            <div class="sp-bd box" id="tmSources">
+                                <div class="sk-empty">加载中…</div>
+                            </div>
+                            <div class="sp-note">只读桥：hub 不写 token-monitor 的任何数据，Hub 模式仅发 GET；
+                                接入方式见右侧「接入」视图。</div>
+                        </div>
+                        <div class="sp-card">
+                            <div class="sp-hd">
+                                <h3>用量概览</h3>
+                                <div class="sp-r"><span class="hint">tokens · 成本 USD</span></div>
+                            </div>
+                            <div class="sp-bd box" id="tmKpis">
+                                <div class="sk-empty">加载中…</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="sp-col">
+                        <div class="sp-card">
+                            <div class="sp-hd">
+                                <h3>明细</h3>
+                                <div class="sp-r"><span class="hint" id="tmViewHint"></span></div>
+                            </div>
+                            <div class="sp-tools">
+                                <div class="picks" id="tmTabs"></div>
+                            </div>
+                            <div class="sp-bd box tscroll" id="tmView">
+                                <div class="sk-empty">加载中…</div>
+                            </div>
+                            <div class="sp-note">口径：Hub 在线时以多设备聚合为准（含限额），导出文件补每日趋势；
+                                两者都没接入时本页只给空态与接入说明。</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <!-- MCP 工具网关（v0.13.40 统一骨架）：
              ① 顺序改为「注册 → Servers/聚合工具 → ACL」：主体是 server 与工具的现状，
                 策略（ACL）是配置面，放最后；
@@ -4135,7 +4191,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=3f255d7c';
+      var HUB_SRC = '/static/hub.js?v=646e38e4';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

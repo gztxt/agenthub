@@ -121,7 +121,7 @@ class _WorkflowNavCase(unittest.TestCase):
         self.assertEqual(ls.count('"25-workflow-nav.js"'), 2,
                          "SHARDS_AFTER_RED 与 test_shard_set_is_what_we_counted 两处都要登记")
         bt = _BUDGET_TEST.read_text(encoding="utf-8")
-        self.assertRegex(bt, r"MAX_SHARDS\s*=\s*22\b")
+        self.assertRegex(bt, r"MAX_SHARDS\s*=\s*23\b")   # 2026-12-21：+26-tokenmon.js（22 → 23）
 
     def test_sizes_within_budget(self):
         bt = _BUDGET_TEST.read_text(encoding="utf-8")

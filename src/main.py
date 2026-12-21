@@ -101,6 +101,7 @@ import skill_assets as skill_assets_mod   # P1-5 其余四件：技能资产（o
 import actionplane as actionplane_mod     # P2 A10：统一 Action Plane（请求/裁决/结果 + 生命周期）
 import admission as admission_mod         # P2 C7：外部资产准入六阶段
 import borrow as borrow_mod               # 2026-12-13：借鉴台（跨项目解构/对标/落地方案，只读）
+import tokenmon as tokenmon_mod           # 2026-12-21：Token 监控（token-monitor 只读桥）
 import sessions_export as export_mod
 import export_batch                   # 导出取消息的批量 IN（L0 可测的纯函数层，同 staticguard 范式）
 import models_cache                   # 模型清单的成功路径缓存（同上，纯函数层）
@@ -138,7 +139,20 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.255"
+VERSION = "0.13.256"
+# ── v0.13.256（2026-12-21）系统菜单接入「Token 监控」：token-monitor 只读桥 ──
+# 来源：用户令「分析理解评估 Javis603/token-monitor 并把它集成到 agenthub 的系统菜单栏，
+#   建立子菜单」。
+# 取舍（为什么是桥不是重写）：token-monitor 是本地优先采集器（Electron + Node Hub，MIT），
+#   界面在渲染进程里、没有可嵌入的 Web 前端 ⇒ hub 只做展示层：① 读桌面版 Data export 的
+#   导出文件 token-monitor-export.json（snapshot/daily/monthly）；② 读自建 Hub 的
+#   Hub API（GET /api/health、/api/stats、/api/history，Bearer 密钥）。不重写采集，避免
+#   两套统计口径漂移。
+# 隐私：Hub 记录里的 accountKey / 邮箱 / 设备名等**身份字段**一律不返回，只留 provider、
+#   窗口百分比与重置时间；密钥只进请求头，不回显、不落库。
+# 未接入时页面如实显示空态，不把「没数据」画成「零用量」；后端改动需下次 term_sessions=0
+#   经 scripts/hub-restart.sh 重启生效。
+# 验证：新增 tests/test_tokenmon_l0.py（解析/聚合/身份字段剥离/出站准入/路由声明）+ L0 全量。
 # ── v0.13.255（2026-12-19）GitHub 项目页持久缓存：拉取一次跨重启/重开页面不重拉 ──
 # 根因：v0.13.254 修完拉取链路后，列表缓存仍只在进程内存（`_cache["by"]`）——
 #   服务每次重启/部署后缓存归零，用户再打开 GitHub 项目页就重新整表拉 GitHub
@@ -1358,6 +1372,7 @@ app.include_router(meta_mod.router)              # P4：GET /api/meta 协议能�
 app.include_router(api_magpie_mod.router)         # 2026-11-20：/api/magpie/ui（前端映射 magpie 页面）
 app.include_router(admission_mod.router)        # P2 C7：/api/admission（外部资产准入六阶段）
 app.include_router(borrow_mod.router)           # 2026-12-13：/api/borrow/*（四阶段借鉴评估，只读）
+app.include_router(tokenmon_mod.router)         # 2026-12-21：/api/tokenmon/*（只读桥，导出文件/Hub）
 app.include_router(hublog_mod.router)
 app.include_router(refscout_mod.router)          # PT-20261021-04：/api/ref/*（情报卡）
 app.include_router(intake_mod.router)            # PT-20261022-01：/api/intake/task（四查一简报）

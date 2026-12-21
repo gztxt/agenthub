@@ -96,6 +96,14 @@ class _WorkflowNavCase(unittest.TestCase):
         self.assertIn('class="wf-nav"', self.html)
         self.assertIn(".wf-chip", self.html)
         self.assertIn(".sidebar.collapsed .wf-nav { display: none; }", self.html)
+        # 2026-12-21 回归闸门（下拉被遮挡）：工作流条必须紧凑且不收缩，不得再渲染标题行
+        self.assertIn(".wf-nav { flex: 0 0 auto;", self.html)
+        self.assertIn("min-height: 24px", self.html)
+        self.assertNotIn("wf-title", self.slice, "标题行会挤压手风琴可见区")
+        self.assertNotIn(".wf-title", self.html)
+        # 2026-12-21 修复（矮视口下 #navTree 被压扁致展开组被裁切）：必须有保底高度，收起态不保底
+        self.assertIn("#navTree { flex: 1 1 auto; min-height: 380px;", self.html)
+        self.assertIn(".sidebar.collapsed #navTree { min-height: 0; }", self.html)
 
     def test_bundle_rebuilt_and_cache_token_matches(self):
         self.assertIn("const WORKFLOW_NAV", self.hubjs)

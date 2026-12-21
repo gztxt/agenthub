@@ -14400,10 +14400,7 @@ function renderWorkflowNav() {
   const list = WORKFLOW_NAV.filter(wfAllowed);
   box.textContent = '';
   if (!list.length) return;
-  const title = document.createElement('div');
-  title.className = 'wf-title';
-  title.textContent = '工作流';
-  box.appendChild(title);
+  /* 2026-12-21：不再渲染「工作流」标题行（占 26px 挤压手风琴可见区；容器已有 aria-label） */
   const row = document.createElement('div');
   row.className = 'wf-row';
   list.forEach(wf => {

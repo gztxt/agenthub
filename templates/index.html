@@ -302,14 +302,17 @@
         .nav-search { flex: 0 0 auto; }
         .nav-search input { width: 100%; font-size: var(--fs-base); padding: 9px 11px; background: var(--field); }
         /* ── 手风琴（单开）── */
-        /* T7-03（2026-12-21）：工作流快捷条（项目/任务/Agent/记忆知识/自动化/治理） */
-        .wf-nav { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 6px; }
-        .wf-title { font-size: var(--fs-xs); color: var(--muted); letter-spacing: .04em; padding: 2px 4px; }
-        .wf-row { display: flex; flex-wrap: wrap; gap: 4px; }
-        .wf-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 2px 8px; font-size: var(--fs-xs); color: var(--text-2); background: var(--field); border: 1px solid var(--divider); border-radius: 999px; cursor: pointer; }
+        /* T7-03（2026-12-21）：工作流快捷条（项目/任务/Agent/记忆知识/自动化/治理）。
+           2026-12-21 修复「点击主菜单后下拉被遮挡」：原版标题+3 行芯片占 136px，把 #navTree 压到 321px、
+           展开组可见区只剩 150px（约 4 行）→ 裁切。现去掉标题行、芯片压到 24px 高、固定不收缩 ⇒ ~51px/2 行。 */
+        .wf-nav { flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; padding: 0; }
+        .wf-row { display: flex; flex-wrap: wrap; gap: 3px; }
+        .wf-chip { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 1px 6px;
+                   font-size: var(--fs-xs); line-height: 1.2; white-space: nowrap; color: var(--text-2);
+                   background: var(--field); border: 1px solid var(--divider); border-radius: 999px; cursor: pointer; }
         .wf-chip:hover { background: var(--hover); color: var(--text-1); }
         .wf-chip.on { background: var(--sel-bg); border-color: var(--sel-border); color: var(--text-1); font-weight: 600; }
-        .wf-chip svg.i { width: var(--ico-xs); height: var(--ico-xs); }
+        .wf-chip svg.i { width: 11px; height: 11px; }
         .sidebar.collapsed .wf-nav { display: none; }
         .nav-acc { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; min-height: 0; }
         .nav-acc-head { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; flex: 0 0 auto;
@@ -387,8 +390,13 @@
            旧实现让 #navTree 整条滚，点开基础设施后下滑会把 AGENTS（以及系统/设置）的分组头
            一起滚出视口，用户侧就是「上方菜单被直接隐藏」。现在分组头固定、其余组常驻，
            打开组的 .nav-acc-body 自己承接上下滑动。 */
-        #navTree { flex: 1 1 auto; min-height: 0; overflow: hidden;
+        #navTree { flex: 1 1 auto; min-height: 380px; overflow: hidden;
                    display: flex; flex-direction: column; }
+        /* 2026-12-21 修复（点击主菜单后下拉被遮挡）：矮视口（1366×768 / 1280×720 等）下原 min-height:0
+           让 #navTree 被 flex 压到 274/226px，展开组 .nav-acc-body 只剩 103/55px 可见。保底 380px
+           （展开组可见区 ≥ ~209px：系统/设置整组可见，AGENTS/基础设施组内滚动）；不够由 .sidebar 自身滚。
+           收起态图标条不需要保底。 */
+        .sidebar.collapsed #navTree { min-height: 0; }
         /* 操作按钮组 */
         .nav-acts { display: flex; gap: 1px; flex: none; margin-left: 1px; }
         /* P1-18：导航徽章。setBadge(page, n) 一直在写 #badge-<page> 的 textContent，
@@ -4126,7 +4134,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=5ef9f6ef';
+      var HUB_SRC = '/static/hub.js?v=018f6e1d';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

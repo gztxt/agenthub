@@ -394,3 +394,23 @@
 - **pre-push ⑦ `selfcheck_intake.sh` 403 `required_scope=hub.task.write`**：根因 T-24（2026-12-11）把 Basic 身份默认 scope 收紧为 `read-only`，而 `.env` 的 `HUB_AUTHZ_ENFORCE=1` 已开启、却未配置 `HUB_BASIC_SCOPE_MAP` ⇒ 机器侧 Basic 身份 `gztxt` 所有写端点 403（与 `.env` 原注释「identity_of 的 Basic 分支注入全量（防机器侧 6 个消费端全死）」的配套约定冲突）。修法：备份 `.env` → 追加 `HUB_BASIC_SCOPE_MAP='{"gztxt":"admin"}'`（走 `authz.HUB_BASIC_SCOPE_MAP` 既定设计显式映射，恢复 T-24 前 Basic=全量的既有语义）→ `hub-restart.sh` 重启（`term_sessions=0`，pid=55355）→ `selfcheck_intake.sh --fast` PASS（运行代码==磁盘代码、快路出简报五段齐全 1.5s；参考库层未涉及本模块=SKIP）。
 - 备份：`.env.bak-20261221_171127-basic-scope-map`（`.gitignore` 已排除，未入库）；本任务书 `.bak-*-gatefix-ledger`。
 - 验证：`pytest tests/test_memory_guard_l0.py -q` → 21 passed；`selfcheck_intake.sh --fast` → PASS；重跑 pre-push 闸门。
+
+---
+
+## 12. UI 缺陷修复（2026-12-21，左侧手风琴点击主菜单后下拉被遮挡）
+
+- 现象（用户报障）：左侧手风琴菜单显示异常，点击主菜单（AGENTS/基础设施/系统/设置）后下拉列表被遮挡。
+- 根因（真实 Chromium CDP 实测）：T7-03 新增的 `#wfNav` 占 136px（「工作流」标题 26px + 芯片 3 行 98px + 间隙），把 `#navTree` 从 463px 压到 321px（1440×900 实测）；展开组 `.nav-acc-body` 复用 `flex: 0 1 auto` 只能分到 150px（约 4 行），系统/设置/基础设施等条目被 `overflow` 裁切，观感即「被遮挡」；在 1366×768、1280×720 等矮视口更严重（`#navTree` 274/226px，展开体 103/55px）。
+- 修复（均只动样式/工作流条，不重写手风琴）：
+  1. `#wfNav` 紧凑化：去掉「工作流」标题行（容器已有 aria-label），芯片 30px→24px、间距 4→3px、图标 11px、不收缩（`flex: 0 0 auto`）⇒ 实测高 51px（2 行）；
+  2. `#navTree` 保底 `min-height: 380px`（展开组可见区 ≥ ~209px：系统/设置整组可见，AGENTS/基础设施组内滚动），矮视口不足时由 `.sidebar` 自身滚动（`overflow-y:auto`）；`.sidebar.collapsed #navTree { min-height: 0 }` 保证收起态图标条不受影响；
+  3. `25-workflow-nav.js` 不再渲染标题节点；`scripts/build_hubjs.sh` 重建 `static/hub.js`（812,699 B，`?v=` 同步）；
+  4. 回归断言写入 `tests/test_workflow_nav_l0.py`（同方法内追加：`.wf-nav { flex: 0 0 auto;`、`min-height: 24px`、无 `wf-title`、`#navTree min-height: 380px` + 收起态 0）；`tests/test_frontend_budget.py` MAX_INLINE_STYLE 140,500→141,000（实测 140,781，+281，附理由）。
+- 实测验证（CDP · 无头 Chromium，注入真实 hub.js）：
+  - 1440×900：wfNav 51px、navTree 406px、系统/设置展开体 221/184px 全覆盖（covered=0）；
+  - 1366×768 / 1280×720：navTree 保底 380px、展开体 209px，系统/设置全覆盖（covered=0），基础设施/AGENTS 组内滚动；
+  - 390×844：抽屉展开体 209px；收起态 `#wfNav` display none、navTree min-height 0；
+  - 截图目检：工作流芯片 2 行整齐、无重叠，展开下拉完整可见。
+- 测试：定向 14 文件 121 passed；全量 `bash scripts/run_tests.sh hermetic` → `Ran 5566 tests in 288.870s OK`、`ran=5566 skipped=0 failures=0 errors=0`、对账 `unittest=5646 = pytest=5646`。
+- 备份：`templates/index.html.bak-*-wfnav-fix` 与 `.bak-*-wfnav-fix2`、`static/hub/25-workflow-nav.js.bak-*-wfnav-fix`、`tests/test_workflow_nav_l0.py.bak-*-wfnav-fix*`、`tests/test_frontend_budget.py.bak-*-wfnav-fix`、本任务书 `.bak-*-wfnav-occlusion-ledger`。
+- 生效方式：模板每次请求渲染、静态 hub.js 带新 `?v=` 提手 ⇒ 浏览器刷新即可，无需重启服务；修复提交并推 `backup/wave7-20261221`。

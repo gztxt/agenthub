@@ -431,6 +431,18 @@ _PROBE: Dict[str, Any] = {"ts": 0.0, "data": None, "task": None, "count": 0}
 # ^ ts 一律用 **monotonic**。用 time.time() 时，NAS 上 NTP 向前拨回会让
 #   `age = now - ts` 变负 ⇒ `age > TTL` 永假 ⇒ 缓存**永不过期**，
 #   /health 会无限期地报一个陈旧的 ok——那正是本批次要消除的假绿形态。09-24 独立复核发现。
+# 主事件循环（startup 时绑定）。2026-12-18 起 /health 整段在 asyncio.to_thread 里跑，
+# 工作线程里 asyncio.get_running_loop() 会抛 RuntimeError；没有这个兜底时
+# _schedule_probe() 静默返回 ⇒ 探针永不发出 ⇒ probes=0、memory_backend 恒 unknown
+# （2026-12-21 20:04 重启后实测，记忆知识页报「TDAI 权威库异常」）。
+_LOOP: Any = None
+
+
+def bind_loop(loop: Any) -> None:
+    """登记主事件循环，供线程池里的 /health 调度后台探针；传 None 解除绑定（单测用）。
+    未绑定时（L0 单测）行为与旧版一致：没有运行中的 loop 就静默不探、绝不打网络。"""
+    global _LOOP
+    _LOOP = loop
 
 
 async def _probe_once() -> Dict[str, Any]:
@@ -459,6 +471,8 @@ def _schedule_probe() -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        loop = _LOOP          # 工作线程（asyncio.to_thread 里的 /health）用 startup 绑定的主循环
+    if loop is None or loop.is_closed():
         return
 
     async def _run():
@@ -470,7 +484,15 @@ def _schedule_probe() -> None:
             _PROBE["data"] = {"state": "down", "error": f"探针自身异常 {type(e).__name__}"}
             _PROBE["ts"] = time.monotonic()
 
-    _PROBE["task"] = loop.create_task(_run())
+    def _start():
+        if _PROBE["task"] is not None and not _PROBE["task"].done():
+            return
+        _PROBE["task"] = loop.create_task(_run())
+
+    try:
+        loop.call_soon_threadsafe(_start)   # 同线程/跨线程都可用；任务在 loop 线程里创建
+    except RuntimeError:
+        pass                                 # loop 刚被关掉：下次 backend_status() 再试
 
 
 def backend_status() -> Dict[str, Any]:

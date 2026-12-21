@@ -426,3 +426,19 @@
 - 验证：全量 `bash scripts/run_tests.sh hermetic` → `Ran 5567 tests in 298.507s OK`、`ran=5567 skipped=0 failures=0 errors=0`、闸门 `validity=pass`、收集器对账 `unittest=5647 = pytest=5647`；提交/推送走 pre-commit（L0）与 pre-push 六道闸门。
 - 备份：`src/db.py.bak-20261221_192617-t602-profidx`、`src/tasks.py.bak-20261221_192617-t602-profidx`、`tests/test_event_model_l0.py.bak-20261221_192617-t602-profidx`、`tests/README.md.bak-20261221_192617-t602-profidx`、`docs/quality/TEST-MATRIX.md.bak-20261221_192617-t602-profidx`、`docs/quality/BASELINE.md.bak-20261221_192617-t602-profidx`、`docs/architecture/CODEBASE-INVENTORY.md.bak-20261221_192617-t602-profidx`、任务书 `.bak-20261221_192617-t602-profidx`、会话快照 `.bak-20261221_192617-t602-profidx`。
 - 边界：索引改动生产进程尚未重启（未获授权），旧代码 + 无索引仍可用（只是慢）；下次经授权 `hub-restart.sh` 后 `init_db`/`ensure_schema` 自动补建索引。`master` 未动；无 API/路由/计数表变更（仅测试 +1 例）。
+
+---
+
+## 14. 线上故障修复（2026-12-21 20:10，记忆知识模块异常）
+
+- 报障：记忆知识页状态条「异常」——`源 14/15（停用 2） · 探针 5/5 · 探测于 20:10`；`data/memvitals.json` 唯一异常 `l0:tdai`：`TDAI 权威库（:8420） hub 侧 memory_backend=unknown`（`L1 None / L0 None · 状态缓存 0s 前`）。
+- 根因：`/health` 自 2026-12-18 事故修复起整段在 `asyncio.to_thread(_health_body, request)` 里跑（工作线程无 running loop）；`_health_body` 调 `tdai_client.backend_status()`，缓存为空时 `_schedule_probe()` 用 `asyncio.get_running_loop()` 取 loop ⇒ 工作线程里抛 `RuntimeError` 被吞 ⇒ 后台探针从未发出（`probes=0`、`age_s=null`）⇒ `memory_backend` 恒 `unknown`。20:04 重启（pid 55355→272820）后缓存清空，20:10 首轮 memvitals 即报异常。TDAI 本体正常（`127.0.0.1:8420/health` 200，`stores.vectorStore/embeddingService=true`，`stateBackend=connected`）。
+- 修复（全链路：调度 + 绑定 + 回归）：
+  1. `src/tdai_client.py`：新增 `_LOOP` / `bind_loop(loop)`；`_schedule_probe()` 在工作线程取不到 running loop 时回退到 `_LOOP`，并改用 `loop.call_soon_threadsafe(_start)` 在 loop 线程里创建探针任务（loop 关闭/未绑定 ⇒ 静默不探，L0 不打网络行为不变）；
+  2. `src/main.py` `startup()`：`tdai_client.bind_loop(asyncio.get_running_loop())`（失败只 warning，不拖垮启动）；
+  3. `tests/test_tdai_client.py` 新增 `TestBackendProbeSchedule` 3 例：工作线程 + 绑定 loop 能排上探针并转 `ok`、事件循环线程不绑定也能排、工作线程无绑定保持 `unknown` 不崩也不偷建任务/打网络。
+- 验证：定向 `pytest tests/test_tdai_client.py tests/test_datastore_cache_l0.py tests/test_memory_layers_l0.py tests/test_memvitals.py tests/test_alerts_l0.py -q` → 102 passed；全量 hermetic → `Ran 5570 tests in 320.158s OK`、`ran=5570 skipped=0 failures=0 errors=0`、闸门 `validity=pass`、收集器对账 `unittest=5650 = pytest=5650`（首跑 20:24 遇一次 bash 段错误 RC=139，与本改动无关，重跑通过）。重启后实测 `/health.memory_backend`：`state=ok`、`probes≥1`、`l1_total/l0_total` 有值；memvitals 下一轮 `verdict=ok`、异常 0 条。
+- 账本同步：`tests/README.md` L0 5567→5570（总 5647→5650）；`docs/quality/TEST-MATRIX.md`、`docs/quality/BASELINE.md`、`docs/architecture/CODEBASE-INVENTORY.md` 同步 5570/79+1 skip/69、对账 5650=5650。
+- 备份：`src/tdai_client.py.bak-20261221_202327-tdailoop`、`src/main.py.bak-20261221_202327-tdailoop`、`tests/test_tdai_client.py.bak-20261221_202327-tdailoop`、`tests/README.md.bak-20261221_202327-tdailoop`、`docs/quality/TEST-MATRIX.md.bak-20261221_202327-tdailoop`、`docs/quality/BASELINE.md.bak-20261221_202327-tdailoop`、本任务书 `.bak-20261221_202327-tdailoop`、会话快照 `.bak-20261221_202327-tdailoop`。
+- 回滚：还原上述 `.bak-*-tdailoop`（无 DB/路由变更；`bind_loop` 未调用时行为与旧版一致）。
+

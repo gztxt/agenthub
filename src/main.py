@@ -2002,6 +2002,12 @@ async def vitals_loop():
 async def startup():
     global _embed_proxy, _embed_bridges
     db.init_db(config.db_path)
+    # 2026-12-21：/health 整段在 asyncio.to_thread 里跑（见 health()），工作线程没有
+    # running loop，tdai_client 的后台探针必须靠主循环兜底调度（否则 memory_backend 恒 unknown）
+    try:
+        tdai_client.bind_loop(asyncio.get_running_loop())
+    except Exception as e:  # noqa: BLE001 —— 绑不上只影响 /health 的记忆后端状态，不得拖垮启动
+        log.warning(f"[tdai] 主循环绑定失败（memory_backend 可能停在 unknown）：{type(e).__name__}: {str(e)[:120]}")
     # 关掉 hub 主连接的**自动**检查点，改由 wal_checkpoint_loop 定时做（见该循环注释：
     # 自动检查点每 1000 页就在「触发它的那条写语句」里同步 fsync，而 term_record 的
     # 逐帧写正是高频写路径 —— 实测每 183 帧一次 ~90ms 尖峰，全部落在事件循环里）。

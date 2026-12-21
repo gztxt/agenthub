@@ -293,5 +293,71 @@ class TestTransport(TdaiBase):
         self.assertNotIn("headers", _STATE["record"][0])   # 不该带凭据
 
 
+
+class TestBackendProbeSchedule(TdaiBase):
+    """2026-12-21：/health 在线程池里跑（asyncio.to_thread）时，后台探针仍须被调度。
+    回归的是「probes 恒 0、memory_backend 恒 unknown」——工作线程没有 running loop，
+    旧实现 _schedule_probe() 直接 return，探针一辈子发不出去。"""
+
+    def setUp(self):
+        super().setUp()
+        self._saved_probe = dict(tdai_client._PROBE)
+        self._saved_loop = tdai_client._LOOP
+        self._saved_once = tdai_client._probe_once
+        calls = []
+        self.calls = calls
+
+        async def _fake_probe_once():
+            calls.append(1)
+            return {"state": "ok", "http": 200, "probe_ms": 1.0, "error": None,
+                    "l1_total": 3, "l0_total": 4, "stats_ms": 1.0}
+
+        tdai_client._probe_once = _fake_probe_once
+        tdai_client._PROBE.update({"ts": 0.0, "data": None, "task": None, "count": 0})
+
+    def tearDown(self):
+        tdai_client._probe_once = self._saved_once
+        tdai_client._PROBE.clear()
+        tdai_client._PROBE.update(self._saved_probe)
+        tdai_client._LOOP = self._saved_loop
+        super().tearDown()
+
+    def test_worker_thread_probe_scheduled_via_bound_loop(self):
+        async def scenario():
+            tdai_client.bind_loop(asyncio.get_running_loop())
+            st = await asyncio.to_thread(tdai_client.backend_status)   # 模拟 /health
+            self.assertEqual(st["state"], "unknown", "首次纯读缓存不阻塞，先回 unknown")
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+                st2 = tdai_client.backend_status()
+                if st2.get("state") == "ok":
+                    break
+            self.assertEqual(st2["state"], "ok")
+            self.assertEqual(st2.get("l1_total"), 3)
+            self.assertGreaterEqual(st2.get("probes") or 0, 1)
+        asyncio.run(scenario())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_event_loop_thread_schedules_without_binding(self):
+        async def scenario():
+            tdai_client.bind_loop(None)
+            st = tdai_client.backend_status()
+            self.assertEqual(st["state"], "unknown")
+            await asyncio.sleep(0.05)
+            return tdai_client.backend_status()
+        st2 = asyncio.run(scenario())
+        self.assertEqual(st2["state"], "ok")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_worker_thread_without_bound_loop_stays_unknown_no_crash(self):
+        async def scenario():
+            tdai_client.bind_loop(None)
+            return await asyncio.to_thread(tdai_client.backend_status)
+        st = asyncio.run(scenario())
+        self.assertEqual(st["state"], "unknown")
+        self.assertIsNone(tdai_client._PROBE.get("task"), "无 loop 时不得偷建任务/打网络")
+        self.assertEqual(len(self.calls), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

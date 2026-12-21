@@ -482,3 +482,20 @@
 - 生效方式：模板每请求渲染 ⇒ 刷新即生效，无需重启（无 src 改动）。
 - 备份：`templates/index.html.bak-20261221_220456-mvline`、`tests/test_memory_center_ui.py.bak-20261221_220456-mvline`、`tests/README.md.bak-20261221_220456-mvline`、`docs/quality/TEST-MATRIX.md.bak-*-mvline`、`docs/quality/BASELINE.md.bak-*-mvline`、`docs/architecture/CODEBASE-INVENTORY.md.bak-*-mvline`、本任务书 `.bak-*-mvline`、会话快照 `.bak-*-mvline`。
 
+---
+
+## 18. UI 调整（2026-12-21 22:33，「无异常」并入状态条行尾）
+
+- 用户令：「无异常」要跟在这一行最后面，说明是状态（原来 `#mvAnoms` 单占一行显示「无异常。」）。
+- 修改：`static/hub/20-memory-page.js` `mvRender()`：
+  1. 状态行 `#mvAsOf` 文本在「探测于 … · 下次 …」之后追加 ` · 无异常`（仅当 `verdict` 非 unknown 且 `anomalies` 为空；`verdict=unknown` 时不声称无异常）；
+  2. `#mvAnoms` 去掉旧的 `'<div class="hint">无异常。</div>'` 空态兜底；仅渲染 anomalies + notes；两者皆空时 `box.style.display='none'`（避免空 grid 占位）。
+  重新构建 `static/hub.js`（`bash scripts/build_hubjs.sh`）：813,042 B（≤ MAX_BUNDLE 813,500），`templates/index.html` 的 `hub.js?v=` 自动同步为 `3f255d7c`（index 352,170 B 不变）。
+- 测试：`tests/test_memory_center_ui.py` 新增 `test_no_anomaly_is_appended_to_status_line`（须含 `' · 无异常'`；不得再有独立 `无异常。` 空态；须有 `box.style.display` 隐藏逻辑）。
+- CDP 实测（真实登录会话）：`#mvAsOf` = 「探测于 22:30（3 分钟前） · 下次 22:40 · 无异常」；1440/1366/1280/1024 与 verdict/facts 同一行（strip 高 54px、无溢出）；390 窄屏正常换行；`#mvAnoms` 只剩 1 条「说明 检索口径：…」，无「无异常。」行。
+- 插曲：22:33 首次全量 hermetic 跑到一半 NAS 于 ~22:35 意外重启（`last -x` 记 reboot 22:35；/tmp 被清空、日志消失），重启后 agenthub 自动拉起（pid 3378、`/health` normal、`running_matches_head=true`），重跑 hermetic 通过。
+- 账本同步：`tests/README.md` L0 5574→5575（总 5654→5655）；`docs/quality/TEST-MATRIX.md`、`docs/quality/BASELINE.md`、`docs/architecture/CODEBASE-INVENTORY.md` 同步 5575/79+1 skip/69、对账 5655=5655。
+- 验证：定向 `pytest tests/test_memory_center_ui.py tests/test_frontend_budget.py tests/test_hubjs_split.py tests/test_ls_guard.py tests/test_sys_pages_layout.py -q` 通过（57 passed）；全量 hermetic → `Ran 5575 tests in 298.646s OK`、`ran=5575 skipped=0 failures=0 errors=0`、闸门 `validity=pass`、对账 `unittest=5655 = pytest=5655`。
+- 生效方式：静态分片 + 模板（每请求渲染）⇒ 刷新即生效，无需重启（无 src 改动）。
+- 备份：`static/hub/20-memory-page.js.bak-20261221_223214-noanom`、`static/hub.js.bak-*-noanom`、`templates/index.html.bak-*-noanom`、`tests/test_memory_center_ui.py.bak-*-noanom`、`tests/README.md.bak-*-noanom`、`docs/quality/TEST-MATRIX.md.bak-*-noanom`、`docs/quality/BASELINE.md.bak-*-noanom`、`docs/architecture/CODEBASE-INVENTORY.md.bak-*-noanom`、本任务书 `.bak-*-noanom`、会话快照 `.bak-*-noanom`。
+

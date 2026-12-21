@@ -10714,12 +10714,15 @@ function mvRender(d) {
       const now = new Date();
       const next = new Date(now.getTime());
       next.setSeconds(0, 0); next.setMinutes(Math.floor(now.getMinutes() / 10) * 10 + 10);
+      // 2026-12-21 用户令：「无异常」是状态，跟在状态条行尾（不再单占一行）
+      const noAnom = d.verdict && d.verdict !== 'unknown' && !(d.anomalies || []).length;
       asof.textContent = '探测于 ' + mvHHMM(new Date(d.as_of)) + '（' + mvAgo(d.as_of) + '）' +
-        (d.stale ? ' · 数据已过期，定时器可能没在跑' : ' · 下次 ' + mvHHMM(next));
+        (d.stale ? ' · 数据已过期，定时器可能没在跑' : ' · 下次 ' + mvHHMM(next)) +
+        (noAnom ? ' · 无异常' : '');
     }
   }
 
-  // 异常清单：0 条只占一行
+  // 异常/说明清单：「无异常」已并到状态条行尾（见上）⇒ 这里只在真有条目时显示
   const box = $('mvAnoms');
   if (box) {
     const anoms = d.anomalies || [];
@@ -10732,13 +10735,14 @@ function mvRender(d) {
         (a.evidence ? '<details><summary>证据</summary><pre>' +
           escapeHtml(JSON.stringify(a.evidence, null, 1)) + '</pre></details>' : '') +
         '</div>';
-    }).join('') || '<div class="hint">无异常。</div>';
+    }).join('');
     // notes：可见但不染色 ⇒ 用 muted 左边框，不参与 verdict
     if (notes.length) {
       box.innerHTML += notes.map(n => '<div class="mv-anom" data-level="note">' +
         '<b>说明</b> <span class="mv-why">' + escapeHtml(n.name || '') + '：' +
         escapeHtml(n.reason || '') + '</span></div>').join('');
     }
+    box.style.display = (anoms.length || notes.length) ? '' : 'none';
   }
 
   // 分源表：条数来自 fed_proj 分组（P0 已修「三行同数」），off 源划掉但仍列出

@@ -36,6 +36,14 @@ class TestMemoryCenterUi(unittest.TestCase):
         # 联邦检索结果 300 字截断处保留全文入口（title 全文）
         self.assertIn("mem-item", self.js)
 
+    def test_no_anomaly_is_appended_to_status_line(self):
+        """2026-12-21 用户令：「无异常」是状态，跟在状态条同一行最后，不再单占一行。"""
+        js = self.js
+        self.assertIn("' · 无异常'", js, "状态行尾要追加 · 无异常")
+        self.assertNotIn('<div class="hint">无异常。</div>', js,
+                         "旧的独立「无异常。」空态行必须移除")
+        self.assertIn("box.style.display", js, "无异常且无 notes 时 #mvAnoms 要隐藏，不能留空占位")
+
     def test_vitals_strip_single_line_layout(self):
         """2026-12-21 用户令：状态条「可用 / 源… / 探测于…」单行显示。
 

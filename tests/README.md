@@ -6,7 +6,7 @@
 
 | 层 | 判据 | 换机行为 | 数量（2026-12-20 实测） |
 |---|---|---|---|
-| **L0 hermetic** | 只依赖纯函数 / `tempfile` / AST 读源码。不读 `~/.claude` 等真盘、不起服务、不打网络、不 fork pty、**不 import `src.main`** | 结论必须一模一样；**出现 SKIP 即分层放错**，闸门判 FAIL（退出码 2） | **5570** |
+| **L0 hermetic** | 只依赖纯函数 / `tempfile` / AST 读源码。不读 `~/.claude` 等真盘、不起服务、不打网络、不 fork pty、**不 import `src.main`** | 结论必须一模一样；**出现 SKIP 即分层放错**，闸门判 FAIL（退出码 2） | **5572** |
 | **L1 host** | 断言本机真实仓库形态（`~/.grok/sessions`、`~/.claude/projects`、`~/.jcode/sessions`、`~/.qoder/projects`、`~/.hermes/state.db`、`~/.codex/state_5.sqlite`、`/fs` 真目录） | 显式 `SKIP(host-dependent)` + 因果与解法，**绝不静默通过** | **79**（收集 80，含 1 例显式 SKIP） |
 | **L2 live** | 需要服务在跑：`verify_*.py`、`probe_*.py`（逐只的“需服务 / 不需服务”二分待重测，见下节口径注） | 手动单跑；不被 `discover -p "test_*.py"` 收进来 | **69**（文件数，非用例数：`verify_*.py` 53 + `probe_*.py` 16） |
 
@@ -106,6 +106,8 @@
 > L1 收集 80（ran=79 + skip=1），unittest=5647 = pytest=5647）**。
 > → **5570/79/69（2026-12-21 /health 线程池探针调度回归 3 例后复测；L0 收集 5570，
 > L1 收集 80（ran=79 + skip=1），unittest=5650 = pytest=5650）**。
+> → **5572/79/69（2026-12-21 协同工作台说明单行 2 例后复测；L0 收集 5572，
+> L1 收集 80（ran=79 + skip=1），unittest=5652 = pytest=5652）**。
 > 每一档都**按实测定稿**，旧数只作留痕、不作依据。
 
 ## 怎么跑

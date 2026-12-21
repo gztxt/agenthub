@@ -442,3 +442,16 @@
 - 备份：`src/tdai_client.py.bak-20261221_202327-tdailoop`、`src/main.py.bak-20261221_202327-tdailoop`、`tests/test_tdai_client.py.bak-20261221_202327-tdailoop`、`tests/README.md.bak-20261221_202327-tdailoop`、`docs/quality/TEST-MATRIX.md.bak-20261221_202327-tdailoop`、`docs/quality/BASELINE.md.bak-20261221_202327-tdailoop`、本任务书 `.bak-20261221_202327-tdailoop`、会话快照 `.bak-20261221_202327-tdailoop`。
 - 回滚：还原上述 `.bak-*-tdailoop`（无 DB/路由变更；`bind_loop` 未调用时行为与旧版一致）。
 
+---
+
+## 15. UI 调整（2026-12-21 21:00，协同工作台说明单行）
+
+- 用户令：「协同工作台 说明 要单行」——原文案「先用最便宜的路径：单 Agent 默认；只有目标能拆成独立子任务时才用协同拆解。先预览，再花钱。」此前被 `.cb-head-t p { max-width: 68ch }` 折成 2 行（1440×900 实测首行 639px + 次行 30px「钱。」）。
+- 修改：`templates/index.html` `.cb-head-t p` 去掉 `max-width: 68ch`，改 `white-space: nowrap; overflow: hidden; text-overflow: ellipsis;`；两个 `@media (max-width: 767px)` 块的 `.cb-head-t p` 补 `white-space: normal`（窄屏仍正常换行，不横向溢出）。`tests/test_collab_ui_l0.py` 新增 `TestHeadHintSingleLine` 2 例（nowrap+省略号且无 68ch；两个窄屏断点均恢复换行）。
+- 实测（CDP 无头 Chromium，真实登录会话）：1440×900 / 1366×768 / 1280×720 均 `lineCount=1`、`p=669×26`、未截断（`clipped=false`）、`.cb` 无横向溢出；768×1024 单行 + 省略号兜底（`clipped=true`，不溢出）；390×844 窄屏 3 行正常换行（`ws=normal`）。状态条 `#cbStatus` 因加载后真实文案总宽 ~1122px，本就独占下一行（与本次改动无关）。
+- 预算：`templates/index.html` 实测 352,174 B（+200 B，旧值 351,974 仅剩 26 B 余量）⇒ `tests/test_frontend_budget.py` `MAX_INDEX` 352,000 → 352,400（已附理由注释）；`MAX_INLINE_STYLE`、`MAX_BUNDLE` 未动（hub.js 未重建）。
+- 账本同步：`tests/README.md` L0 5570→5572（总 5650→5652）；`docs/quality/TEST-MATRIX.md`、`docs/quality/BASELINE.md`、`docs/architecture/CODEBASE-INVENTORY.md` 同步 5572/79+1 skip/69、对账 5652=5652。
+- 验证：定向 `pytest tests/test_collab_ui_l0.py tests/test_frontend_budget.py tests/test_sys_pages_layout.py tests/test_ls_guard.py tests/test_readme_counts_l0.py -q` → 68 passed；全量 hermetic → `Ran 5572 tests in 337.441s OK`、`ran=5572 skipped=0 failures=0 errors=0`、闸门 `validity=pass`、收集器对账 `unittest=5652 = pytest=5652`。
+- 生效方式：模板每次请求渲染 ⇒ 浏览器刷新即生效，无需重启（无 src 改动）。
+- 备份：`templates/index.html.bak-20261221_210135-cbhint`、`tests/test_collab_ui_l0.py.bak-20261221_210135-cbhint`、`tests/README.md.bak-20261221_210135-cbhint`、`tests/test_frontend_budget.py.bak-20261221_210314-cbhint`、`docs/quality/TEST-MATRIX.md.bak-*-cbhint`、`docs/quality/BASELINE.md.bak-*-cbhint`、本任务书 `.bak-*-cbhint`、会话快照 `.bak-*-cbhint`。
+

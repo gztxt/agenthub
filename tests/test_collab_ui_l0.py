@@ -98,6 +98,30 @@ class TestHistoryVisible(unittest.TestCase):
         self.assertIn("cbBindLeftToggle", _JS)
 
 
+
+class TestHeadHintSingleLine(unittest.TestCase):
+    """2026-12-21 用户令：协同工作台说明「要单行」。
+
+    旧样式 `.cb-head-t p { max-width: 68ch }` 把 44 字说明折成 2 行（1440×900 实测首行
+    639px、次行只剩「钱。」30px）；改为 nowrap（+ 省略号兜底），窄屏断点仍允许换行。
+    """
+
+    def test_hint_is_nowrap_with_ellipsis_and_no_max_width(self):
+        i = _HTML.index(".cb-head-t { min-width: 0; }")
+        block = _HTML[i:i + 600]
+        j = block.index(".cb-head-t p {")
+        line = block[j:].split("}")[0]
+        self.assertIn("white-space: nowrap", line)
+        self.assertIn("text-overflow: ellipsis", line)
+        self.assertNotIn("max-width: 68ch", line,
+                         "68ch 上限会把说明折成两行（用户明确要求单行）")
+
+    def test_narrow_breakpoints_restore_wrapping(self):
+        # 两个 @media(max-width:767px) 块都要恢复 normal，否则窄屏 nowrap 会横向溢出
+        self.assertEqual(
+            _HTML.count(".cb-head-t p { font-size: var(--fs-sm); white-space: normal; }"), 2)
+
+
 class TestOutcomeBar(unittest.TestCase):
     """2026-11-27 用户令：执行情况摘要要显眼；失败项后面直接带「继续执行」。"""
 

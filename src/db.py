@@ -154,6 +154,10 @@ CREATE INDEX IF NOT EXISTS idx_prof_subject ON profile_events(subject);
 -- v0.13.27 runlog：/api/runlog 按 source 过滤 + id 游标分页（id<? 而非 OFFSET——
 -- append-only 表 OFFSET 翻页越翻越慢，游标恒定代价）。幂等建索引，存量库启动自动补。
 CREATE INDEX IF NOT EXISTS idx_prof_source ON profile_events(source, id);
+-- T6-02（2026-12-21）：按 trace_id 定向回填（event_model.sync_trace）走索引。
+-- 无此索引时每次全表扫 profile_events（实测 17.7 万行/73MB，冷缓存单次 2.0s），
+-- 影子 L2 冒烟首次 10s 超时即由此放大；建索引后按 trace 查询为毫秒级。
+CREATE INDEX IF NOT EXISTS idx_prof_trace ON profile_events(trace_id);
 CREATE TABLE IF NOT EXISTS asset_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     asset_type TEXT NOT NULL,   -- mcp_server|mcp_acl|memory_l1|memory_doc|agent|session|setting
@@ -375,6 +379,8 @@ def init_db(path: Path) -> None:
         _add_column_if_missing(_conn, "telemetry_events", "trace_id", "TEXT")
         _add_column_if_missing(_conn, "telemetry_events", "duration_ms", "INTEGER")
         _add_column_if_missing(_conn, "telemetry_events", "status", "TEXT")
+        # T6-02：trace_id 是 ALTER 补列 ⇒ 索引必须建在补列之后（同 idx_audit_trace）
+        _conn.execute("CREATE INDEX IF NOT EXISTS idx_tel_trace ON telemetry_events(trace_id)")
         _add_column_if_missing(_conn, "custom_agents", "source", "TEXT DEFAULT 'manual'")
         # v0.13.155（2026-10-25 用户令「装了新 agent 不许再手动补」）：扫描登记的
         # CLI Agent 与 docker/systemd 扫码项共用一张表，靠 kind 分流。

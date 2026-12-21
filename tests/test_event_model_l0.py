@@ -409,8 +409,20 @@ class _DbCase(unittest.TestCase):
     def test_schema_declared_in_db_schema(self):
         self.assertIn("unified_events", db.SCHEMA)
         self.assertEqual(db.SCHEMA.count("idx_ue_"), 6)
+        self.assertIn("idx_prof_trace", db.SCHEMA)
         self.assertIn("UNIFIED_EVENTS_DDL", dir(db))
         self.assertTrue(event_model.SCHEMA_VERSION.startswith("unified-event/"))
+
+    def test_trace_lookup_indexes_exist(self):
+        """T6-02 定向回填按 trace_id 过滤三张源表，必须有索引且查询计划命中。"""
+        idx = {r["name"] for r in db.query(
+            "SELECT name FROM sqlite_master WHERE type='index'")}
+        for name in ("idx_prof_trace", "idx_tasks_trace", "idx_tel_trace"):
+            self.assertIn(name, idx)
+        plan = " ".join(
+            (r.get("detail") or "") for r in db.query(
+                "EXPLAIN QUERY PLAN SELECT * FROM profile_events WHERE trace_id=?", ("t",)))
+        self.assertIn("idx_prof_trace", plan)
 
 
 if __name__ == "__main__":

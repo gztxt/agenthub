@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     PRIMARY KEY (run_id, task_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_run ON tasks(run_id, status);
+-- T6-02（2026-12-21）：按 trace_id 还原任务时间线（sync_trace_tasks）走索引
+CREATE INDEX IF NOT EXISTS idx_tasks_trace ON tasks(trace_id);
 -- §7-③：run 级预算（一个 run 一行；不设的行不存在 ⇒ 不设限）
 CREATE TABLE IF NOT EXISTS task_run_budgets (
     run_id TEXT PRIMARY KEY,

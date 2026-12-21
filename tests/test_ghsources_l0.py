@@ -285,6 +285,124 @@ class TestGrouping(_Base):
         self.assertNotIn("ghp_supersecret", _json.dumps(flat))
 
 
+class TestPartialCache(_Base):
+    """半成功缓存：star 失败不得丢掉已成功的仓库清单（本次报障放大器）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = {"own": 0, "star": 0}
+        self.star_ok = False
+
+        def own(base, owner_, tok):
+            self.calls["own"] += 1
+            return [_repo("gztxt/app"), _repo("gztxt/fork", fork=True)], None
+
+        def star(base, owner_, tok):
+            self.calls["star"] += 1
+            if not self.star_ok:
+                return [], "star boom"
+            return [_repo("someone/lib")], None
+
+        self._p = [
+            mock.patch.object(gp, "_read_token", lambda: "tok"),
+            mock.patch.object(gp, "_fetch_own", own),
+            mock.patch.object(gp, "_fetch_starred", star),
+            mock.patch.object(gp, "_slugs", lambda host=None: {}),
+        ]
+        for p in self._p:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_own_cached_even_if_star_fails(self):
+        d1 = gp._list_repos(force=True)
+        self.assertEqual(d1["count"], 2, "star 失败时仓库清单仍必须显示")
+        self.assertEqual(self.calls, {"own": 1, "star": 1})
+        self.assertTrue(any("star" in e for e in d1["errors"]))
+        self.star_ok = True
+        d2 = gp._list_repos()
+        self.assertEqual(self.calls, {"own": 1, "star": 2},
+                         "own 已成功必须复用缓存，不因 star 失败整表重拉")
+        self.assertEqual(d2["count"], 3)
+        self.assertEqual(d2["groups"][0]["errors"], [])
+        d3 = gp._list_repos()
+        self.assertEqual(self.calls, {"own": 1, "star": 2})
+        self.assertTrue(d3["cached"])
+        self.assertEqual(d3["count"], 3)
+
+
+class TestPersistentCache(_Base):
+    """v0.13.255：拉取一次后持久缓存（SQLite），重启服务/重开页面不再重拉。"""
+
+    def setUp(self):
+        super().setUp()
+        self.calls = {"own": 0, "star": 0}
+        self.token = "tok"
+
+        def own(base, owner_, tok):
+            self.calls["own"] += 1
+            return [_repo("gztxt/app"), _repo("gztxt/fork", fork=True)], None
+
+        def star(base, owner_, tok):
+            self.calls["star"] += 1
+            return [_repo("someone/lib")], None
+
+        self._p = [
+            mock.patch.object(gp, "_read_token", lambda: self.token),
+            mock.patch.object(gp, "_fetch_own", own),
+            mock.patch.object(gp, "_fetch_starred", star),
+            mock.patch.object(gp, "_slugs", lambda host=None: {}),
+        ]
+        for p in self._p:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _simulate_restart(self):
+        gp._cache.update({"repos": None, "at": 0.0, "by": {}})
+        gp._REQ_MEMO.clear()
+        gp._REQ_LOCKS.clear()
+        gp.clear_slug_cache()
+
+    def test_cache_survives_restart(self):
+        d1 = gp._list_repos(force=True)
+        self.assertEqual(self.calls, {"own": 1, "star": 1})
+        self.assertFalse(d1["cached"])
+        self._simulate_restart()
+        st = gs.list_status()
+        self.assertTrue(st["cached"], "重启后设置页也应从持久缓存报「有缓存」")
+        self.assertGreater(st["count"], 0)
+        d2 = gp._list_repos()
+        self.assertEqual(self.calls, {"own": 1, "star": 1},
+                         "重启后必须读 SQLite 持久缓存，不得重拉")
+        self.assertTrue(d2["cached"])
+        self.assertEqual(d2["count"], 3)
+        # 设置页状态也能从持久缓存报数（不必先打开项目页）
+        s = gp.persistent_summary()
+        self.assertTrue(s["cached"])
+
+    def test_force_bypasses_persistent_cache(self):
+        gp._list_repos(force=True)
+        self._simulate_restart()
+        d = gp._list_repos(force=True)
+        self.assertEqual(self.calls, {"own": 2, "star": 2}, "force=1 必须重拉")
+        self.assertFalse(d["cached"])
+
+    def test_config_or_token_change_misses_cache(self):
+        gp._list_repos(force=True)
+        self._simulate_restart()
+        self.token = "tok-other"
+        gp._list_repos()
+        self.assertEqual(self.calls, {"own": 2, "star": 2},
+                         "token 变了旧缓存必须失效")
+
+    def test_invalidate_cache_clears_persistent(self):
+        gp._list_repos(force=True)
+        self._simulate_restart()
+        gs.invalidate_cache()
+        gp._list_repos()
+        self.assertEqual(self.calls, {"own": 2, "star": 2},
+                         "设置变更后持久缓存必须一并清掉")
+
+
 class _Req:
     def __init__(self):
         self.method = "POST"

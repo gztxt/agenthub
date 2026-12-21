@@ -83,10 +83,9 @@ def _purge_stale_test_tmp() -> int:
     return n
 
 
-_purged = _purge_stale_test_tmp()
-if _purged:
-    print("[tier] 清理超龄测试临时目录 %d 个（>%.0fh，仅 l0*/jc-*）"
-          % (_purged, _TMP_PURGE_AGE_S / 3600))
+# 注：不在 import 时执行/打印清理（2026-12-20）。tests 收集阶段会按路径 import
+# 本脚本，若此时打印到 stdout，unittest 收集子进程会把该行当成一条测试 ID，
+# 导致 test_tier_collector_parity 偶发失败。清理放到 main() 入口执行。
 
 #: 闸门结果的合法取值（P0-4）。**三态而不是布尔**：
 #:   pass         —— 跑完且结论成立
@@ -410,6 +409,10 @@ def restore_home(saved_home: str | None, saved_host_tests: str | None) -> None:
 
 
 def main(argv):
+    _purged = _purge_stale_test_tmp()
+    if _purged:
+        print("[tier] 清理超龄测试临时目录 %d 个（>%.0fh，仅 l0*/jc-*）"
+              % (_purged, _TMP_PURGE_AGE_S / 3600))
     tier = (argv[0] if argv else "all").lower()
     if tier == "pytest":
         # `run_tests.sh pytest` 的直通档：不走分层闸门，但**同样不许碰真实 HOME**
@@ -478,6 +481,9 @@ def main(argv):
     if _popped_writer:
         print("[tier] 已摘掉调用者的 MODELCFG_WRITER=%s（L0 按默认 hub 写手口径）"
               % _popped_writer)
+    # T1-03：高危类别审批默认开；存量 L0 假定写路由直接 200。
+    # 测试进程统一关掉；专测在用例内临时 unset / 显式开，验证默认面。
+    os.environ["HUB_ASK_HIGH_RISK"] = "0"
 
     herm, host, other = _split("test_*.py")
     pairs = {"hermetic": [("L0-hermetic", herm)],

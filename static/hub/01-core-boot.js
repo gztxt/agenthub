@@ -355,74 +355,98 @@ function maybeAutoLoginPrompt() {
   } catch (e) { /* 隐私模式：退化为显示按钮即可 */ }
   setTimeout(() => { if (typeof openLoginModal === 'function') openLoginModal({ auto: true }); }, 600);
 }
+function _apiErr(r, data) {
+  const d = data && data.detail;
+  const msg = (d && (d.error || (Array.isArray(d) ? d.map(x => x.msg).join(';') : d))) || ('HTTP ' + r.status);
+  const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+  err.http = r.status; err.payload = data;
+  return err;
+}
+async function _apiParse(r) {
+  const text = await r.text();
+  try { return JSON.parse(text); } catch (e) { return { raw: text }; }
+}
+/* T1-03：高危写操作被审批闸门拦下时后端回 202 requires_approval。
+   弹预览确认 → 批准换一次性票据 → 带 x-hub-approval 重放原请求；
+   取消则登记拒绝并抛出 cancelled 错误，调用方不会误报成功。 */
+async function _apiApproval(path, o, data) {
+  const ap = data.approval || {}, pv = ap.preview || {};
+  const info = [
+    (pv.method || ap.method || o.method || '') + ' ' + (pv.path || ap.path || path) + (pv.query ? '?' + pv.query : ''),
+    '原因：' + (ap.reason || data.detail || '高危操作')
+  ];
+  if (data.why) info.push('说明：' + data.why);
+  if (pv.body_chars) {
+    info.push('请求体 ' + pv.body_chars + ' 字符' + (pv.truncated ? '（仅预览片段）' : ''));
+    if (pv.body_snippet) info.push(String(pv.body_snippet).slice(0, 500));
+  }
+  if (pv.redactions) info.push('已脱敏 ' + pv.redactions + ' 处');
+  info.push('批准并立即执行？');
+  const aid = ap.id;
+  if (!aid) throw _apiErr({ status: 202 }, data);
+  if (!confirm(info.join('\n'))) {
+    try {
+      await fetch('/api/approvals/' + encodeURIComponent(aid) + '/deny', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: '用户取消' })
+      });
+    } catch (e0) { /* 拒绝登记失败不阻断取消 */ }
+    const err = new Error('已取消：' + (ap.reason || data.detail || '需要审批'));
+    err.http = 202; err.payload = data; err.cancelled = true;
+    throw err;
+  }
+  const appr = () => fetch('/api/approvals/' + encodeURIComponent(aid) + '/approve',
+                           { method: 'POST', credentials: 'same-origin' });
+  let ar = await appr();
+  let ad = await _apiParse(ar);
+  if (ar.status === 401 && await _promptLoginAsync()) {
+    ar = await appr();
+    ad = await _apiParse(ar);
+  }
+  if (!ar.ok) throw _apiErr(ar, ad);
+  if (!ad || !ad.ticket) throw new Error('审批未返回票据');
+  const hs = Object.assign({}, o.headers || {});
+  Object.keys(hs).forEach(k => { if (k.toLowerCase() === 'x-hub-approval') delete hs[k]; });
+  hs['x-hub-approval'] = aid + ':' + ad.ticket;
+  const o2 = Object.assign({}, o, { headers: hs });
+  delete o2.__retried401;
+  const r2 = await fetch(path, o2);
+  const d2 = await _apiParse(r2);
+  if (!r2.ok) throw _apiErr(r2, d2);
+  if (r2.status === 202 && d2 && d2.requires_approval) {
+    const err = new Error('审批后仍被拦截：' + (d2.why || d2.detail || '需要再次审批'));
+    err.http = 202; err.payload = d2;
+    throw err;
+  }
+  return d2;
+}
 async function api(path, opt) {
   const o = Object.assign({ credentials: 'same-origin' }, opt || {});
-  /* 2026-11-07：body 是字符串时默认补 JSON Content-Type。
-     缺它 fetch 按 text/plain 发，FastAPI 把 body 当裸字符串 ⇒ 422
-     model_attributes_type（改密码/发 token/吊所有三个按钮就是这么全崩的）。
-     已有显式头不覆盖；FormData/Blob 等非字符串 body 不受影响。 */
+  /* body 是字符串时默认补 JSON Content-Type；已有显式头不覆盖。 */
   if (typeof o.body === 'string') {
     const hs = Object.assign({}, o.headers || {});
     if (!Object.keys(hs).some(k => k.toLowerCase() === 'content-type')) hs['Content-Type'] = 'application/json';
     o.headers = hs;
   }
-  /* 2026-11-07 用户裁定：浏览器不再持有任何 token —— 登录态由 HttpOnly Cookie 自动携带。
-     401 = 会话缺失/过期 ⇒ 弹登录框，登录成功后只重试一次（不循环）。
-     判据：写方法，或 401 体带 read_auth_required（读门拒绝面）。 */
+  /* 401 = 会话缺失/过期 ⇒ 弹登录框，登录成功后只重试一次（不循环）。 */
   let r = await fetch(path, o);
   if (r.status === 401 && !o.__retried401) {
-    const text0 = await r.text();
-    let body0 = null;
-    try { body0 = JSON.parse(text0); } catch (e0) { /* 非 JSON 401：原样抛 */ }
+    const body0 = await _apiParse(r);
     const needLogin = isWriteMethod(o.method) || (body0 && (body0.read_auth_required || body0.login_required));
-    if (needLogin) {
-      /* 2026-11-07：模态登录框（openLoginModal）异步收集账号密码；
-         成功返回 true，用户取消/超时返回 false。 */
-      const done = await _promptLoginAsync();
-      if (done) {
-        o.__retried401 = true;
-        r = await fetch(path, o);
-        const text1 = await r.text();
-        let data1;
-        try { data1 = JSON.parse(text1); } catch (e1) { data1 = { raw: text1 }; }
-        if (!r.ok) {
-          const msg1 = (data1 && data1.detail && (data1.detail.error || (Array.isArray(data1.detail) ? data1.detail.map(d => d.msg).join(';') : data1.detail))) || ('HTTP ' + r.status);
-          const err1 = new Error(typeof msg1 === 'string' ? msg1 : JSON.stringify(msg1));
-          err1.http = r.status; err1.payload = data1;
-          throw err1;
-        }
-        return data1;
-      }
-      /* 用户取消 ⇒ 不重试，走既有 401 抛出路径 */
+    if (needLogin && await _promptLoginAsync()) {
+      o.__retried401 = true;
+      r = await fetch(path, o);
+      const d1 = await _apiParse(r);
+      if (!r.ok) throw _apiErr(r, d1);
+      if (r.status === 202 && d1 && d1.requires_approval) return _apiApproval(path, o, d1);
+      return d1;
     }
-    const data = body0;
-    if (!r.ok || !needTok) {
-      const msg = (data && data.detail && (data.detail.error || (Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(';') : data.detail))) || ('HTTP ' + r.status);
-      const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
-      err.http = r.status; err.payload = data;
-      throw err;
-    }
-    return data;
+    throw _apiErr(r, body0);
   }
-  if (r.status === 401 && o.__retried401) {
-    const text2 = await r.text();
-    let data2;
-    try { data2 = JSON.parse(text2); } catch (e2) { data2 = { raw: text2 }; }
-    const msg2 = (data2 && data2.detail) || ('HTTP 401');
-    const err2 = new Error(typeof msg2 === 'string' ? msg2 : JSON.stringify(msg2));
-    err2.http = 401; err2.payload = data2;
-    throw err2;
-  }
-  const text = await r.text();
-  let data;
-  try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
-  if (!r.ok) {
-    const msg = (data && data.detail && (data.detail.error || (Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(';') : data.detail))) || ('HTTP ' + r.status);
-    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
-    err.http = r.status;
-    err.payload = data;
-    throw err;
-  }
+  const data = await _apiParse(r);
+  if (!r.ok) throw _apiErr(r, data);
+  if (r.status === 202 && data && data.requires_approval) return _apiApproval(path, o, data);
   return data;
 }
 
@@ -944,6 +968,12 @@ async function restartHub(ev) {
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = '重启中…';
+  /* 真重启判据：新进程 pid/boot_at 与请求前基线不同；旧进程未退时 /health 一直有响应，
+     不能把「/health 可达」当成已重启。 */
+  let base = null;
+  try { base = await api('/health'); } catch (e0) { /* 读不到基线时退化为先断后通 */ }
+  const hid = (d) => d ? String(d.pid || '') + '|' + String(d.boot_at || '') : '';
+  const baseId = hid(base);
   const post = (force) => api('/api/system/restart' + (force ? '?force=1' : ''), { method: 'POST' });
   try {
     try { await post(false); }
@@ -956,13 +986,16 @@ async function restartHub(ev) {
       await post(true);
     }
   } catch (e) {
-    toast('重启请求失败：' + e.message, 'err');
+    toast((e.cancelled ? '' : '重启请求失败：') + e.message, e.cancelled ? 'warn' : 'err');
     btn.disabled = false; btn.textContent = old; return;
   }
-  let back = false;
+  let back = false, down = false;
   for (let i = 0; i < 90; i++) {                 // 最多 ~90s
     await new Promise((r) => setTimeout(r, 1000));
-    try { const d = await api('/health'); if (d && d.status) { back = true; break; } } catch (e) { /* 重启窗口内正常失败 */ }
+    let d = null;
+    try { d = await api('/health'); } catch (e) { down = true; continue; }
+    if (!d || !d.status) { down = true; continue; }
+    if (baseId ? hid(d) !== baseId : down) { back = true; break; }
   }
   if (back) { toast('agenthub 已重启'); setTimeout(() => location.reload(), 600); }
   else { toast('重启后 90s 内未恢复，请检查服务', 'err'); btn.disabled = false; btn.textContent = old; }
@@ -1817,6 +1850,28 @@ async function usersIssue(name) {
     ['hub.settings.write','设置（模型/GitHub）'],
     ['hub.ops.write',     '运维（重启/扫描/审批）'],
     ['hub.user.admin',    '用户与凭据管理'],
+    ['project.read',      '项目（读取）'],
+    ['project.write',     '项目（新建/修改）'],
+    ['task.create',       '任务（创建）'],
+    ['task.execute',      '任务（执行）'],
+    ['task.approve',      '任务（审批）'],
+    ['terminal.create',   '终端（新建）'],
+    ['terminal.control',  '终端（输入/关闭）'],
+    ['process.inspect',   '进程（查看）'],
+    ['process.kill',      '进程（终止）'],
+    ['memory.read',       '记忆（读取）'],
+    ['memory.write',      '记忆（写入）'],
+    ['memory.promote',    '记忆（提升/归档）'],
+    ['knowledge.read',    '知识库（读取）'],
+    ['knowledge.write',   '知识库（写入/导入）'],
+    ['skill.read',        '技能（读取/调用）'],
+    ['skill.install',     '技能（安装/卸载）'],
+    ['mcp.read',          'MCP（读取）'],
+    ['mcp.write',         'MCP（配置）'],
+    ['mcp.execute',       'MCP（执行工具）'],
+    ['github.read',       'GitHub（读取）'],
+    ['github.write',      'GitHub（写入）'],
+    ['system.admin',      '系统管理'],
   ];
   const scopeHtml = '<div class="hint" style="margin:10px 0 4px;line-height:1.7">' +
     '<b>权限范围</b>：全不勾 = 与以前一样（全权）。勾选则只能做勾上的事。</div>' +

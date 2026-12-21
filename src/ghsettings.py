@@ -722,7 +722,8 @@ def clear() -> Dict[str, Any]:
 
 
 def invalidate_cache() -> None:
-    """清 GitHub 列表缓存（改地址/归属/源列表后旧清单立即失效）。延迟导入免循环。"""
+    """清 GitHub 列表缓存（改地址/归属/源列表后旧清单立即失效）。延迟导入免循环。
+    v0.13.255：连同 SQLite 持久缓存一并清掉（否则改完设置重启又读回旧列表）。"""
     try:
         import githubprojects as gp
         gp._cache["repos"] = None
@@ -730,17 +731,29 @@ def invalidate_cache() -> None:
         by = gp._cache.get("by")
         if isinstance(by, dict):
             by.clear()
+        if hasattr(gp, "clear_persistent_cache"):
+            gp.clear_persistent_cache()
+        if hasattr(gp, "clear_slug_cache"):
+            gp.clear_slug_cache()
     except Exception:  # noqa: BLE001 —— 没挂 githubprojects 时只是少一步
         pass
 
 
 def list_status() -> Dict[str, Any]:
-    """仓库清单的当前状态（不触发拉取：count/cached/age_s）。"""
+    """仓库清单的当前状态（不触发拉取：count/cached/age_s）。
+    内存空（刚重启）时回落读 SQLite 持久缓存摘要，设置页仍能报「有缓存」。"""
     try:
         import githubprojects as gp
         repos = gp._cache.get("repos") or []
-        return {"count": len(repos), "cached": bool(repos),
-                "age_s": round(time.time() - float(gp._cache.get("at") or 0)) if repos else 0}
+        if repos:
+            return {"count": len(repos), "cached": bool(repos),
+                    "age_s": round(time.time() - float(gp._cache.get("at") or 0)) if repos else 0}
+        if hasattr(gp, "persistent_summary"):
+            s = gp.persistent_summary() or {}
+            if s.get("cached"):
+                return {"count": int(s.get("count") or 0), "cached": True,
+                        "age_s": int(s.get("age_s") or 0)}
+        return {"count": 0, "cached": False, "age_s": 0}
     except Exception:  # noqa: BLE001
         return {"count": 0, "cached": False, "age_s": 0}
 

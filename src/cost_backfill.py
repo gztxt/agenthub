@@ -67,11 +67,9 @@ _COLS = (
 
 
 def ensure_schema(db) -> None:
-    """幂等补列（不动 tasks.py 的建表脚本，存量库逐列 ALTER）。"""
-    have = {r["name"] for r in db.query("PRAGMA table_info(tasks)")}
-    for col, decl in _COLS:
-        if col not in have:
-            db.execute("ALTER TABLE tasks ADD COLUMN %s %s" % (col, decl))
+    """幂等补列（不动 tasks.py 的建表脚本，存量库逐列 ALTER）。
+    走 db.add_missing_columns 持锁串行，防与 tasks.ensure_schema 并发撞列（T2-01）。"""
+    db.add_missing_columns("tasks", _COLS)
 
 
 def _parse_ts(v: Any) -> Optional[datetime]:

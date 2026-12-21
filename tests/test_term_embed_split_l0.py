@@ -310,7 +310,19 @@ class TestEndpointCount(unittest.TestCase):
         # 2026-12-14 合并裁定：T-36 +1（/api/tasks/stream）+ borrow 批 +9
         # （engines/jobs×4/report/retry/import/health）⇒ 245+10=255。
         # 2026-12-17（v0.13.251）：删 /api/magpie/summary（无调用方死 API）⇒ 254。
-        self.assertEqual(total, 254)
+        # 2026-12-20（T2-04）：+GET /api/tasks/{run_id}/receipts、+POST .../receipts/manual-check ⇒ 256。
+        # 2026-12-20（T2-06）：+3 条单任务控制路由 cancel/pause/resume ⇒ 259。
+        # 2026-12-20（B4/T4）：+20 条 Project Hub 路由（14 写 + 6 读）⇒ 279。
+        # 2026-12-20（T5-02）：+1 条产物校验路由 ⇒ 280。
+        # 2026-12-20（T5-03）：+5 条记忆晋升/版本路由（promote/m2、m2/confirm、m3、
+        # GET promotions、GET versions）⇒ 285。
+        # 2026-12-20（T5-05）：+8 条外部知识同步账本路由（5 写 + 3 读）⇒ 293。
+        # 2026-12-21（T6-02）：+1 条 GET /api/events/timeline（统一事件时间线）⇒ 294。
+        # 2026-12-21（T6-03）：+1 条 GET /api/costs/summary（成本管理汇总）⇒ 295。
+        # 2026-12-21（T6-04）：+1 条 GET /api/quality/metrics（质量指标）⇒ 296。
+        # 2026-12-21（T6-05）：+1 条 GET /api/alerts（自动告警）⇒ 297。
+        # 2026-12-21（T7-02）：+1 条 GET /api/contract（统一 API 契约）⇒ 298。
+        self.assertEqual(total, 298)
 
 
 if __name__ == "__main__":

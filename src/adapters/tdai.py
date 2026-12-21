@@ -26,6 +26,15 @@ class TDAIAdapter(BaseAdapter):
         self.base_url = config.tdaI_url.rstrip('/')
         self.last_error: Optional[str] = None
 
+    # 统一契约（T3-01）：TDAI 只提供记忆检索，不提供对话/模型/会话/取消/用量。
+    # 未列出的能力沿用 BaseAdapter 默认的显式 unsupported 返回。
+    _CONTRACT_SUPPORTED = frozenset({"discover", "health", "capabilities"})
+
+    async def discover(self) -> Dict[str, Any]:
+        out = await super().discover()
+        out.update({"kind": "memory", "base_url": self.base_url})
+        return out
+
     async def chat(self, message: str, session_id: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         """TDAI 不直接对话，返回记忆信息"""
         return {

@@ -73,6 +73,13 @@ def _record_attempt(rec: Dict[str, Any]) -> None:
 class OpenAICompatAdapter(BaseAdapter):
     """任何 OpenAI 兼容端点；auth_style: bearer | x_api_key | none"""
 
+    # 统一契约（T3-01）：网关型端点支持发现/健康/能力/列模型/执行/流式；
+    # 不持有会话对象、无跨请求取消句柄、无独立用量查询 —— 其余沿用基类显式 unsupported。
+    _CONTRACT_SUPPORTED = frozenset({
+        "discover", "health", "capabilities",
+        "list_models", "execute", "stream",
+    })
+
     def __init__(self, config, agent_id: str, base_url: str,
                  auth_token: str = "", auth_style: str = "bearer",
                  default_model: str = "", display_name: str = ""):
@@ -161,6 +168,8 @@ class OpenAICompatAdapter(BaseAdapter):
             "response": (choice.get("message") or {}).get("content", ""),
             "model": data.get("model"),
             "usage": data.get("usage"),
+            # T5-02：上游响应 id，落 task_attempts.external_run_id 关联对账
+            "external_run_id": data.get("id"),
         }
 
     async def chat_stream(self, message: str, session_id: Optional[str] = None,
@@ -273,3 +282,50 @@ class OpenAICompatAdapter(BaseAdapter):
                     return {"status": "ok" if ok else "error", "agent": self.agent_id}
         except Exception:  # noqa: BLE001
             return {"status": "error", "agent": self.agent_id}
+
+    # --- 统一 Adapter 契约（T3-01） ------------------------------------
+
+    async def discover(self) -> Dict[str, Any]:
+        out = await super().discover()
+        out.update({
+            "kind": "openai_compat",
+            "display_name": self.display_name,
+            "base_url": self.base_url,
+            "default_model": self.default_model,
+            "auth_style": self.auth_style,
+        })
+        return out
+
+    async def execute(self, message: str, session_id: Optional[str] = None,
+                      model: Optional[str] = None, history: Optional[list] = None,
+                      cwd: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        result = await self.chat(message, session_id=session_id, model=model,
+                                 history=history, cwd=cwd, **kwargs)
+        return self._execute_result(result)
+
+    async def stream(self, message: str, session_id: Optional[str] = None,
+                     model: Optional[str] = None, history: Optional[list] = None,
+                     cwd: Optional[str] = None, **kwargs) -> AsyncIterator[dict]:
+        async for ev in self.chat_events(message, session_id=session_id, model=model,
+                                         history=history, cwd=cwd, **kwargs):
+            yield ev
+
+    async def list_models(self, **kwargs: Any) -> Dict[str, Any]:
+        """契约版列模型：真实返回失败时给出 error，不像 get_models() 那样吞成 []。"""
+        url = f"{self.base_url}/v1/models"
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(url, headers=self.build_headers(),
+                                 timeout=aiohttp.ClientTimeout(total=10)) as resp:
+                    if resp.status != 200:
+                        text = (await resp.text())[:300]
+                        return self._contract_result(
+                            "list_models", ok=False, status="error",
+                            error="HTTP %s: %s" % (resp.status, text))
+                    data = await resp.json()
+                    models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+                    return self._contract_result("list_models", models=models)
+        except Exception as e:  # noqa: BLE001
+            return self._contract_result(
+                "list_models", ok=False, status="error",
+                error="%s: %s" % (type(e).__name__, str(e)[:200]))

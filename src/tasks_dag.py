@@ -891,6 +891,22 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
             _vk_derived = True
             if not _verify_note:
                 _verify_note = "weak_verify(default): 无 deliverable，降级 nonempty 验收（长文非空即可通过）"
+        # T3-04 智能调度元数据：只做形状归一/合法性校验，真正选人在派发前做
+        # （此时才能拿到实时负载/成功率/熔断状态）；全空 ⇒ 沿用既有行为。
+        task_type = str(it.get("task_type") or "").strip()[:60]
+        sched_mode = str(it.get("schedule_mode") or "").strip().lower()
+        if sched_mode and sched_mode not in ("manual", "auto", "multi", "agent_set"):
+            raise HTTPException(
+                400, f"未知 schedule_mode: {sched_mode}（可选 manual/auto/multi/agent_set）")
+        def _str_list(v):
+            if isinstance(v, str):
+                v = [x.strip() for x in v.split(",")]
+            if not isinstance(v, (list, tuple, set)):
+                return []
+            return [str(x).strip() for x in v if str(x).strip()]
+        sched_allowed = _str_list(it.get("allowed_agents"))
+        sched_caps = _str_list(it.get("required_caps"))
+        sched_verifier = str(it.get("verifier_agent") or "").strip()[:120]
         # 自愈：T-08 默认升级标记写进 normalized 项（`_create_run` 据此裁决优先级）；
         # 注：早前误写成 `it = dict(it, ...)`，只改了循环内局部变量，标记随 append 丢失。
         normalized.append({"id": tid, "task": task_text, "title": title,
@@ -908,7 +924,13 @@ def _validate_dag(items: list, known_agents: set, default_agent: str,
                            "verify_kind": verify_kind_item,
                            "verify_note": _verify_note,
                            "_vk_derived": _vk_derived,
-                           "max_minutes": _clamp_minutes(it.get("max_minutes"))})
+                           "max_minutes": _clamp_minutes(it.get("max_minutes")),
+                           "task_type": task_type,
+                           "schedule_mode": sched_mode,
+                           "allowed_agents": sched_allowed,
+                           "required_caps": sched_caps,
+                           "verifier_agent": sched_verifier,
+                           "schedule_reason": str(it.get("schedule_reason") or "")[:500]})
         if _is_leaf_ok(it):
             normalized[-1]["leaf_ok"] = True
     for n in normalized:
@@ -1046,8 +1068,11 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
             "verify_kind,budget_ms,budget_tokens,difficulty,model_choice,"
             "tier,model_planned,tier_reason,agent_promoted_from,created_at,updated_at,files,"
             "reads,writes,title,action,role,deliverable,accept_json,rollback,checkpoint,"
-            "model_class,max_minutes)"
-            " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "model_class,max_minutes,"
+            "task_type,schedule_mode,allowed_agents,required_caps,verifier_agent,"
+            "schedule_reason)"
+            " VALUES(?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+            "?,?,?,?,?,?)",
             (run_id, it["id"], run_id, goal, it["task"], it["agent_id"],
              json.dumps(it["deps"]), _vk, budget_ms, budget_tokens,
              it.get("difficulty"), it.get("model"),
@@ -1060,7 +1085,13 @@ def _create_run(goal: str, items: List[dict], *, verify_kind: str,
              it.get("role") or "implement", it.get("deliverable") or "",
              json.dumps(it.get("accept") or [], ensure_ascii=False),
              it.get("rollback") or "", it.get("checkpoint") or "",
-             it.get("model_class") or "auto", it.get("max_minutes") or 0))
+             it.get("model_class") or "auto", it.get("max_minutes") or 0,
+             it.get("task_type") or "",
+             it.get("schedule_mode") or "",
+             json.dumps(it.get("allowed_agents") or []),
+             json.dumps(it.get("required_caps") or []),
+             it.get("verifier_agent") or "",
+             it.get("schedule_reason") or ""))
     # `max_rounds`：界面轮次框的**落库值**（2026-11-03）。存 NULL = 存量/老调用方，
     # 重拆层回落到 `MAX_ROUNDS`，行为与改版前逐字一致（不因新列出现就多跑几轮）。
     db.execute("INSERT INTO task_runs(run_id,parent_run_id,round,goal,origin,auto_rounds,"
@@ -1350,6 +1381,31 @@ async def _review_plan(goal: str, brief: str, items: List[dict],
             last_err = "%s: %s" % (type(e).__name__, str(e)[:200])
             continue
     return {"ok": False, "error": last_err or "unknown", "issues": []}
+
+
+def _log_plan_review(run_id, review, advisories, warnings, default_agent=None):
+    """T6-04：把计划评审结果落一条 profile_events（source='task_plan',
+    status='plan_review'，subject=agent），供质量指标「计划审查问题率」汇总。
+    best-effort：留痕失败不得让拆解整体失败；返回是否写入成功。"""
+    try:
+        issues = review.get("issues") or []
+        detail = {
+            "run": run_id,
+            "ok": bool(review.get("ok")),
+            "verdict": str(review.get("verdict") or "")[:40],
+            "issues_count": len(issues),
+            "issues": [(str(it.get("id") or "plan")[:60] if isinstance(it, dict)
+                        else str(it)[:60]) for it in issues][:8],
+            "advisory_count": len(advisories or []),
+            "warning_count": len(warnings or []),
+            "skipped": bool(review.get("skipped")),
+            "model": review.get("model"),
+        }
+        db.log_profile_event("task_plan", default_agent or "leader", "plan_review",
+                             0, trace_id=run_id, detail=detail)
+        return True
+    except Exception:  # noqa: BLE001 —— 留痕失败不得让拆解整体失败
+        return False
 
 
 #: 每任务 token 量级（本机实测：9 任务 run 6.87M / 7 任务 1.56M；这里取保守量级）。
@@ -1792,6 +1848,8 @@ async def decompose(body: DecomposeIn):
                                  0, trace_id=run_id, detail=dict(par_note, run=run_id))
         except Exception:  # noqa: BLE001 —— 留痕失败不得让拆解整体失败
             pass
+    # T6-04：计划评审结果落 profile_events（供质量指标「计划审查问题率」）
+    _log_plan_review(run_id, review, advisories, warnings, body.default_agent)
     return doc
 
 

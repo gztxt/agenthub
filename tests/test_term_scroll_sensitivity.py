@@ -240,7 +240,15 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.253"   # 2026-12-19 跟上 main.py（资源页 Argus 式增强）
+    CURRENT_VERSION = "0.13.255"   # 2026-12-19 跟上 main.py（GitHub 项目页持久缓存）
+    #: v0.13.255：本轮改的是「GitHub 项目页持久缓存」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.255"] = (
+        "持久缓存", "github_repo_cache", "token 指纹", "age_s", "force=1",
+    )
+    #: v0.13.254：本轮改的是「GitHub 项目页拉取」，不是终端滚动；版本钉照常跟版本号走。
+    VERSION_ROOT_CAUSES["0.13.254"] = (
+        "IncompleteRead", "Accept-Encoding", "gzip", "并行", "半成功缓存",
+    )
     #: v0.13.253：本轮改的是「资源页 Argus 式 Linux 原生增强」，不是终端滚动；版本钉照常跟版本号走。
     VERSION_ROOT_CAUSES["0.13.253"] = (
         "Argus", "Windows", "_proc_matches", "_match_procs", "start_ticks", "asyncio.to_thread",

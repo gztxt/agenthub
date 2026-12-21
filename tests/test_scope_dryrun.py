@@ -57,7 +57,13 @@ class BScopeByPath(unittest.TestCase):
         # 2026-11-29：+1 条 POST /api/tasks/plan/run（协同 v2 计划确认）⇒ 113。
         # 2026-12-06：+1 条 POST /api/term/status（agent 自报进度）⇒ 114。
         # 2026-12-13：+4 条 /api/borrow 写路由（jobs / retry / import / delete）⇒ 118。
-        self.assertEqual(len(authz.SCOPE_BY_PATH), 118)
+        # 2026-12-20：+1 条 POST /api/tasks/{run_id}/receipts/manual-check（T2-04）⇒ 119。
+        # 2026-12-20：+3 条单任务控制路由 cancel/pause/resume（T2-06）⇒ 122。
+        # 2026-12-20：+14 条 Project Hub 写路由（B4/T4）⇒ 136。
+        # 2026-12-20：+1 条产物校验写路由（T5-02）⇒ 137。
+        # 2026-12-20：+3 条记忆晋升写路由（T5-03）⇒ 140。
+        # 2026-12-20：+5 条外部知识同步写路由（T5-05）⇒ 145。
+        self.assertEqual(len(authz.SCOPE_BY_PATH), 145)
 
     def test_known_and_unknown(self):
         self.assertEqual(authz.scope_for_path("put", "/api/memory/l3"), "hub.memory.write")

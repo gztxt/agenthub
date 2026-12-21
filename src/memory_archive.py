@@ -211,7 +211,10 @@ def _now() -> str:
 def submit(content: str, category: str, agent: str, kind: str = "distilled",
            session_id: Optional[str] = None, note: str = "",
            citation_ref: Optional[Union[dict, str]] = "",
-           actor: str = "") -> Dict:
+           actor: str = "", source_ref: Optional[str] = None,
+           project_id: Optional[str] = None, agent_id: Optional[str] = None,
+           confidence: Optional[float] = None,
+           expires_at: Optional[str] = None) -> Dict:
     """统一写入口。返回 {status, id, ...}；status ∈ created|duplicate|superseded。
 
     质量门顺序即代码顺序，每一步失败都**早退并说清原因**，不静默：
@@ -297,18 +300,26 @@ def submit(content: str, category: str, agent: str, kind: str = "distilled",
         cur = db._conn.execute(
             "INSERT INTO memories(layer, category, content, source, session_id, status, "
             "created_at, updated_at, content_hash, simhash, superseded_by, kind, "
-            "citation_ref) "
-            "VALUES(?,?,?,?,?,'active',?,?,?,?,NULL,?,?)",
+            "citation_ref, source_ref, project_id, agent_id, confidence, version, "
+            "expires_at) "
+            "VALUES(?,?,?,?,?,'active',?,?,?,?,NULL,?,?,?,?,?,?,1,?)",
             (LAYER, category, scrubbed, src, session_id, now, now, chash, sh, kind,
              json.dumps({"source_id": source_id, "summary_hash": summary_hash},
-                        ensure_ascii=False)))
+                        ensure_ascii=False),
+             source_ref, project_id, agent_id if agent_id is not None else agent,
+             confidence, expires_at))
         db._conn.commit()
         new_id = int(cur.lastrowid)
+        if new_id:
+            db._conn.execute("UPDATE memories SET memory_id=? WHERE id=?",
+                             (f"mem-{new_id}", new_id))
+            db._conn.commit()
     if not new_id:
         raise RuntimeError("插入归档行失败")
 
     for old in superseded:
-        db.execute("UPDATE memories SET status='superseded', superseded_by=?, updated_at=? "
+        db.execute("UPDATE memories SET status='superseded', superseded_by=?, "
+                   "updated_at=?, version=COALESCE(version,0)+1 "
                    "WHERE id=? AND status='active'", (new_id, now, old))
     if superseded:
         db.log_asset_event("memory_archive", str(new_id), "update", actor or agent,
@@ -339,19 +350,23 @@ def _enforce_cap(source: str, now: str, actor: str) -> List[int]:
     软删而非拒绝：记忆写入口拒绝新记忆会造成「agent 以为存进去了」的静默丢失；
     硬删则没有审计。superseded_by 留 NULL 表示「非矛盾淘汰，是容量淘汰」。
     """
+    # 晋升行（kind='promoted'，含 M3）永不自动覆盖/淘汰：不计入容量也不被选走。
     n = (db.query("SELECT COUNT(*) AS n FROM memories "
-                  "WHERE layer=? AND source=? AND status='active'", (LAYER, source))
+                  "WHERE layer=? AND source=? AND status='active' "
+                  "AND COALESCE(kind,'distilled')!='promoted'", (LAYER, source))
          or [{"n": 0}])[0]["n"]
     if n <= PER_AGENT_CAP:
         return []
     over = n - PER_AGENT_CAP
     old = db.query(
         "SELECT id FROM memories WHERE layer=? AND source=? AND status='active' "
+        "AND COALESCE(kind,'distilled')!='promoted' "
         "ORDER BY created_at ASC, id ASC LIMIT ?", (LAYER, source, over))
     ids = [r["id"] for r in old]
     for mid in ids:
         db.execute("UPDATE memories SET status='superseded', superseded_by=NULL, "
-                   "updated_at=? WHERE id=? AND status='active'", (now, mid))
+                   "updated_at=?, version=COALESCE(version,0)+1 "
+                   "WHERE id=? AND status='active'", (now, mid))
     return ids
 
 

@@ -160,6 +160,8 @@ _TASK_COLUMNS = (
     # 首次打开统计页会 500（shadow 实测）。
     ("tokens_estimated", "INTEGER DEFAULT 0"),
     ("tokens_source", "TEXT"),
+    # T5-02：乐观锁版本号（借鉴 ai-os-v1；每次 UPDATE 由触发器自增）
+    ("version", "INTEGER NOT NULL DEFAULT 1"),
 )
 
 
@@ -195,6 +197,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     duration_ms INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (run_id, task_id)
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_run ON tasks(run_id, status);
@@ -224,21 +227,75 @@ CREATE TABLE IF NOT EXISTS task_runs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_runs_parent ON task_runs(parent_run_id);
+-- T2-02：Task Attempt 明细（一次派发 = 一行，保留历史；tasks.attempts 聚合列语义不变）。
+-- 写入方：tasks_runner._attempt_start / _attempt_finish（每次派发/重试各写一行，只插不改）。
+CREATE TABLE IF NOT EXISTS task_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    agent_id TEXT,
+    model TEXT,
+    prompt_hash TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    status TEXT,                  -- running / success / submitted / waiting_* / retry / failed / cancelled
+    execution_result TEXT,        -- 执行结果摘要（JSON 文本，截断）
+    verification_result TEXT,     -- 验收结论/原因
+    tokens INTEGER,
+    cost REAL,                    -- 派发时未知，留 NULL 由成本回填侧补
+    artifact_refs TEXT,           -- 文件快照引用（JSON 数组文本）
+    error TEXT,
+    retry_reason TEXT,            -- 本次 attempt 触发重试的原因（空 = 未触发重试）
+    external_run_id TEXT          -- 外部执行侧 run id（如上游 API 的 response id，用于关联）
+);
+CREATE INDEX IF NOT EXISTS idx_task_attempts_task ON task_attempts(run_id, task_id);
+"""
+
+# T2-02：旧库上 `CREATE TABLE IF NOT EXISTS` 不会加新列 ⇒ 幂等补列清单（与建表定义一致）。
+_ATTEMPT_COLUMNS = (
+    ("run_id", "TEXT"),
+    ("task_id", "TEXT"),
+    ("agent_id", "TEXT"),
+    ("model", "TEXT"),
+    ("prompt_hash", "TEXT"),
+    ("started_at", "TEXT"),
+    ("finished_at", "TEXT"),
+    ("status", "TEXT"),
+    ("execution_result", "TEXT"),
+    ("verification_result", "TEXT"),
+    ("tokens", "INTEGER"),
+    ("cost", "REAL"),
+    ("artifact_refs", "TEXT"),
+    ("error", "TEXT"),
+    ("retry_reason", "TEXT"),
+    ("external_run_id", "TEXT"),
+)
+
+# T5-02：乐观锁触发器 —— 任何 UPDATE 未显式改 version 时自动 +1。
+_VERSION_TRIGGER_SQL = """
+CREATE TRIGGER IF NOT EXISTS trg_tasks_version
+AFTER UPDATE ON tasks
+FOR EACH ROW
+WHEN NEW.version = OLD.version
+BEGIN
+    UPDATE tasks SET version = OLD.version + 1
+    WHERE rowid = NEW.rowid AND version = OLD.version;
+END;
 """
 
 
 def ensure_schema():
     db.execute_script(SCHEMA_TASKS)
     # P0-3：幂等 ALTER 补建新列（存量库不动既有行；旧行 verify_kind 取 DEFAULT、预算 NULL）。
-    have = {r["name"] for r in db.query("PRAGMA table_info(tasks)")}
-    for col, decl in _TASK_COLUMNS:
-        if col not in have:
-            db.execute("ALTER TABLE tasks ADD COLUMN %s %s" % (col, decl))
+    # 整段检查+ALTER 在 db.add_missing_columns 的锁内完成，防并发补列撞 duplicate column。
+    db.add_missing_columns("tasks", _TASK_COLUMNS)
     # 2026-11-03：`task_runs.max_rounds` 同样幂等补列。存量库上 `CREATE TABLE IF NOT EXISTS`
     # 不会改已存在表，不补这一步新列就永远不存在 ⇒ 新建 run 的轮次上限落不了库。
-    rcols = {r["name"] for r in db.query("PRAGMA table_info(task_runs)")}
-    if "max_rounds" not in rcols:
-        db.execute("ALTER TABLE task_runs ADD COLUMN max_rounds INTEGER")
+    db.add_missing_columns("task_runs", (("max_rounds", "INTEGER"),))
+    # T2-02：task_attempts 幂等补列（与补 tasks 同机制；重复执行不报错）。
+    db.add_missing_columns("task_attempts", _ATTEMPT_COLUMNS)
+    # T5-02：版本号触发器必须在 tasks.version 补列之后建（旧库先补列再建触发器）。
+    db.execute_script(_VERSION_TRIGGER_SQL)
 
 
 class RetryIn(BaseModel):
@@ -265,6 +322,19 @@ class AcceptIn(BaseModel):
 class RejectIn(BaseModel):
     """P1-4：驳回已提交的产物（→ failed，下游按「上游失败」阻塞）。"""
     task_id: Optional[str] = None
+    reason: Optional[str] = Field(default=None, max_length=300)
+
+
+class ReceiptCheckIn(BaseModel):
+    """T2-04：非幂等外部操作的人工核对入口（unknown → completed/failed）。"""
+    command_id: str = Field(min_length=1, max_length=300)
+    decision: str = Field(min_length=1, max_length=20)
+    by: str = Field(min_length=1, max_length=64)
+    note: str = Field(min_length=1, max_length=500)
+
+
+class ControlIn(BaseModel):
+    """T2-06：run/单任务 取消与暂停的可选原因（缺省按范围给默认值）。"""
     reason: Optional[str] = Field(default=None, max_length=300)
 
 
@@ -1382,27 +1452,31 @@ async def retry_run(run_id: str, body: RetryIn):
     for row in rows:
         now = _tiers._now()
         if not body.reassign:
-            db.execute("UPDATE tasks SET status='pending',error=NULL,"
-                       "dispatch_seq=COALESCE(dispatch_seq,0)+1,updated_at=? "
-                       "WHERE run_id=? AND task_id=?", (now, run_id, row["task_id"]))
+            _runner.recover_task_status(
+                run_id, row["task_id"], "pending", why="retry_run",
+                kind="manual_retry",
+                sets=[("error=NULL", ()),
+                      ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                      ("updated_at=?", (now,))])
             continue
         nxt = _tiers.reassign_for_retry(row)
         # 执行者读的是 model_planned（tasks_runner:360 `exec_model = row.get("model_planned")
         # or row.get("model_choice")`），不是 model —— model 是**回包观测值**。
         # 写错列的话「换了模型」只写在展示列上、派发仍用旧模型（第一版就这么错过）。
-        db.execute(
-            "UPDATE tasks SET status='pending',error=NULL,updated_at=?,"
-            " agent_id=?,model_planned=?,model=NULL,model_sent=NULL,"
-            " tier=?,tier_reason=?,attempts=?,models_tried=?,"
-            " dispatch_seq=COALESCE(dispatch_seq,0)+1,"
-            " escalated_from_agent=?,escalated_from_model=?"
-            " WHERE run_id=? AND task_id=?",
-            (now, nxt["agent_id"], (nxt["model"] or None), nxt.get("tier"),
-             ("retry_reassign:%s" % (nxt.get("reason") or ""))[:120],
-             nxt["attempts"], json.dumps(nxt["models_tried"], ensure_ascii=False),
-             (row.get("escalated_from_agent") or row.get("agent_id") or "")[:64],
-             (row.get("escalated_from_model") or row.get("model") or "")[:120],
-             run_id, row["task_id"]))
+        _runner.recover_task_status(
+            run_id, row["task_id"], "pending", why="retry_run:reassign",
+            kind="manual_retry",
+            sets=[("error=NULL", ()), ("updated_at=?", (now,)),
+                  ("agent_id=?", (nxt["agent_id"],)),
+                  ("model_planned=?", ((nxt["model"] or None),)),
+                  ("model=NULL", ()), ("model_sent=NULL", ()),
+                  ("tier=?", (nxt.get("tier"),)),
+                  ("tier_reason=?", (("retry_reassign:%s" % (nxt.get("reason") or ""))[:120],)),
+                  ("attempts=?", (nxt["attempts"],)),
+                  ("models_tried=?", (json.dumps(nxt["models_tried"], ensure_ascii=False),)),
+                  ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                  ("escalated_from_agent=?", ((row.get("escalated_from_agent") or row.get("agent_id") or "")[:64],)),
+                  ("escalated_from_model=?", ((row.get("escalated_from_model") or row.get("model") or "")[:120],))])
         reassigned.append({"task_id": row["task_id"],
                            "from_agent": nxt["from_agent"], "to_agent": nxt["agent_id"],
                            "from_model": nxt["from_model"], "to_model": nxt["model"],
@@ -1435,13 +1509,20 @@ async def accept_run(run_id: str, body: AcceptIn = AcceptIn()):
     if not proof:
         raise HTTPException(400, "人工接受必须提供 proof（产物指针：文件路径 / URL / 台账条目）；"
                                  "没有产物指针的结项不计入 success")
-    sql = ("UPDATE tasks SET status='success',accepted_at=?,accepted_by=?,accept_proof=?,"
-           "finished_at=?,updated_at=? WHERE run_id=? AND status='submitted'")
-    args = [now, who, proof or None, now, now, run_id]
+    sql = "SELECT task_id FROM tasks WHERE run_id=? AND status='submitted'"
+    args = [run_id]
     if body.task_id:
         sql += " AND task_id=?"
         args.append(body.task_id)
-    n = db.execute(sql, tuple(args))
+    rows = db.query(sql, tuple(args))
+    n = 0
+    for r in rows:
+        n += _runner.set_task_status(
+            run_id, r["task_id"], "success", why="accept_run",
+            sets=[("accepted_at=?", (now,)), ("accepted_by=?", (who,)),
+                  ("accept_proof=?", (proof or None,)),
+                  ("finished_at=?", (now,)), ("updated_at=?", (now,))],
+            where_extra=("status='submitted'", ()))
     if not n:
         raise HTTPException(404, "no submitted task to accept")
     _runner._start_runner(run_id)
@@ -1457,13 +1538,19 @@ async def reject_run(run_id: str, body: RejectIn = RejectIn()):
     不合格产物继续跑。"""
     now = _tiers._now()
     why = ("驳回: " + (body.reason or "未说明"))[:500]
-    sql = ("UPDATE tasks SET status='failed',error=?,finished_at=?,updated_at=? "
-           "WHERE run_id=? AND status='submitted'")
-    args = [why, now, now, run_id]
+    sql = "SELECT task_id FROM tasks WHERE run_id=? AND status='submitted'"
+    args = [run_id]
     if body.task_id:
         sql += " AND task_id=?"
         args.append(body.task_id)
-    n = db.execute(sql, tuple(args))
+    rows = db.query(sql, tuple(args))
+    n = 0
+    for r in rows:
+        n += _runner.set_task_status(
+            run_id, r["task_id"], "failed", why="reject_run",
+            sets=[("error=?", (why,)), ("finished_at=?", (now,)),
+                  ("updated_at=?", (now,))],
+            where_extra=("status='submitted'", ()))
     if not n:
         raise HTTPException(404, "no submitted task to reject")
     _runner._start_runner(run_id)
@@ -1485,12 +1572,19 @@ def requeue_waiting(run_id: str) -> int:
     except Exception:  # noqa: BLE001 — 同上：补列失败不静默改行为
         pass
     ph = ",".join("?" * len(_tiers.PARKED_STATUSES))
-    return db.execute(
-        "UPDATE tasks SET status='pending',error=NULL,wait_until=NULL,"
-        "wake_count=COALESCE(wake_count,0)+1,"
-        "dispatch_seq=COALESCE(dispatch_seq,0)+1,updated_at=? "
-        "WHERE run_id=? AND status IN (%s)" % ph,
-        (now, run_id, *_tiers.PARKED_STATUSES))
+    rows = db.query(
+        "SELECT task_id,status FROM tasks WHERE run_id=? AND status IN (%s)" % ph,
+        (run_id, *_tiers.PARKED_STATUSES))
+    n = 0
+    for r in rows:
+        n += _runner.set_task_status(
+            run_id, r["task_id"], "pending", why="requeue_waiting",
+            sets=[("error=NULL", ()), ("wait_until=NULL", ()),
+                  ("wake_count=COALESCE(wake_count,0)+1", ()),
+                  ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                  ("updated_at=?", (now,))],
+            where_extra=("status=?", (r["status"],)))
+    return n
 
 
 @router.post("/api/tasks/{run_id}/resume")
@@ -1508,10 +1602,15 @@ async def resume_run(run_id: str):
 async def pause_run(run_id: str):
     """把可停的任务（pending / 等待态）置 paused。**不动正在执行的任务**。"""
     now = _tiers._now()
-    n = db.execute(
-        "UPDATE tasks SET status='paused',updated_at=? "
-        "WHERE run_id=? AND status IN ('pending','waiting_input','waiting_approval')",
-        (now, run_id))
+    rows = db.query(
+        "SELECT task_id,status FROM tasks WHERE run_id=? "
+        "AND status IN ('pending','waiting_input','waiting_approval')", (run_id,))
+    n = 0
+    for r in rows:
+        n += _runner.set_task_status(
+            run_id, r["task_id"], "paused", why="pause_run",
+            sets=[("updated_at=?", (now,))],
+            where_extra=("status=?", (r["status"],)))
     if not n:
         raise HTTPException(404, "no pausable task for run")
     _runner._set_desired(run_id, "paused")
@@ -1519,20 +1618,232 @@ async def pause_run(run_id: str):
 
 
 @router.post("/api/tasks/{run_id}/cancel")
-async def cancel_run(run_id: str):
-    """取消整条 run：停 runner + 非终态任务→cancelled（终态）。"""
-    if run_id in _runner._runners:
-        _runner._runners[run_id].cancel()
-        _runner._runners.pop(run_id)
+async def cancel_run(run_id: str, body: ControlIn = ControlIn()):
+    """取消整条 run：停 runner + 精确清理进程组 + 非终态任务→cancelled（终态）。
+
+    T2-06：先异步取消并 await runner 收尾（超时兜底），再按 `task-<run_id>-` 前缀
+    精确清掉遗留子进程（SIGTERM→SIGKILL，绝不按命令行名称杀）；`cancel_reason`
+    落库、`task_exec/cancelled` 事件留证。
+    """
+    reason = (body.reason or "").strip() or "user_cancel"
+    t = _runner._runners.get(run_id)
+    if t is not None:
+        t.cancel()
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(t, return_exceptions=True), timeout=15)
+        except Exception:  # noqa: BLE001 — 收尾超时也必须继续清进程与落状态
+            pass
+        _runner._runners.pop(run_id, None)
+    try:
+        await _runner._cli_agent.terminate_tag(prefix="task-%s-" % run_id, grace_s=1.0)
+    except Exception:  # noqa: BLE001 — 进程清理失败不阻断状态落盘
+        pass
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001
+        pass
     now = _tiers._now()
-    n = db.execute(
-        "UPDATE tasks SET status='cancelled',finished_at=?,updated_at=? "
-        "WHERE run_id=? AND status NOT IN ('success','failed','blocked','cancelled')",
-        (now, now, run_id))
+    rows = db.query(
+        "SELECT task_id FROM tasks WHERE run_id=? "
+        "AND status NOT IN ('success','failed','blocked','cancelled')", (run_id,))
+    n = 0
+    for r in rows:
+        n += _runner.set_task_status(
+            run_id, r["task_id"], "cancelled", why="cancel_run",
+            sets=[("cancel_reason=?", (reason,)),
+                  ("finished_at=?", (now,)), ("updated_at=?", (now,))],
+            where_extra=("status NOT IN ('success','failed','blocked','cancelled')", ()))
     if not n:
         raise HTTPException(404, "no cancellable task for run")
     _runner._set_desired(run_id, "cancelled")
-    return {"run_id": run_id, "status": "cancelled", "cancelled": n}
+    try:
+        db.log_profile_event("task_exec", "cancel_run", "cancelled", 0,
+                             trace_id=run_id,
+                             detail={"reason": reason, "scope": "run",
+                                     "cancelled": n})
+    except Exception:  # noqa: BLE001 — 留证失败不影响取消结果
+        pass
+    return {"run_id": run_id, "status": "cancelled", "cancelled": n,
+            "reason": reason}
+
+
+@router.post("/api/tasks/{run_id}/tasks/{task_id}/cancel")
+async def cancel_task(run_id: str, task_id: str, body: ControlIn = ControlIn()):
+    """T2-06：取消单个任务（非终态→cancelled），只清该任务的精确进程组。"""
+    reason = (body.reason or "").strip() or "user_cancel"
+    rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
+                    (run_id, task_id))
+    if not rows:
+        raise HTTPException(404, "task not found")
+    cur = rows[0]["status"]
+    if cur in _tiers.TERMINAL_STATUSES:
+        raise HTTPException(409, "task already terminal: %s" % cur)
+    try:
+        await _runner.cancel_active_task(run_id, task_id, reason=reason)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        await _runner._cli_agent.terminate_tag(
+            tag="task-%s-%s" % (run_id, task_id), grace_s=1.0)
+    except Exception:  # noqa: BLE001 — 进程清理失败不阻断状态落盘
+        pass
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001
+        pass
+    now = _tiers._now()
+    try:
+        n = _runner.set_task_status(
+            run_id, task_id, "cancelled", why="cancel_task",
+            sets=[("cancel_reason=?", (reason,)),
+                  ("finished_at=?", (now,)), ("updated_at=?", (now,))],
+            where_extra=("status=?", (cur,)))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    if not n:
+        raise HTTPException(409, "task status changed: %s" % cur)
+    try:
+        db.log_profile_event("task_exec", "cancel_task", "cancelled", 0,
+                             trace_id=run_id,
+                             detail={"task": task_id, "reason": reason,
+                                     "scope": "task"})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"run_id": run_id, "task_id": task_id, "status": "cancelled",
+            "reason": reason}
+
+
+_PAUSABLE_STATUSES = ("running", "pending", "waiting_input", "waiting_approval")
+
+
+@router.post("/api/tasks/{run_id}/tasks/{task_id}/pause")
+async def pause_task(run_id: str, task_id: str, body: ControlIn = ControlIn()):
+    """T2-06：暂停单个任务（running/pending/等待态→paused），运行中先清其进程组。"""
+    reason = (body.reason or "").strip() or "user_pause"
+    rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
+                    (run_id, task_id))
+    if not rows:
+        raise HTTPException(404, "task not found")
+    cur = rows[0]["status"]
+    if cur not in _PAUSABLE_STATUSES:
+        raise HTTPException(409, "task not pausable: %s" % cur)
+    if cur == "running":
+        try:
+            await _runner.cancel_active_task(run_id, task_id, reason=reason)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await _runner._cli_agent.terminate_tag(
+                tag="task-%s-%s" % (run_id, task_id), grace_s=1.0)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001
+        pass
+    now = _tiers._now()
+    try:
+        n = _runner.set_task_status(
+            run_id, task_id, "paused", why="pause_task",
+            sets=[("pause_reason=?", (reason,)), ("updated_at=?", (now,))],
+            where_extra=("status=?", (cur,)))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    if not n:
+        raise HTTPException(409, "task status changed: %s" % cur)
+    try:
+        db.log_profile_event("task_exec", "pause_task", "paused", 0,
+                             trace_id=run_id,
+                             detail={"task": task_id, "reason": reason,
+                                     "scope": "task"})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"run_id": run_id, "task_id": task_id, "status": "paused",
+            "reason": reason}
+
+
+@router.post("/api/tasks/{run_id}/tasks/{task_id}/resume")
+async def resume_task(run_id: str, task_id: str):
+    """T2-06：恢复单个已暂停任务（paused→pending），清原因并入队重新调度。"""
+    rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
+                    (run_id, task_id))
+    if not rows:
+        raise HTTPException(404, "task not found")
+    if rows[0]["status"] != "paused":
+        raise HTTPException(409, "task not paused: %s" % rows[0]["status"])
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001
+        pass
+    now = _tiers._now()
+    try:
+        n = _runner.set_task_status(
+            run_id, task_id, "pending", why="resume_task",
+            sets=[("error=NULL", ()), ("wait_until=NULL", ()),
+                  ("cancel_reason=NULL", ()), ("pause_reason=NULL", ()),
+                  ("wake_count=COALESCE(wake_count,0)+1", ()),
+                  ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                  ("updated_at=?", (now,))],
+            where_extra=("status='paused'", ()))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    if not n:
+        raise HTTPException(409, "task status changed: paused")
+    _runner._start_runner(run_id)
+    _runner._set_desired(run_id, "running")
+    try:
+        db.log_profile_event("task_exec", "resume_task", "resumed", 0,
+                             trace_id=run_id,
+                             detail={"task": task_id, "scope": "task"})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"run_id": run_id, "task_id": task_id, "status": "resumed"}
+
+
+@router.get("/api/tasks/{run_id}/receipts")
+async def list_run_receipts(run_id: str, state: Optional[str] = None,
+                            limit: int = Query(default=200, ge=1, le=1000)):
+    """T2-04：本 run 的命令幂等回执列表（可按 state 过滤），附重复命中计数。"""
+    if state and state not in _runner.RECEIPT_STATES:
+        raise HTTPException(400, "unknown receipt state: %s" % state)
+    sql = "SELECT * FROM command_receipts WHERE run_id=?"
+    params = [run_id]
+    if state:
+        sql += " AND COALESCE(state,'dispatched')=?"
+        params.append(state)
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    params.append(limit)
+    rows = db.query(sql, tuple(params))
+    dups = db.query(
+        "SELECT command_id, COUNT(*) AS n FROM command_receipt_duplicates"
+        " WHERE run_id=? GROUP BY command_id", (run_id,))
+    dup_map = {r["command_id"]: int(r.get("n") or 0) for r in dups}
+    for r in rows:
+        r["duplicates"] = dup_map.get(r.get("command_id"), 0)
+    return {"run_id": run_id, "receipts": rows}
+
+
+@router.post("/api/tasks/{run_id}/receipts/manual-check")
+async def manual_check_run_receipt(run_id: str, body: ReceiptCheckIn):
+    """T2-04：人工核对 unknown 回执（必须给核对人与证据 note）。"""
+    row = _runner.receipt_get(body.command_id)
+    if not row or str(row.get("run_id") or "") != run_id:
+        raise HTTPException(404, "receipt not found for run")
+    by = body.by.strip()
+    note = body.note.strip()
+    if body.decision not in _runner.RECEIPT_TERMINAL_STATES:
+        raise HTTPException(400, "decision must be completed or failed")
+    if not by or not note:
+        raise HTTPException(400, "人工核对必须同时给 by 与 note")
+    try:
+        updated = _runner.manual_check_receipt(body.command_id, body.decision, by, note)
+    except KeyError:
+        raise HTTPException(404, "receipt not found for run")
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return {"status": "checked", "command_id": body.command_id,
+            "receipt": updated, "succeeded": _runner.receipt_succeeded(body.command_id)}
 
 
 @router.delete("/api/tasks/{run_id}")

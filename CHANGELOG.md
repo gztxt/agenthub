@@ -1,3 +1,77 @@
+## v0.13.255 — GitHub 项目页持久缓存：拉取一次跨重启/重开页面不重拉（2026-12-19）
+
+**来源**：用户反馈「GitHub 项目拉取一次应该要有缓存，不能每次打开都重新拉取一次」。
+
+### 根因
+1. `githubprojects._cache` 只在进程内存：服务重启（如 16:00 部署 v0.13.254）后缓存归零，
+   再打开项目页就重新整表拉 GitHub（673 个仓库两源约 10s），页面先卡在
+   「拉取 GitHub 仓库清单…」。
+2. `_assemble` 的 `age_s` 用刚写入的 `_cache["at"]` 计算恒为 0，即使命中缓存
+   前端也像刚拉取。
+3. 每次请求都重扫本地工作目录（`localprojects._scan_roots` ~400ms）匹配「本地已有」。
+
+### 修复
+- `githubprojects.py`：新增 SQLite 表 `github_repo_cache`（sid + api_base/git_host/
+  owner + token 指纹；token 原文不落库）。`_list_one` 内存未命中时回读持久缓存，
+  配置/归属/token 指纹不匹配则视为未命中；半成功（own 成 / star 败）也落盘。
+  只有 `force=1`（页面「刷新」）或设置变更才重拉/清表。
+- `_assemble` 按各分组真实 age 汇总，`age_s` 反映距上次拉取时间。
+- `ghsettings.invalidate_cache()` 同步调 `gp.clear_persistent_cache()` 与 `clear_slug_cache()`；
+  `list_status()` 内存空时回落持久缓存摘要，重启后设置页也报「有缓存」。
+- 本地 remote 扫描加 10s 短缓存（key = host + ROOTS，force/设置变更/克隆成功后清），
+  缓存命中时返回约毫秒级。
+
+### 验证
+- L0 新增 `TestPersistentCache`（重启命中持久缓存 / force 重拉 / token 变更失效 /
+  `gs.list_status` 回落持久缓存 / invalidate 清表）；定向 131 passed；
+  `bash scripts/run_tests.sh hermetic` 全量实测：Ran 5063 tests / OK / skipped=0。
+- 持久缓存实测（生产 DB 副本）：首次读 673 个仓库 cached=True（无网络请求），
+  二次 3.4ms；已用同代码预写生产 `github_repo_cache`（default 390 + openai 283）。
+- 生效：需重启 agenthub（当前 term_sessions>0，未自动强杀）。
+
+---
+
+## v0.13.254 — GitHub 项目页拉取修复：gzip + 超时 + 断流重试 + 分页并行 + 半成功缓存（2026-12-19）
+
+**来源**：用户报「GitHub 项目模块参数取值设置里的 GitHub 仓库，仓库连接正常但 GitHub 项目显示不出来 / 拉取错误」。
+
+### 根因（实测，基线证据 2026-12-19 01:08–01:12）
+1. 设置「测试连接」的仓库探针是 `per_page=1`（响应仅几十 KB）⇒ 正常；项目页
+   `/api/github/repos` 按 100/页拉全量：实测 `/user/starred` 单页**未压缩 549,749 B**、
+   本机到 api.github.com 仅 ~41KB/s（curl 13.3s），`_fetch_page` 旧超时 15s 且不带
+   `Accept-Encoding` ⇒ 频繁 `IncompleteRead(528335/549749)`。
+2. `resilience.is_retryable` 不认 `IncompleteRead`（判 abort 且每个 attempt 记一次熔断失败），
+   同一 host 共用 `github.com|gh_repos` 熔断键 ⇒ 一次截断重试 3 次即开闸，star 与仓库
+   列表一起失败（实测 API 返回 `star：GitHub API 熔断中…` + `仓库：GitHub API 不可达:
+   IncompleteRead`，耗时 15.27s，openai 组 0 条）。
+3. `_gh_pages` 逐页串行；`_list_one` 只在两路（仓库 / star）都成功时写缓存，star 失败
+   连已成功的仓库列表也不缓存 ⇒ 页面空白且每次重拉。
+
+### 修复（`src/githubprojects.py` + `src/resilience.py`）
+- `_fetch_page_parts`：请求 `Accept-Encoding: gzip`，按 gzip 魔数解压（550,749→66,166 B，
+  实测 4s），超时 `GH_HTTP_TIMEOUT_S=30s`（env `GITHUB_HTTP_TIMEOUT_S` 可调）；
+  `_fetch_page` 保留旧签名（既有 patch 接缝不变）。
+- `resilience`：`IncompleteRead` / `RemoteDisconnected` / `BadStatusLine` /
+  `ConnectionResetError` / `ConnectionAbortedError` / `BrokenPipeError` / `EOFError`
+  归为可重试的 `network` 错误；`ConnectionRefusedError` 仍不重试（既有判据不变）。
+- 分页：解析 GitHub `Link rel="last"`，第 1 页后并行拉剩余页（4 页串行实测 ~17s →
+  并行 4.8s；上限仍 10 页）；无 Link 时退回串行直到短页。
+- 缓存：`_list_one` 改为仓库/star 两路各自缓存（半成功缓存）；已成功的一半不再因另一半
+  失败而丢弃，非 force 调用只补缺的那一路。
+
+### 验证
+- L0：新增 `tests/test_github_projects.py`（gzip/Link/并行分页/无 Link 回退）、
+  `tests/test_resilience_l0.py`（截断读重试分类）、`tests/test_ghsources_l0.py`
+  （半成功缓存）用例；`bash scripts/run_tests.sh changed ...` 154 passed；
+  `bash scripts/run_tests.sh hermetic` 全量 L0 实测：Ran 5059 tests / OK / skipped=0。
+- 实机直连（新代码、同一 token）：
+  `user/repos` 81 条 1.8s、`user/starred` 324 条 7.95s、`users/openai/repos` 283 条 3.45s、
+  `users/openai/starred` 0 条 0.62s，errors 全为 None。
+- 生效：后端改动需重启；当前 `term_sessions>0` 按军规不自动强制重启，下次
+  `term_sessions=0` 时执行 `scripts/hub-restart.sh --reason "GitHub 拉取修复"`。
+
+---
+
 ## v0.13.253 — 资源页 Argus 式增强：进程树 / 搜索排序 / 详情 / 批量结束 / PID 复用防护（2026-12-19）
 
 **来源**：用户令「分析理解评估 https://github.com/Ray-lea/Argus 把 agenthub 的资源功能模块替换」，

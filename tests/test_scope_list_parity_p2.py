@@ -25,7 +25,7 @@ class ScopeListParity(unittest.TestCase):
         # 只取 usersIssue 里的 SCOPE_LABELS 段
         m = re.search(r"const SCOPE_LABELS = \[(.*?)\];", js, re.S)
         self.assertIsNotNone(m, "前端找不到 SCOPE_LABELS（P2 的 scope 勾选清单）")
-        fe = set(re.findall(r"\['(hub\.[a-z.]+\.[a-z]+)'", m.group(1)))
+        fe = set(re.findall(r"\['([a-z][a-z0-9_.]*)'", m.group(1)))
 
         import sys
         sys.path.insert(0, str(REPO / "src"))

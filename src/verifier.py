@@ -56,10 +56,12 @@ def _gap(gid: str, detail: str) -> dict:
 
 def _verdict(status: str, kind: str, gaps: Optional[List[dict]] = None,
              repairable: bool = False, detail: str = "",
-             reviewer_same_model: Optional[bool] = None) -> dict:
+             reviewer_same_model: Optional[bool] = None,
+             task_type: str = "generic", rule: str = "") -> dict:
     return {"status": status, "kind": kind, "gaps": gaps or [],
             "repairable": repairable, "detail": detail,
-            "reviewer_same_model": reviewer_same_model}
+            "reviewer_same_model": reviewer_same_model,
+            "task_type": task_type, "rule": rule}
 
 
 def _norm_model_name(name) -> Optional[str]:
@@ -218,6 +220,144 @@ VERIFIERS: Dict[str, object] = {
 }
 
 
+# ── T2-07：按任务类型（代码 / 文档 / 运维）分验收规则 ───────────────────────────
+# 规则只做**单向降级**：基础 kind 判 pass 后才叠加；规则不过 ⇒ fail（可重试），
+# 绝不把基础 fail/insufficient 升级成 pass。显式 task_type 未知 ⇒ insufficient。
+TASK_TYPE_CODE = "code"
+TASK_TYPE_DOC = "doc"
+TASK_TYPE_OPS = "ops"
+TASK_TYPE_GENERIC = "generic"
+TASK_TYPES = (TASK_TYPE_CODE, TASK_TYPE_DOC, TASK_TYPE_OPS, TASK_TYPE_GENERIC)
+
+_TASK_TYPE_PROMPT_RE = {
+    TASK_TYPE_CODE: re.compile(
+        r"代码|编程|函数|模块|重构|实现.{0,6}(?:功能|接口|方法|算法)|单元测试|测试用例|"
+        r"pytest|unittest|修复.{0,8}(?:bug|缺陷|错误)|\bcode\b|\bimplement\b|\brefactor\b|"
+        r"\bfunction\b|\bunit\s*test\b|\bcompile\b", re.I),
+    TASK_TYPE_DOC: re.compile(
+        r"文档|报告|总结|说明书|方案|设计文档|调研|评估|评测|周报|日报|月报|"
+        r"readme|撰写|起草|翻译|校对|\bdoc(?:ument|s)?\b|\breport\b|\bsummary\b", re.I),
+    TASK_TYPE_OPS: re.compile(
+        r"部署|运维|重启|服务状态|巡检|排查|故障|备份|恢复|日志|进程|端口|磁盘|挂载|"
+        r"网络|systemctl|journalctl|systemd|docker|nginx|上线|回滚|\bdeploy\b|"
+        r"\brestart\b|\bbackup\b|\bincident\b|\buptime\b|\bops\b", re.I),
+}
+_CODE_EXTS = (".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c",
+              ".cc", ".cpp", ".h", ".hpp", ".rb", ".php", ".vue", ".kt", ".swift")
+_DOC_EXTS = (".md", ".rst", ".txt", ".adoc", ".doc", ".docx", ".pdf")
+_OPS_EXTS = (".service", ".conf", ".yaml", ".yml", ".toml", ".ini", ".env")
+
+_CODE_EVIDENCE_RE = re.compile(
+    r"```|diff --git|^\+\+\+ |^@@ |"
+    r"\b(?:def|class|function|func|fn|import|from|return|const|let|var|"
+    r"package|#include|public|private|static)\b|"
+    r"\bRan \d+ tests?\b|\b\d+ passed\b|\bOK \(|\btest_\w+\b|"
+    r"[\w./-]+\.(?:py|js|ts|tsx|jsx|go|rs|java|cc|cpp|h|rb|php|vue|sh|kt|swift)\b",
+    re.M | re.I)
+_OPS_EVIDENCE_RE = re.compile(
+    r"\b(?:exit(?:[ _]?code)?\s*[:=]?\s*\d+|status\s*[:=]|active \(running\)|"
+    r"inactive \(dead\)|systemctl|journalctl|docker(?:\s+ps|\s+restart|\s+logs)?|"
+    r"ps aux|uptime|df -h|mount\b|listening on|port\s+\d+|pid\s*[:=]?\s*\d+|"
+    r"running|stopped|failed)\b|"
+    r"退出码|返回码|退出状态|状态[:：]|端口|进程|日志|正常运行|已启动|已重启|已停止|已部署|服务正常",
+    re.I)
+_DOC_MIN_NONWS = 40
+
+
+def _files_text(files) -> str:
+    if files is None:
+        return ""
+    if isinstance(files, str):
+        try:
+            data = json.loads(files)
+        except Exception:  # noqa: BLE001
+            return files
+        if isinstance(data, list):
+            out = []
+            for f in data:
+                if isinstance(f, dict):
+                    out.append(str(f.get("path") or f.get("file") or ""))
+                else:
+                    out.append(str(f))
+            return " ".join(out)
+        return str(data)
+    if isinstance(files, (list, tuple, set)):
+        out = []
+        for f in files:
+            if isinstance(f, dict):
+                out.append(str(f.get("path") or f.get("file") or ""))
+            else:
+                out.append(str(f))
+        return " ".join(out)
+    return str(files)
+
+
+def infer_task_type(prompt: Optional[str] = None, files=None,
+                    task_type: Optional[str] = None) -> str:
+    """推断任务类型：显式合法值优先；否则按 prompt 关键词 + files 扩展名打分。
+
+    无信号或并列（歧义）⇒ `generic`（不叠加类型规则，保持既有判据）。
+    """
+    explicit = str(task_type or "").strip().lower()
+    if explicit in TASK_TYPES:
+        return explicit
+    text = str(prompt or "")
+    ftext = _files_text(files)
+    scores = {t: 0 for t in (TASK_TYPE_CODE, TASK_TYPE_DOC, TASK_TYPE_OPS)}
+    for t, rx in _TASK_TYPE_PROMPT_RE.items():
+        scores[t] += len({m.group(0).lower() for m in rx.finditer(text)})
+    if ftext:
+        low = ftext.lower()
+        if low.count(".") and any(ext in low for ext in _CODE_EXTS):
+            scores[TASK_TYPE_CODE] += 1
+        if any(ext in low for ext in _DOC_EXTS):
+            scores[TASK_TYPE_DOC] += 1
+        if any(ext in low for ext in _OPS_EXTS):
+            scores[TASK_TYPE_OPS] += 1
+    best = max(scores.values())
+    if best <= 0:
+        return TASK_TYPE_GENERIC
+    winners = [t for t, s in scores.items() if s == best]
+    if len(winners) != 1:
+        return TASK_TYPE_GENERIC
+    return winners[0]
+
+
+def _apply_task_type_rules(task_type: str, output: str, files=None,
+                           ) -> Tuple[str, List[dict], bool, str, str]:
+    """按任务类型叠加验收规则（仅基础 pass 后调用）。返回 (status, gaps, repairable, detail, rule)。"""
+    tt = str(task_type or "").strip().lower()
+    text = str(output or "")
+    if tt == TASK_TYPE_GENERIC:
+        return (STATUS_PASS, [], False, "通用任务：无额外类型规则", "generic")
+    if tt not in TASK_TYPES:
+        return (STATUS_INSUFFICIENT,
+                [_gap("unknown_task_type", "未知任务类型 %r，无验收规则可判" % task_type)],
+                False, "未知任务类型，判不了", "unknown_task_type")
+    if tt == TASK_TYPE_CODE:
+        if not _CODE_EVIDENCE_RE.search(text):
+            return (STATUS_FAIL,
+                    [_gap("code_evidence_missing",
+                          "代码类任务产物未见代码/补丁/测试证据")],
+                    True, "代码类任务缺少可核对的代码或测试证据", "code_evidence")
+        return (STATUS_PASS, [], False, "代码类任务证据通过", "code_evidence")
+    if tt == TASK_TYPE_DOC:
+        n = len(re.sub(r"\s+", "", text))
+        if n < _DOC_MIN_NONWS:
+            return (STATUS_FAIL,
+                    [_gap("doc_evidence_missing",
+                          "文档类任务产物过短（%d < %d 非空白字符）" % (n, _DOC_MIN_NONWS))],
+                    True, "文档类任务产物不足以构成文档", "doc_evidence")
+        return (STATUS_PASS, [], False, "文档类任务长度证据通过", "doc_evidence")
+    # ops
+    if not _OPS_EVIDENCE_RE.search(text):
+        return (STATUS_FAIL,
+                [_gap("ops_evidence_missing",
+                      "运维类任务产物未见命令/状态/日志/退出码等执行证据")],
+                True, "运维类任务缺少可核对的状态或命令证据", "ops_evidence")
+    return (STATUS_PASS, [], False, "运维类任务证据通过", "ops_evidence")
+
+
 def known_kinds() -> tuple:
     return tuple(VERIFIERS)
 
@@ -225,7 +365,7 @@ def known_kinds() -> tuple:
 def verify(kind: Optional[str], *, output: Optional[str] = None,
            expect: Optional[str] = None, files=None, cwd=None, since=None,
            prompt=None, leader_model=None, judge_model=None,
-           executor_model=None) -> dict:
+           executor_model=None, task_type=None) -> dict:
     """按 kind 验产物。**唯一铁律：判不了（insufficient）绝不放行成 pass。**
 
     未知 kind / 产物缺失 / 判据缺失 ⇒ `insufficient`，永不 `pass`。
@@ -247,5 +387,25 @@ def verify(kind: Optional[str], *, output: Optional[str] = None,
                                               cwd=cwd, since=since, prompt=prompt)
     else:
         status, gaps, repairable, detail = fn(output, expect)
+    resolved_tt = (TASK_TYPE_GENERIC if task_type in (None, "")
+                   else str(task_type).strip().lower())
+    rule = "base"
+    if status == STATUS_PASS and task_type not in (None, ""):
+        # 类型规则只降级不升级；规则自身异常 ⇒ insufficient（不冒充 pass）。
+        try:
+            status, rg, repairable, rdetail, rule = _apply_task_type_rules(
+                resolved_tt, str(output), files=files)
+            if status != STATUS_PASS:
+                gaps = rg
+                detail = rdetail
+            elif resolved_tt != TASK_TYPE_GENERIC:
+                detail = "%s；%s" % (detail, rdetail)
+        except Exception as e:  # noqa: BLE001 —— 判据异常不得放行
+            return _verdict(STATUS_INSUFFICIENT, kind,
+                            [_gap("rule_error", "任务类型规则异常：%s: %s"
+                                   % (type(e).__name__, str(e)[:120]))],
+                            False, "验收规则异常，判不了",
+                            reviewer_same_model=rsm, task_type=resolved_tt,
+                            rule="error")
     return _verdict(status, kind, gaps, repairable, detail,
-                    reviewer_same_model=rsm)
+                    reviewer_same_model=rsm, task_type=resolved_tt, rule=rule)

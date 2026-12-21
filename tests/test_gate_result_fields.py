@@ -160,5 +160,45 @@ class TestEmitter(unittest.TestCase):
             rt._emit_gate({"tier": "t", "validity": "probably-fine"})
 
 
+class TestImportNoSideEffects(unittest.TestCase):
+    """import 本脚本不得清理临时目录，更不得向 stdout 打印。
+
+    2026-12-20 回归：tests 收集阶段按路径 import 本脚本时，模块级清理会打印
+    `[tier] 清理超龄测试临时目录 N 个...`，unittest 收集子进程把它当成一条测试
+    ID，test_tier_collector_parity 于是偶发失败。
+    """
+
+    def test_import_is_silent_and_does_not_purge(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="rt-sidefx-") as tmp:
+            stale = pathlib.Path(tmp) / "l0-stale-dir"
+            stale.mkdir()
+            old_env = {k: os.environ.get(k) for k in ("HUB_TEST_TMP_PURGE_H",)}
+            old_tempdir = tempfile.tempdir
+            os.environ["HUB_TEST_TMP_PURGE_H"] = "0"
+            tempfile.tempdir = tmp
+            buf = io.StringIO()
+            try:
+                path = _REPO / "scripts" / "run_tier.py"
+                spec = importlib.util.spec_from_file_location("_p04_run_tier_sidefx", path)
+                mod = importlib.util.module_from_spec(spec)
+                with contextlib.redirect_stdout(buf):
+                    spec.loader.exec_module(mod)
+                self.assertEqual(buf.getvalue(), "", "import 期不得写 stdout")
+                self.assertTrue(stale.is_dir(), "import 期不得清理临时目录")
+                self.assertEqual(mod._purge_stale_test_tmp(), 1)
+                self.assertFalse(stale.exists(), "显式调用应清理超龄目录")
+            finally:
+                tempfile.tempdir = old_tempdir
+                for k, v in old_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

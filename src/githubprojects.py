@@ -43,7 +43,9 @@ clone_base()/owner()` 每次现读 ⇒ 改设置即时生效，不用重启。
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -54,7 +56,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -78,6 +80,11 @@ router = APIRouter(tags=["githubprojects"])
 #: 4 秒总预算 = 最坏情况 0.5s + 1s 两次退避，超出即放弃并把 429 如实报给用户。
 GH_ATTEMPTS = int(os.getenv("HUB_GH_ATTEMPTS", "3"))
 GH_SLEEP_BUDGET_S = float(os.getenv("HUB_GH_SLEEP_BUDGET_S", "4"))
+#: 单次 HTTP socket 读超时（秒）。GitHub API 未压缩一页可达 ~550KB，本机到
+#: api.github.com 实测 ~15KB/s（13-15s 才下完）⇒ 旧值 15s 频繁断在 IncompleteRead。
+#: 现配合 gzip（体积约 1/8，实测 ~4s）并提到 30s 留足余量（socket 超时是单次
+#: recv 空闲上限，不是整页总时长上限）。
+GH_HTTP_TIMEOUT_S = float(os.getenv("GITHUB_HTTP_TIMEOUT_S", "30"))
 
 #: api.github.com 基址（git 直连与 API 直连本机均实测可达）
 API_BASE = "https://api.github.com"
@@ -115,7 +122,154 @@ _SSH_RE = re.compile(
 #: 列表内存缓存（值 + 拉取时刻；模块级单例。token 值绝不入缓存）
 #: v0.13.197 多源：`by[sid]` = 该源的原始仓库/star 响应（本地匹配每次现算，
 #: 「本地已有」不会因为缓存而定格）；`repos` 保持扁平并集（旧前端/状态页兼容）。
+#: v0.13.255：内存缓存之外加一层 SQLite 持久缓存（`github_repo_cache`），
+#: 服务重启后仍能吃「拉取一次」的结果，只有 force=1 / 设置变更才重拉。
 _cache: Dict[str, Any] = {"at": 0.0, "repos": None, "by": {}}
+
+#: 持久缓存表 DDL（只存 repo 元数据 JSON + token 指纹；token 原文绝不落库）
+_CACHE_DDL = (
+    "CREATE TABLE IF NOT EXISTS github_repo_cache ("
+    "sid TEXT PRIMARY KEY, api_base TEXT NOT NULL, git_host TEXT NOT NULL, "
+    "owner TEXT NOT NULL, token_fp TEXT NOT NULL, own_json TEXT, star_json TEXT, "
+    "errors_json TEXT NOT NULL DEFAULT '[]', fetched_at REAL NOT NULL, "
+    "updated_at TEXT NOT NULL)")
+
+
+def _token_fp(tok: str) -> str:
+    return hashlib.sha256((tok or "").encode()).hexdigest()[:12]
+
+
+def _cache_db_ready() -> bool:
+    """持久缓存表可用？DB 未开/异常一律视为不可用（只降级回内存，不报错）。
+    先读 sqlite_master 探测（只读、不 commit），避免每次请求都执行 DDL 写锁。"""
+    try:
+        if hasattr(db, "is_open") and not db.is_open():
+            return False
+        rows = db.query("SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name='github_repo_cache'")
+        if rows:
+            return True
+        db.execute(_CACHE_DDL)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _cache_db_load(sid: str, base: str, host: str, own: str, tok: str) -> Optional[Dict[str, Any]]:
+    """按源读持久缓存；配置/归属/token 指纹任一不匹配都当作未命中。"""
+    if not _cache_db_ready():
+        return None
+    try:
+        rows = db.query("SELECT * FROM github_repo_cache WHERE sid=?", (sid,))
+    except Exception:  # noqa: BLE001
+        return None
+    if not rows:
+        return None
+    r = rows[0]
+    if (str(r.get("api_base") or "") != base
+            or str(r.get("git_host") or "") != host
+            or str(r.get("owner") or "") != own
+            or str(r.get("token_fp") or "") != _token_fp(tok)):
+        return None
+    out: Dict[str, Any] = {"at": float(r.get("fetched_at") or 0.0), "errors": []}
+    try:
+        errs = json.loads(r.get("errors_json") or "[]")
+        out["errors"] = errs if isinstance(errs, list) else []
+    except Exception:  # noqa: BLE001
+        pass
+    for k in ("own", "star"):
+        raw = r.get(f"{k}_json")
+        if raw is None:
+            continue
+        try:
+            val = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(val, list):
+            out[k] = val
+    if "own" not in out and "star" not in out:
+        return None
+    return out
+
+
+def _cache_db_save(sid: str, base: str, host: str, own: str, tok: str,
+                   memo: Dict[str, Any]) -> None:
+    """写持久缓存（失败只记内存，绝不把列表接口打挂）。"""
+    if not _cache_db_ready():
+        return
+
+    def _dump(k: str) -> Optional[str]:
+        if k in memo and memo[k] is not None:
+            return json.dumps(memo[k], ensure_ascii=False)
+        return None
+
+    try:
+        db.execute(
+            "INSERT INTO github_repo_cache(sid,api_base,git_host,owner,token_fp,"
+            "own_json,star_json,errors_json,fetched_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(sid) DO UPDATE SET "
+            "api_base=excluded.api_base, git_host=excluded.git_host, "
+            "owner=excluded.owner, token_fp=excluded.token_fp, "
+            "own_json=excluded.own_json, star_json=excluded.star_json, "
+            "errors_json=excluded.errors_json, fetched_at=excluded.fetched_at, "
+            "updated_at=excluded.updated_at",
+            (sid, base, host, own, _token_fp(tok), _dump("own"), _dump("star"),
+             json.dumps(memo.get("errors") or [], ensure_ascii=False),
+             float(memo.get("at") or time.time()),
+             time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def clear_persistent_cache(sid: Optional[str] = None) -> None:
+    """清持久缓存（设置变更 / 取消全量刷新时调用）。"""
+    if not _cache_db_ready():
+        return
+    try:
+        if sid:
+            db.execute("DELETE FROM github_repo_cache WHERE sid=?", (sid,))
+        else:
+            db.execute("DELETE FROM github_repo_cache")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def persistent_summary() -> Dict[str, Any]:
+    """持久缓存摘要（重启后设置页仍能报「有缓存」而不必先打开项目页）。"""
+    empty = {"count": 0, "cached": False, "age_s": 0}
+    if not _cache_db_ready():
+        return empty
+    try:
+        rows = db.query("SELECT own_json, star_json, fetched_at FROM github_repo_cache")
+    except Exception:  # noqa: BLE001
+        return empty
+    total = 0
+    oldest: Optional[float] = None
+    for r in rows:
+        names = set()
+        for col in ("own_json", "star_json"):
+            raw = r.get(col)
+            if not raw:
+                continue
+            try:
+                arr = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(arr, list):
+                continue
+            for it in arr:
+                if isinstance(it, dict) and it.get("full_name"):
+                    names.add(str(it["full_name"]).lower())
+        total += len(names)
+        try:
+            ts = float(r.get("fetched_at") or 0)
+        except Exception:  # noqa: BLE001
+            ts = 0.0
+        if ts and (oldest is None or ts < oldest):
+            oldest = ts
+    if not total or oldest is None:
+        return empty
+    return {"count": total, "cached": True, "age_s": round(time.time() - oldest)}
 
 
 # ── v0.13.42：地址/key/落点不再硬编码，改读「设置 → GitHub」────────────────
@@ -155,6 +309,15 @@ def owner() -> str:
 
 
 _HOST_RE_CACHE: Dict[str, Any] = {}
+
+#: 本地仓库 remote 扫描结果短缓存（扫描整个技术文档目录 ~400ms/次；
+#: 10 秒内复用，force / 设置变更 / 克隆后清掉）。key=(host, tuple(ROOTS))。
+_SLUGS_TTL_S = float(os.getenv("GITHUB_LOCAL_SLUG_TTL_S", "10"))
+_SLUGS_CACHE: Dict[str, Any] = {"key": None, "at": 0.0, "val": {}}
+
+
+def clear_slug_cache() -> None:
+    _SLUGS_CACHE.update(key=None, at=0.0, val={})
 
 
 def _host_regex(host: str):
@@ -233,7 +396,17 @@ def _remote_slugs(host: Optional[str] = None) -> Dict[str, List[str]]:
     复用 localprojects._scan_roots 的仓库集（含 v0.13.31 精度收紧后的结果），
     逐仓读 .git/config 找全部 url = 行——strict remote 匹配的证据源。
     根自身是仓库的（技术文档=gztxt/technical-docs）也计入——它不在本机项目
-    列表里（root 不列），但在 GitHub 页必须显示「本地已有」。"""
+    列表里（root 不列），但在 GitHub 页必须显示「本地已有」。
+    结果按 (host, ROOTS) 短缓存，避免打开页面就重扫整个工作目录。"""
+    try:
+        key = (host or git_host(), tuple(localprojects.ROOTS))
+    except Exception:  # noqa: BLE001
+        key = (host or "", ())
+    now = time.time()
+    cached = _SLUGS_CACHE.get("val") or {}
+    if (_SLUGS_CACHE.get("key") == key
+            and now - float(_SLUGS_CACHE.get("at") or 0.0) < _SLUGS_TTL_S):
+        return {k: list(v) for k, v in cached.items()}
     out: Dict[str, List[str]] = {}
     candidates: List[str] = []
     try:
@@ -257,6 +430,7 @@ def _remote_slugs(host: Optional[str] = None) -> Dict[str, List[str]]:
             slug = _remote_slug(m.group(1), host)
             if slug:
                 out.setdefault(slug, []).append(path)
+    _SLUGS_CACHE.update(key=key, at=now, val={k: list(v) for k, v in out.items()})
     return out
 
 
@@ -268,16 +442,56 @@ def _slugs(host: str) -> Dict[str, List[str]]:
     return _remote_slugs(host)
 
 
-def _fetch_page(url: str, tok: str) -> List[Dict[str, Any]]:
-    """一页仓库清单（**裸调用，不含退避**）。只做「发出去 + 解析」，不做错误整形——
-    整形留在 `_fetch_all` 的 except 里，这样退避层看到的才是原始异常
-    （它要靠 HTTP 状态码判「该不该重试」）。"""
+def _parse_link_last(link: str) -> int:
+    """GitHub 分页响应 Link 头 → 最后一页页码；无 rel="last"/解析失败返回 0。"""
+    for part in (link or "").split(","):
+        seg = part.strip()
+        if 'rel="last"' not in seg.lower():
+            continue
+        m = re.search(r"[?&]page=(\d+)", seg)
+        if m:
+            try:
+                return max(1, int(m.group(1)))
+            except ValueError:
+                return 0
+    return 0
+
+
+def _fetch_page_parts(url: str, tok: str) -> Tuple[List[Dict[str, Any]], int]:
+    """一页仓库清单 + Link 里的末页页码（**裸调用，不含退避**）。
+
+    gzip 是关键：实测 `/user/starred` 单页未压缩 550KB，本机慢链路 ~15KB/s
+    要 13-15s（旧超时 15s 频繁 IncompleteRead）；带 Accept-Encoding: gzip 后
+    约 66KB / 4s。`_fetch_page` 保留旧签名（只取列表），既有 patch 接缝不变。
+    """
     req = urllib.request.Request(url, headers={
         "Authorization": f"token {tok}",
         "User-Agent": "agent-hub",
+        "Accept": "application/vnd.github+json",
+        "Accept-Encoding": "gzip",
     })
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    with urllib.request.urlopen(req, timeout=GH_HTTP_TIMEOUT_S) as resp:
+        raw = resp.read()
+        hdrs = getattr(resp, "headers", None)
+        enc = link = ""
+        if hdrs is not None:
+            try:
+                enc = str(hdrs.get("Content-Encoding") or "").lower()
+                link = str(hdrs.get("Link") or "")
+            except Exception:  # noqa: BLE001 —— 假响应/缺头按未压缩处理
+                pass
+        if raw[:2] == b"\x1f\x8b":        # 以 gzip 魔数为准，不盲信头部
+            try:
+                raw = gzip.decompress(raw)
+            except (OSError, EOFError) as e:
+                raise http.client.IncompleteRead(raw) from e
+        data = json.loads(raw.decode("utf-8"))
+        return data, (_parse_link_last(link) if isinstance(data, list) else 0)
+
+
+def _fetch_page(url: str, tok: str) -> List[Dict[str, Any]]:
+    """一页仓库清单（裸调用，不含退避）；保留旧签名供既有调用/单测。"""
+    return _fetch_page_parts(url, tok)[0]
 
 
 #: 同一次拉取内的请求去重（多源常共享同一 endpoint：两个源都是「我自己」时
@@ -318,34 +532,85 @@ def _gh_pages(url: str, tok: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         return _gh_pages_locked(url, tok, mk)
 
 
+def _gh_page_error(e: BaseException, tok: str) -> str:
+    """把分页拉取异常整形成页面错误串（token 必须过 scrub）。"""
+    if isinstance(e, resilience.BreakerOpen):
+        return (f"GitHub API 熔断中（{resilience.RECOVERY_TIMEOUT_S:.0f}s 冷却）"
+                "——上一轮连续失败，先看网络/凭据再刷新")
+    if isinstance(e, urllib.error.HTTPError):
+        body = ""
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            pass
+        return f"HTTP {e.code}: " + tdai_client.scrub(body, tok)[:200]
+    return f"GitHub API 不可达: {type(e).__name__}"
+
+
 def _gh_pages_locked(url: str, tok: str,
                      mk: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    sep = "&" if "?" in url else "?"
+
+    def page_url(page: int) -> str:
+        return f"{url}{sep}per_page=100&page={page}"
+
+    def fetch_page(page: int) -> Tuple[List[Dict[str, Any]], int]:
+        u = page_url(page)
+        return resilience.instance.call(
+            resilience.breaker_key(u, "gh_repos"),
+            lambda uu=u: _fetch_page_parts(uu, tok),
+            attempts=GH_ATTEMPTS, sleep_budget_s=GH_SLEEP_BUDGET_S,
+        )
+
     items: List[Dict[str, Any]] = []
-    for page in range(1, 11):
-        u = f"{url}{'&' if '?' in url else '?'}per_page=100&page={page}"
-        try:
-            batch = resilience.instance.call(
-                resilience.breaker_key(u, "gh_repos"),
-                lambda uu=u: _fetch_page(uu, tok),
-                attempts=GH_ATTEMPTS, sleep_budget_s=GH_SLEEP_BUDGET_S,
-            )
-        except resilience.BreakerOpen:
-            return [], (f"GitHub API 熔断中（{resilience.RECOVERY_TIMEOUT_S:.0f}s 冷却）"
-                           "——上一轮连续失败，先看网络/凭据再刷新")
-        except urllib.error.HTTPError as e:
-            body = ""
-            try:
-                body = e.read().decode("utf-8", "replace")
-            except Exception:  # noqa: BLE001
-                pass
-            return [], f"HTTP {e.code}: " + tdai_client.scrub(body, tok)[:200]
-        except Exception as e:  # noqa: BLE001 —— URLError/超时/解析失败
-            return [], f"GitHub API 不可达: {type(e).__name__}"
-        if not isinstance(batch, list):
-            break
-        items.extend(batch)
-        if len(batch) < 100:
-            break
+    try:
+        batch, last = fetch_page(1)
+    except Exception as e:  # noqa: BLE001 —— 熔断/HTTPError/URLError/超时
+        return [], _gh_page_error(e, tok)
+    if not isinstance(batch, list):
+        _REQ_MEMO[mk] = list(items)
+        return items, None
+    items.extend(batch)
+    if len(batch) >= 100:
+        key = resilience.breaker_key(page_url(1), "gh_repos")
+        # 半开恢复期只放行单一探针：并行多页会彼此撞 BreakerOpen ⇒ 只有
+        # 熔断器 CLOSED 时才并行；半开/冷却中走串行，逐页把成功计数堆回 CLOSED。
+        if last > 1 and resilience.instance.state_of(key) == resilience.CLOSED:
+            # Link rel="last" 给了总页数 ⇒ 第 1 页之后**并行**拉。单连接到 GitHub
+            # 是慢链路（实测 ~15KB/s），4 页串行 17s → 并行 4.8s，避免页面等超时。
+            pages = list(range(2, min(last, 10) + 1))
+            results: Dict[int, List[Dict[str, Any]]] = {}
+            err: Optional[str] = None
+            with ThreadPoolExecutor(max_workers=min(4, len(pages))) as ex:
+                futs = {ex.submit(fetch_page, p): p for p in pages}
+                for fut in as_completed(futs):
+                    try:
+                        b2, _last2 = fut.result()
+                    except Exception as e:  # noqa: BLE001
+                        if err is None:
+                            err = _gh_page_error(e, tok)
+                        continue
+                    results[futs[fut]] = b2 if isinstance(b2, list) else []
+            if err:
+                return [], err
+            for p in pages:
+                b2 = results.get(p) or []
+                items.extend(b2)
+                if len(b2) < 100:
+                    break
+        else:
+            # 无 Link / 熔断半开：串行探测，遇短页即停
+            end = min(last, 10) if last > 1 else 10
+            for page in range(2, end + 1):
+                try:
+                    b2, _last2 = fetch_page(page)
+                except Exception as e:  # noqa: BLE001
+                    return [], _gh_page_error(e, tok)
+                if not isinstance(b2, list):
+                    break
+                items.extend(b2)
+                if len(b2) < 100:
+                    break
     _REQ_MEMO[mk] = list(items)
     return items, None
 
@@ -460,27 +725,73 @@ def _list_one(row: Dict[str, Any], tok: str, force: bool = False) -> Dict[str, A
                      "errors": ["GitHub token 不可用（设置 → GitHub 的 Key / env "
                                 "GITHUB_TOKEN / github.txt 读不到）"]})
         return meta
-    memo = (_cache.get("by") or {}).get(sid)
-    if memo and not force:
-        raw_own, raw_star = memo["own"], memo["star"]
+    by = _cache.setdefault("by", {})
+    memo = dict(by.get(sid) or {})
+    disk_prev: Optional[Dict[str, Any]] = None
+    if not force and ("own" not in memo or "star" not in memo):
+        # 重启后内存为空：回读 SQLite 持久缓存（配置/token 指纹不匹配则未命中）
+        disk_prev = _cache_db_load(sid, base, host, own, tok)
+        if disk_prev:
+            for k in ("own", "star"):
+                if k in disk_prev and k not in memo:
+                    memo[k] = disk_prev[k]
+            if "errors" not in memo:
+                memo["errors"] = disk_prev.get("errors") or []
+            if not memo.get("at"):
+                memo["at"] = disk_prev.get("at") or 0.0
+            by[sid] = memo
+    elif force and ("own" not in memo or "star" not in memo):
+        # force 不读旧缓存来满足本次结果，但失败那一路要保留旧值兜底时用
+        disk_prev = _cache_db_load(sid, base, host, own, tok)
+    cached_own = memo.get("own") if (not force and "own" in memo) else None
+    cached_star = memo.get("star") if (not force and "star" in memo) else None
+    raw_own: Optional[List[Dict[str, Any]]] = cached_own
+    raw_star: Optional[List[Dict[str, Any]]] = cached_star
+    e1: Optional[str] = None
+    e2: Optional[str] = None
+    if cached_own is not None and cached_star is not None:
         meta["errors"] = list(memo.get("errors") or [])
         meta["cached"] = True
         meta["age_s"] = round(time.time() - float(memo.get("at") or 0))
     else:
-        # 一个源的两路互不依赖 ⇒ 并行；串行时实测两源首次拉取 25s
+        # 两路互不依赖 ⇒ 并行；串行时实测两源首次拉取 25s。
+        # 只补「没缓存的那一路」：旧实现要求两路都成功才写缓存，star 一断就把
+        # 仓库清单也丢掉 ⇒ 页面空白 + 每次重拉整表（本次报障的直接放大器）。
+        need_own = cached_own is None
+        need_star = cached_star is None
         with ThreadPoolExecutor(max_workers=2) as ex:
-            f_own = ex.submit(_fetch_own, base, own, tok)
-            f_star = ex.submit(_fetch_starred, base, own, tok)
-            raw_own, e1 = f_own.result()
-            raw_star, e2 = f_star.result()
+            f_own = ex.submit(_fetch_own, base, own, tok) if need_own else None
+            f_star = ex.submit(_fetch_starred, base, own, tok) if need_star else None
+            if f_own is not None:
+                raw_own, e1 = f_own.result()
+            if f_star is not None:
+                raw_star, e2 = f_star.result()
         if e1:
             meta["errors"].append(f"仓库：{e1}")
         if e2:
             meta["errors"].append(f"star：{e2}")
-        if not e1 and not e2:
-            _cache.setdefault("by", {})[sid] = {
-                "at": time.time(), "own": raw_own, "star": raw_star,
-                "errors": meta["errors"]}
+        if raw_own is None:
+            raw_own = []
+        if raw_star is None:
+            raw_star = []
+        # 半成功也缓存：成功一半存新值，失败一半保留旧值（有的话）；都不成功不写。
+        fallback = dict(memo)
+        if disk_prev:
+            for k in ("own", "star"):
+                if k not in fallback and k in disk_prev:
+                    fallback[k] = disk_prev[k]
+        save_own = raw_own if e1 is None else fallback.get("own")
+        save_star = raw_star if e2 is None else fallback.get("star")
+        if save_own is not None or save_star is not None:
+            new_errors = (list(meta["errors"]) if (save_own is None or save_star is None)
+                          else [])
+            new_memo: Dict[str, Any] = {"at": time.time(), "errors": new_errors}
+            if save_own is not None:
+                new_memo["own"] = save_own
+            if save_star is not None:
+                new_memo["star"] = save_star
+            by[sid] = new_memo
+            _cache_db_save(sid, base, host, own, tok, new_memo)
     slug_map = _slugs(host)
     star_keys = {(r.get("full_name") or "").lower() for r in raw_star}
     items: List[Dict[str, Any]] = []
@@ -533,9 +844,11 @@ def _assemble(groups: List[Dict[str, Any]], tok: bool, t0: float) -> Dict[str, A
     local_total = 0
     counts = _zero_counts()
     cached_any = False
+    ages: List[float] = []
     for g in groups:
         if g.get("cached"):
             cached_any = True
+            ages.append(float(g.get("age_s") or 0))
         for k in counts:
             counts[k] += int((g.get("counts") or {}).get(k) or 0)
         for it in g.get("repos") or []:
@@ -544,8 +857,9 @@ def _assemble(groups: List[Dict[str, Any]], tok: bool, t0: float) -> Dict[str, A
             if (it.get("local") or {}).get("found"):
                 local_total += 1
         errors.extend(g.get("errors") or [])
+    max_age = max(ages) if ages else 0.0
     _cache["repos"] = flat
-    _cache["at"] = time.time()
+    _cache["at"] = (time.time() - max_age) if cached_any else time.time()
     return {
         "ok": True,
         "count": len(flat),
@@ -553,7 +867,7 @@ def _assemble(groups: List[Dict[str, Any]], tok: bool, t0: float) -> Dict[str, A
         "groups": groups,
         "counts": counts,
         "cached": cached_any,
-        "age_s": (round(time.time() - float(_cache["at"])) if cached_any else 0),
+        "age_s": round(max_age) if cached_any else 0,
         "errors": errors,
         "token": tok,
         "local_total": local_total,
@@ -569,6 +883,7 @@ def _list_repos(force: bool = False) -> Dict[str, Any]:
     if force:
         _REQ_MEMO.clear()
         _REQ_LOCKS.clear()
+        clear_slug_cache()
     groups = [_list_one(r, tok, force) for r in _source_rows()]
     return _assemble(groups, bool(tok), t0)
 
@@ -580,6 +895,7 @@ async def list_repos_async(force: bool = False) -> Dict[str, Any]:
     if force:
         _REQ_MEMO.clear()
         _REQ_LOCKS.clear()
+        clear_slug_cache()
     rows = _source_rows()
     groups = await asyncio.gather(
         *[asyncio.to_thread(_list_one, r, tok, force) for r in rows])
@@ -813,6 +1129,7 @@ async def github_clone(request: Request, body: CloneIn):
                        writeauth.actor_of(request),
                        {"path": dest, "shallow": True,
                         "took_ms": round((time.monotonic() - t0) * 1000, 1)})
+    clear_slug_cache()          # 新克隆仓下次列表立即标「本地已有」
     return {"ok": True, "path": dest, "repo": slug, "existed": False,
             "source_id": row.get("id"),
             "took_ms": round((time.monotonic() - t0) * 1000, 1)}

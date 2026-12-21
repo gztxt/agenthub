@@ -1,9 +1,10 @@
-"""记忆中心（Agent_Manager 三层记忆模型 L1-L3 的轻量移植）
+"""记忆中心（M1/M2/M3 三层记忆模型，2026-11-07 起唯一口径）
 
-- L1 可检索记忆：结构化条目（fact/decision/constraint/preference），语义检索按需召回
-- L2 近30天工作记忆：整文档；content 由 L1 压缩生成（LLM 可用时），manual 用户手写独立保存
-- L3 长期 Profile：整文档，人工确认制——与上游一致：只有用户能删改，自动流程不碰 manual 区
-- 注入通道：GET /api/memory/context 产出「开局上下文包」（L3+L2+相关 L1）
+- M1 短期工作记录：会话摘录、终端摘要、任务轨迹（默认 30 天）
+- M2 长期知识经验：FTS/LIKE + TDAI 远程语义 + RRF，可按 Agent/项目/任务过滤
+- M3 稳定用户与环境画像：稳定偏好、环境事实、禁止项；仅人工或带引用的晋升
+- 注入通道：GET /api/memory/context 产出「开局上下文包」（M3+M1+M2）
+- 外部 Wiki 仍是权威知识库；本模块只存引用与摘要，不复制 Wiki 正文、不建第二 Wiki
 
 【v0.13.16 主权收口】记忆的**权威副本在 TDAI（:8420，实测 L1 233 / L0 5967 / L3 persona）**，
 不在本模块的 `memories` 表（实测只有 4 行 2026-09-06 的陈旧便签）。因此检索与注入
@@ -26,6 +27,7 @@ import db
 import llm
 import memfed
 import memory_archive
+import memory_guard
 import memvitals
 import runlog
 import tdai_client
@@ -33,9 +35,9 @@ import writeauth
 
 router = APIRouter()
 
-# docs/CONTRACTS.md:17-26：M1 最近 / M2 库 / M3 画像。
+# docs/CONTRACTS.md §2：M1 短期工作记录 / M2 长期知识经验 / M3 稳定用户与环境画像。
 # 这里是层标签的单一真源；存量数据没有标签时读出来为 unknown，不回填、不编造。
-MEMORY_LAYERS = {"M1": "最近", "M2": "库", "M3": "画像"}
+MEMORY_LAYERS = {"M1": "短期工作记录", "M2": "长期知识经验", "M3": "稳定用户与环境画像"}
 MEMORY_LAYER_UNKNOWN = "unknown"
 
 CATEGORIES = {"fact", "decision", "constraint", "preference"}
@@ -337,17 +339,114 @@ def _tag_memory_layers(items: list, source: str) -> None:
             item["memory_layer"] = layer
 
 
+# ── T5-04 检索质量：过滤 / 跨源去重 / 降级可见（2026-12-20）──────────────
+def _parse_layer_filter(layer: Optional[str]) -> set:
+    """解析 layer 过滤（逗号分隔，M1/M2/M3）；未知值 400，不静默忽略。"""
+    if not layer:
+        return set()
+    want = {s.strip().upper() for s in str(layer).split(",") if s.strip()}
+    bad = sorted(want - set(MEMORY_LAYERS))
+    if bad:
+        raise HTTPException(400, f"未知 layer: {bad}；可用值 {list(MEMORY_LAYERS)}")
+    return want
+
+
+def _parse_ts_bound(value: Optional[str], name: str, end: bool = False) -> Optional[float]:
+    """解析时间边界：epoch 秒或 ISO8601；纯日期作 until 时含当天整天。"""
+    if value is None or str(value).strip() == "":
+        return None
+    raw = str(value).strip()
+    try:
+        return float(raw)
+    except ValueError:
+        pass
+    try:
+        dtv = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, f"{name} 时间格式无效: {raw!r}（需 ISO8601 或 epoch 秒）")
+    if dtv.tzinfo is None:
+        dtv = dtv.replace(tzinfo=timezone.utc)
+    ts = dtv.timestamp()
+    if end and len(raw) == 10:
+        ts += 86399.999999
+    return ts
+
+
+def _filter_items(items: list, project_id: Optional[str] = None,
+                  agent_id: Optional[str] = None, layers: Optional[set] = None,
+                  since_ts: Optional[float] = None,
+                  until_ts: Optional[float] = None) -> list:
+    """按项目/agent/层/时间过滤。被点名过滤而条目缺该字段时剔除（不放行未知）。"""
+    out = []
+    for it in items or []:
+        if project_id and str(it.get("project_id") or "").strip() != project_id:
+            continue
+        if agent_id and str(it.get("agent_id") or "").strip() != agent_id:
+            continue
+        if layers and layer_label(it) not in layers:
+            continue
+        if since_ts is not None or until_ts is not None:
+            ts = _ts_of(it)
+            if ts <= 0:
+                continue
+            if since_ts is not None and ts < since_ts:
+                continue
+            if until_ts is not None and ts > until_ts:
+                continue
+        out.append(it)
+    return out
+
+
+def _content_key(it: dict) -> str:
+    """跨源去重键：归一化空白 + casefold 的正文；空正文退回 source|id。"""
+    txt = " ".join(str(it.get("content") or "").split()).casefold()
+    if txt:
+        return "c:" + txt
+    return f"{it.get('source', '')}|{it.get('id', '')}"
+
+
+def _dedup_items(items: list) -> tuple:
+    """跨源内容去重：保留 RRF 排名最高的一条，合并 from/sources 证明。返回 (out, dropped)。"""
+    seen: dict = {}
+    out = []
+    dropped = 0
+    for it in items or []:
+        key = _content_key(it)
+        first = seen.get(key)
+        if first is None:
+            seen[key] = it
+            out.append(it)
+            continue
+        dropped += 1
+        prov = list(first.get("from") or [])
+        if first.get("source") and first["source"] not in prov:
+            prov.append(first["source"])
+        for s in [it.get("source")] + list(it.get("from") or []):
+            if s and s not in prov:
+                prov.append(s)
+        first["from"] = prov
+        first["sources"] = prov
+        first["dedup_count"] = int(first.get("dedup_count") or 1) + 1
+    return out, dropped
+
+
 class MemoryIn(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
     category: str = "fact"
     source: str = "manual"
     session_id: Optional[str] = None
+    source_ref: Optional[str] = None
+    project_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    confidence: Optional[float] = None
+    expires_at: Optional[str] = None
 
 
 class MemoryPatchIn(BaseModel):
     """L1 局部更新：两个字段都可省，但都省等于空操作 ⇒ 端点回 400（见 update_l1）。"""
     content: Optional[str] = Field(default=None, min_length=1, max_length=8000)
     category: Optional[str] = None
+    expected_version: Optional[int] = None
 
 
 class ArchiveIn(BaseModel):
@@ -365,6 +464,11 @@ class ArchiveIn(BaseModel):
     session_id: Optional[str] = None
     note: str = ""
     citation_ref: str = ""
+    source_ref: Optional[str] = None
+    project_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    confidence: Optional[float] = None
+    expires_at: Optional[str] = None
 
 
 class MemoryBatchIn(BaseModel):
@@ -433,18 +537,30 @@ async def update_l1(mid: int, body: "MemoryPatchIn", request: Request):
         params.append(body.category)
     sets.append("updated_at=?")
     params.append(_now())
+    sets.append("version=COALESCE(version,0)+1")
+    where = " WHERE id=? AND status='active' AND layer='L1'"
+    query_params = params + [mid]
+    if body.expected_version is not None:
+        where += " AND version=?"
+        query_params.append(body.expected_version)
     n = db.execute(
-        "UPDATE memories SET " + ",".join(sets) +
-        " WHERE id=? AND status='active' AND layer='L1'", tuple(params + [mid]))
+        "UPDATE memories SET " + ",".join(sets) + where, tuple(query_params))
     if not n:
+        exists = db.query(
+            "SELECT version FROM memories WHERE id=? AND status='active' AND layer='L1'",
+            (mid,))
+        if body.expected_version is not None and exists:
+            raise HTTPException(409, "version conflict")
         raise HTTPException(404, "memory not found")
+    current = db.query("SELECT version FROM memories WHERE id=?", (mid,))
     # 与 create/delete 同口径：只记字段与字符数，不记正文（正文已在 memories 表）
     db.log_asset_event("memory_l1", str(mid), "update", writeauth.actor_of(request),
                        {"touched": [k for k in ("content", "category")
                                     if getattr(body, k) is not None],
                         "chars": len(body.content) if body.content is not None else None,
                         "category": body.category})
-    return {"status": "updated", "id": mid}
+    return {"status": "updated", "id": mid,
+            "version": int(current[0]["version"]) if current else None}
 
 
 # ── 统一归档层（v0.13.161，PT-20261025-11）────────────────────────────────
@@ -462,6 +578,9 @@ async def archive_create(body: ArchiveIn, request: Request):
             body.content, body.category, agent, body.kind,
             session_id=body.session_id, note=body.note,
             citation_ref=body.citation_ref,
+            source_ref=body.source_ref, project_id=body.project_id,
+            agent_id=body.agent_id, confidence=body.confidence,
+            expires_at=body.expires_at,
             actor=writeauth.actor_of(request))
     except ValueError as e:
         # 400 必须把「合法值有哪些」说全——调用方（可能是 agent）看不到我们的文档，
@@ -533,7 +652,11 @@ async def archive_matrix():
 async def create_l1(body: MemoryIn, request: Request):
     if body.category not in CATEGORIES:
         raise HTTPException(400, f"category must be one of {sorted(CATEGORIES)}")
-    mid = db.add_memory(body.content, body.category, body.source, body.session_id)
+    mid = db.add_memory(
+        body.content, body.category, body.source, body.session_id,
+        source_ref=body.source_ref, project_id=body.project_id,
+        agent_id=body.agent_id, confidence=body.confidence,
+        expires_at=body.expires_at)
     # detail 不记正文（正文已在 memories 表；重复记 = 体积翻倍且多一处凭据面）
     db.log_asset_event("memory_l1", str(mid), "create", writeauth.actor_of(request),
                        {"category": body.category, "source": body.source,
@@ -546,7 +669,11 @@ async def create_l1_batch(body: MemoryBatchIn, request: Request):
     ids = []
     for item in body.items:
         cat = item.category if item.category in CATEGORIES else "fact"
-        ids.append(db.add_memory(item.content, cat, item.source or "extract", item.session_id))
+        ids.append(db.add_memory(
+            item.content, cat, item.source or "extract", item.session_id,
+            source_ref=item.source_ref, project_id=item.project_id,
+            agent_id=item.agent_id, confidence=item.confidence,
+            expires_at=item.expires_at))
     db.log_asset_event("memory_l1", "batch", "create", writeauth.actor_of(request),
                        {"count": len(ids), "ids": ids[:50]})   # 汇总一行；ids 截 50 防单行爆体积
     return {"ids": ids, "count": len(ids)}
@@ -554,7 +681,15 @@ async def create_l1_batch(body: MemoryBatchIn, request: Request):
 
 @router.delete("/api/memory/l1/{mid}")
 async def delete_l1(mid: int, request: Request):
-    n = db.execute("UPDATE memories SET status='deleted', updated_at=? WHERE id=?", (_now(), mid))
+    rows = db.query("SELECT id, layer FROM memories WHERE id=?", (mid,))
+    if not rows:
+        raise HTTPException(404, "memory not found")
+    if rows[0].get("layer") != "L1":
+        # M2/M3 不走 L1 删除接口：M3 只能人工审批，绝不静默软删。
+        raise HTTPException(403, "非 M1 记录不能走 L1 删除接口（M3 仅人工审批）")
+    n = db.execute(
+        "UPDATE memories SET status='deleted', updated_at=?, "
+        "version=COALESCE(version,0)+1 WHERE id=?", (_now(), mid))
     if not n:
         raise HTTPException(404, "memory not found")
     db.log_asset_event("memory_l1", str(mid), "delete", writeauth.actor_of(request),
@@ -567,7 +702,13 @@ async def delete_l1(mid: int, request: Request):
 async def search_memory(request: Request,
                         q: str = Query(min_length=1), limit: int = Query(default=10, le=50),
                         sources: str = Query(default=FED_FAST_SOURCES),
-                        episodic: int = Query(default=0, ge=0, le=20)):
+                        episodic: int = Query(default=0, ge=0, le=20),
+                        project_id: Optional[str] = Query(default=None),
+                        agent_id: Optional[str] = Query(default=None),
+                        layer: Optional[str] = Query(default=None),
+                        since: Optional[str] = Query(default=None),
+                        until: Optional[str] = Query(default=None),
+                        dedup: bool = Query(default=True)):
     """记忆检索：本地 L1（LIKE）与 TDAI 权威库（语义）**并联**后 RRF 融合。
 
     为什么不保留 v0.13.15 及以前的「本地无命中才打 TDAI」短路：
@@ -577,22 +718,42 @@ async def search_memory(request: Request,
 
     `episodic>0` 时额外并一路 L0 原始会话检索（TDAI）。
     失败不抛错、不静默：`backends[]` 逐路报 ok/count/ms/error，前端与闸门都能断言。
+
+    T5-04（2026-12-20）：`project_id/agent_id/layer/since/until` 过滤（缺字段的条目
+    在被点名过滤时剔除）；`dedup` 跨源内容去重并合并来源证明；回包带 `filters`、
+    `dedup` 统计与 `degraded_detail`（失败源的 error 字符串）。
     """
     t0 = time.monotonic()
     want = _split_sources(sources)
+    proj = (project_id or "").strip() or None
+    agent = (agent_id or "").strip() or None
+    want_layers = _parse_layer_filter(layer)
+    since_ts = _parse_ts_bound(since, "since")
+    until_ts = _parse_ts_bound(until, "until", end=True)
+    if since_ts is not None and until_ts is not None and since_ts > until_ts:
+        raise HTTPException(400, "since 不能晚于 until")
+    has_filters = bool(proj or agent or want_layers
+                       or since_ts is not None or until_ts is not None)
+
+    def _keep(items):
+        return _filter_items(items, proj, agent, want_layers, since_ts, until_ts)
+
+    # 有过滤时上游多取候选，过滤后再截 limit；无过滤保持旧取数量不变。
+    fetch_n = min(max(limit * 5, 50), 200) if has_filters else limit
     backends = []
     routes = []                      # [(name, items, weight)] 顺序即权威度顺序
 
-    local = _local_l1(q, limit) if "local" in want else []
+    local = _local_l1(q, fetch_n) if "local" in want else []
     if "local" in want:
         _tag_memory_layers(local, "local")
+        local = _keep(local)[:limit]
         routes.append(("local", local, W_LOCAL))
         backends.append({"name": "local", "ok": True, "count": len(local),
                          "ms": None, "error": None})
 
     tdai_hits = []
     if "tdai" in want:
-        tasks = [tdai_client.search_memories(q, limit, timeout_s=CONTEXT_TIMEOUT_S * 2.5)]
+        tasks = [tdai_client.search_memories(q, fetch_n, timeout_s=CONTEXT_TIMEOUT_S * 2.5)]
         if episodic:
             tasks.append(tdai_client.search_conversations(q, episodic,
                                                           timeout_s=CONTEXT_TIMEOUT_S * 2.5))
@@ -602,6 +763,9 @@ async def search_memory(request: Request,
             c = {"ok": False, "count": 0, "error": _exc(c)}
         tdai_hits = c.get("items") or []
         _tag_memory_layers(tdai_hits, "tdai_l1")
+        tdai_hits = _keep(tdai_hits)
+        if c.get("ok"):
+            c = dict(c, count=len(tdai_hits))
         backends.append(_backend("tdai_l1", c))
         # L1 先入 rankings、L0 后入：旧写法把 L0 排在 L1 前面，同一名次下
         # **原始会话会压过结构化记忆**，方向反了（09-24 独立复核）。
@@ -610,24 +774,32 @@ async def search_memory(request: Request,
             e = res[1] if len(res) > 1 else {"ok": False, "count": 0, "error": "未执行"}
             if isinstance(e, Exception):
                 e = {"ok": False, "count": 0, "error": _exc(e)}
-            backends.append(_backend("tdai_l0", e))
-            _tag_memory_layers(e.get("items") or [], "tdai_l0")
+            e_items = e.get("items") or []
+            _tag_memory_layers(e_items, "tdai_l0")
+            e_items = _keep(e_items)
             if e.get("ok"):
-                routes.append(("tdai_l0", e.get("items") or [], W_TDAI_L0))
+                e = dict(e, count=len(e_items))
+            backends.append(_backend("tdai_l0", e))
+            if e.get("ok"):
+                routes.append(("tdai_l0", e_items, W_TDAI_L0))
 
     # 联邦外部源（claude-mem / 各 CLI 会话 / 工作区文件 / 归档）：与 TDAI 并联、
     # 各自独立超时、失败逐路报 degraded。权重低、粒度是「文件/观察级」，
     # 在 RRF 里天然排在结构化记忆之后——不压过权威库，但不再缺席。
     fed_want = want & set(_FED_TAIL)
-    fed_results = await memfed.search_fed(q, limit, fed_want) if fed_want else {}
+    fed_results = await memfed.search_fed(q, fetch_n, fed_want) if fed_want else {}
     for sid in _FED_TAIL:
         if sid not in fed_want:
             continue
         r = fed_results.get(sid) or {"ok": False, "count": 0, "items": [],
                                      "error": "未执行"}
+        if r.get("ok"):
+            items = r.get("items") or []
+            _tag_memory_layers(items, sid)
+            items = _keep(items)
+            r = dict(r, count=len(items), items=items)
         backends.append(_backend(sid, r))
         if r.get("ok") and r.get("items"):
-            _tag_memory_layers(r["items"], sid)
             routes.append((sid, r["items"], memfed.fed_weight(sid)))
 
     # 先按 limit 取「配额后仍可能补齐」的候选池，再做单源配额，最后截到 limit。
@@ -637,8 +809,31 @@ async def search_memory(request: Request,
     ranked = _rrf_fuse([r[1] for r in routes],
                        weights=[r[2] for r in routes], limit=pool_cap)
     fused, capped_src = _rank_cap(ranked, FUSE_TOP_FRAC, limit)
+    dedup_dropped = 0
+    if dedup:
+        fused, dedup_dropped = _dedup_items(fused)
+        if dedup_dropped:
+            # 去重腾出的槽位从候选池按 RRF 序回填，避免结果总数缩水。
+            kept_ids = {id(x) for x in fused}
+            kept_keys = {_content_key(x) for x in fused}
+            for cand in ranked:
+                if len(fused) >= limit:
+                    break
+                ck = _content_key(cand)
+                if id(cand) in kept_ids or ck in kept_keys:
+                    continue
+                kept_ids.add(id(cand))
+                kept_keys.add(ck)
+                fused.append(cand)
+    for item in fused:
+        if not item.get("sources"):
+            item["sources"] = list(item.get("from") or
+                                   ([item["source"]] if item.get("source") else []))
     fused = _recency_tiebreak(fused)      # 同源近分按时间新→旧（见函数注释）
     _tag_memory_layers(fused, "mixed")
+    # T5-06 记忆污染防护：项目权限过滤 + 提示注入隔离 + 脱敏 + 冲突检测 + 可信度标签
+    caller = memory_guard.caller_from_request(request)
+    fused, guard_report = memory_guard.annotate(fused, caller)
     engines = [b["name"] for b in backends if b["ok"] and b["count"]]
     degraded = [b["name"] for b in backends if not b["ok"]]
     #: T-21：本次语义面自报（词法命中不得冒充语义命中）
@@ -656,6 +851,12 @@ async def search_memory(request: Request,
         "tdai": bool(tdai_hits),
         "backends": backends,
         "degraded": degraded,
+        "degraded_detail": {b["name"]: b.get("error") for b in backends if not b["ok"]},
+        "filters": {"project_id": proj, "agent_id": agent,
+                    "layer": sorted(want_layers) or None,
+                    "since": since, "until": until, "applied": has_filters},
+        "dedup": {"enabled": bool(dedup), "dropped": dedup_dropped},
+        "guard": guard_report,
         # T-21（CONTRACTS.md:26 红线）：语义面必须自报，别让「结果非空」被读成「语义可用」
         "semantic_state": sem_state,
         "semantic_note": semantic_note(sem_state),
@@ -793,10 +994,12 @@ def _fed_section(fed_results: Dict[str, Dict], fed_want: set,
                 if i >= len(items):
                     continue
                 it = items[i] if isinstance(items[i], dict) else {}
+                if it.get("quarantined"):      # T5-06：疑似注入，不展示（已在 guard 报告归因）
+                    continue
                 text = str(it.get("content") or it.get("title") or "")[:FED_ITEM_CHARS]
                 if not text.strip():
                     continue
-                line = f"- [{labels.get(sid, sid)}] {text}"
+                line = memory_guard.format_line(it, labels.get(sid, sid), text)
                 if used + len(line) + 1 > max_chars:
                     stop = True
                     break
@@ -833,6 +1036,8 @@ async def injection_context(request: Request, q: Optional[str] = None,
     超时即**弃该路并记入 degraded**，绝不把对话卡在记忆检索后面。
     """
     t0 = time.monotonic()
+    caller = memory_guard.caller_from_request(request)
+    guard_reports: List[Dict[str, Any]] = []
     want = _split_sources(sources)
     l3 = _get_doc("L3")
     l2 = _get_doc("L2")
@@ -907,18 +1112,23 @@ async def injection_context(request: Request, q: Optional[str] = None,
         parts.append(text)
         mparts.append(ctxmanifest.entry(label, text, source, **kw))
 
+    m3_label = f"[M3/{MEMORY_LAYERS['M3']}]"
+    m1_label = f"[M1/{MEMORY_LAYERS['M1']}]"
+    m2_label = f"[M2/{MEMORY_LAYERS['M2']}]"
     if l3["content"] or l3["manual"]:
-        _add("长期 Profile [M3/画像]", f"## 长期 Profile [M3/画像]\n{l3['content']}\n{l3['manual']}",
-             "l3", memory_layer="M3", as_of=l3.get("updated_at"))
+        _add(f"长期 Profile {m3_label}", f"## 长期 Profile {m3_label}\n{l3['content']}\n{l3['manual']}",
+             "l3", memory_layer="M3", as_of=l3.get("updated_at"),
+             trust=memory_guard.TRUSTED)
     else:
         pr = results.get("profile") or {}
         if pr.get("ok") and pr.get("content"):
-            _add("长期 Profile [M3/画像]（TDAI 权威源）",
-                 "## 长期 Profile [M3/画像]（TDAI 权威源）\n" + pr["content"][:PROFILE_CHARS],
-                 "l3_tdai", memory_layer="M3")
+            _add(f"长期 Profile {m3_label}（TDAI 权威源）",
+                 f"## 长期 Profile {m3_label}（TDAI 权威源）\n" + pr["content"][:PROFILE_CHARS],
+                 "l3_tdai", memory_layer="M3", trust=memory_guard.TRUSTED)
     if l2["content"] or l2["manual"]:
-        _add("近30天工作记忆 [M1/最近]", f"## 近30天工作记忆 [M1/最近]\n{l2['content']}\n{l2['manual']}",
-             "l2", memory_layer="M1", as_of=l2.get("updated_at"))
+        _add(f"近30天工作记忆 {m1_label}", f"## 近30天工作记忆 {m1_label}\n{l2['content']}\n{l2['manual']}",
+             "l2", memory_layer="M1", as_of=l2.get("updated_at"),
+             trust=memory_guard.INTERNAL)
 
     if q:
         local_rows = _local_l1(q, 10)
@@ -930,37 +1140,63 @@ async def injection_context(request: Request, q: Optional[str] = None,
         fused = _rank_cap(fused, FUSE_TOP_FRAC, 10)[0]
         fused = _recency_tiebreak(fused)   # 与 /api/memory/search 同一口径，避免两处给两个答案
         _tag_memory_layers(fused, "l1_fused")
-        if fused:
-            _add("相关记忆 [M1/最近]", "## 相关记忆 [M1/最近]\n" + "\n".join(
-                f"- [{m.get('category') or m.get('type') or 'l1'}] {m.get('content','')}"
-                for m in fused), "l1_fused", memory_layer="M1",
-                 ids=[str(m.get("id") or m.get("memory_id") or "") for m in fused
+        fused, g_l1 = memory_guard.annotate(fused, caller)
+        guard_reports.append(g_l1)
+        shown = [m for m in fused if not m.get("quarantined")]
+        if shown:
+            lines = [memory_guard.DATA_NOTICE] + [
+                memory_guard.format_line(
+                    m, m.get('category') or m.get('type') or 'l1', m.get('content', ''))
+                for m in shown]
+            _add(f"相关记忆 {m1_label}", f"## 相关记忆 {m1_label}\n" + "\n".join(lines),
+                 "l1_fused", memory_layer="M1",
+                 trust=memory_guard.summarize_trust(shown),
+                 ids=[str(m.get("id") or m.get("memory_id") or "") for m in shown
                       if (m.get("id") or m.get("memory_id"))],
-                 as_of=max((str(m.get("created_at")) for m in fused if m.get("created_at")),
+                 as_of=max((str(m.get("created_at")) for m in shown if m.get("created_at")),
                            default=None))
 
     if scenes:
         ent = (results.get("scenes") or {}).get("entries") or []
         if ent:
-            _add("场景索引 [M2/库]（TDAI L2）", "## 场景索引 [M2/库]（TDAI L2）\n"
+            _add(f"场景索引 {m2_label}（TDAI L2）", f"## 场景索引 {m2_label}（TDAI L2）\n"
                  + "\n".join(f"- {e.get('path','')}" for e in ent[:scenes]), "scenes_tdai",
-                 memory_layer="M2",
+                 memory_layer="M2", trust=memory_guard.INTERNAL,
                  ids=[str(e.get("path") or "") for e in ent[:scenes] if e.get("path")])
 
     if fed_want:
+        for sid in _FED_TAIL:
+            if sid not in fed_want:
+                continue
+            fr = fed_results.get(sid)
+            if not (isinstance(fr, dict) and fr.get("ok")):
+                continue
+            fitems = [it for it in (fr.get("items") or []) if isinstance(it, dict)]
+            for it in fitems:
+                if not it.get("source"):
+                    it["source"] = sid
+            kept_f, g_fed = memory_guard.annotate(fitems, caller)
+            guard_reports.append(g_fed)
+            fr["items"] = kept_f
         fed_lines, done, skipped, failed, fed_used = _fed_section(
             fed_results, fed_want, fed_top, fed_chars)
         fed_meta = {"sources": len(fed_want), "done": done,
                     "skipped_budget": skipped, "failed": failed, "chars": fed_used}
         # 用「召回到的条目数」而非「跑了几路」判断联邦段是否真的有用：跑通 3 路
         # 但一条没召回（如各源都空），对模型而言与「没跑」等价，必须能区分。
-        fed_meta["matched"] = sum(len((fed_results.get(s) or {}).get("items") or [])
-                                  for s in fed_want)
+        # T5-06：被隔离的条目不算「有用」——全被隔离时同样翻成 degraded。
+        fed_visible = [
+            x for s in fed_want
+            for x in ((fed_results.get(s) or {}).get("items") or [])
+            if isinstance(x, dict) and not x.get("quarantined")]
+        fed_meta["matched"] = len(fed_visible)
         if fed_skip_reason:
             fed_meta["reason"] = fed_skip_reason
         if fed_lines:
-            _add("其他 Agent 记忆 [M2/库]（联邦）", "## 其他 Agent 记忆 [M2/库]（联邦）\n"
+            _add(f"其他 Agent 记忆 {m2_label}（联邦）",
+                 f"## 其他 Agent 记忆 {m2_label}（联邦）\n{memory_guard.DATA_NOTICE}\n"
                  + "\n".join(fed_lines), "federated", memory_layer="M2",
+                 trust=memory_guard.summarize_trust(fed_visible),
                  ids=list(fed_meta.get("done") or []))
 
     text = "\n\n".join(parts)
@@ -983,6 +1219,14 @@ async def injection_context(request: Request, q: Optional[str] = None,
         excl.append(ctxmanifest.excluded(s, "联邦预算不足未取"))
     for s in (fed_meta.get("failed") or []):
         excl.append(ctxmanifest.excluded(s, "联邦该路失败"))
+    # T5-06：被隔离（疑似注入）与被跨项目权限拦下的条目，逐条记排除理由。
+    guard_all = memory_guard.merge_reports(*guard_reports)
+    for qrec in guard_all.get("quarantined") or []:
+        excl.append(ctxmanifest.excluded(f"memory:{qrec.get('id')}", "疑似提示注入，已隔离"))
+    for brec in guard_all.get("blocked_cross_project") or []:
+        excl.append(ctxmanifest.excluded(
+            f"memory:{brec.get('id')}",
+            f"跨项目权限拒绝（project_id={brec.get('project_id')}）"))
     manifest = ctxmanifest.build_manifest(mparts, budget_chars=max_chars,
                                           truncated=truncated, excluded_items=excl)
     # 紧凑摘要落 profile_events（完整清单随回包给前端；账本只留可聚合的几个量）。
@@ -995,7 +1239,7 @@ async def injection_context(request: Request, q: Optional[str] = None,
         pass
     return {"context": body, "truncated": truncated, "chars": len(body),
             "backends": backends, "degraded": degraded, "fed": fed_meta,
-            "manifest": manifest,
+            "manifest": manifest, "guard": guard_all,
             "took_ms": took_ms}
 
 
@@ -1032,7 +1276,7 @@ async def memory_vitals():
 
 
 def sweep_expired_m1(retention_days: int = 30) -> int:
-    """清理过期 M1 最近记忆，并走既有资产审计留痕。"""
+    """清理过期 M1 短期工作记忆，并走既有资产审计留痕。"""
     if not db.is_open():
         return 0
     if retention_days <= 0:
@@ -1047,7 +1291,8 @@ def sweep_expired_m1(retention_days: int = 30) -> int:
     placeholders = ",".join("?" for _ in ids)
     updated_at = _now()
     db.execute(
-        "UPDATE memories SET status='deleted', updated_at=? "
+        "UPDATE memories SET status='deleted', updated_at=?, "
+        "version=COALESCE(version,0)+1 "
         f"WHERE id IN ({placeholders}) AND status='active'",
         tuple([updated_at] + ids))
     db.log_asset_event("memory_l1", "expired", "delete", "system:retention",

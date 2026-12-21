@@ -104,6 +104,24 @@ class TestRetryableJudgement(unittest.TestCase):
         # ValueError（JSON 解析失败之类）不在判定表内 ⇒ 不重试。
         self.assertFalse(resilience.is_retryable(ValueError("bad json")))
 
+    def test_truncated_read_is_retryable_network(self):
+        """慢链路大响应被中途截断（IncompleteRead 等）必须算瞬时网络错。
+
+        判例：GitHub 项目页单页 550KB / 15s 超时频繁 IncompleteRead；旧判定
+        既不重试又计入熔断 ⇒ 一次截断把 star 与仓库列表整组打挂。
+        """
+        import http.client
+        for exc in (http.client.IncompleteRead(b"x"),
+                    http.client.RemoteDisconnected("remote"),
+                    ConnectionResetError("reset"),
+                    BrokenPipeError("pipe"),
+                    urllib.error.URLError(http.client.IncompleteRead(b"y"))):
+            self.assertTrue(resilience.is_retryable(exc), type(exc).__name__)
+            cls = resilience.classify_error(exc)
+            self.assertEqual(cls["kind"], "network", type(exc).__name__)
+            self.assertEqual(cls["retryable"], True)
+            self.assertEqual(cls["action"], "retry")
+
     def test_rate_limited_detection(self):
         self.assertTrue(resilience.is_rate_limited(http_error(429)))
         # GitHub 次级限流是 403/503 + `Retry-After` 头（不是 429，也不是正文文案 ——

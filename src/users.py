@@ -164,6 +164,12 @@ SESSION_COOKIE = "hub_session"
 SESSION_TTL_S = 7 * 24 * 3600
 
 
+def session_cookie_kwargs(request) -> dict:
+    """会话 Cookie 属性（CSRF 最低门槛：HttpOnly + SameSite=Lax）。"""
+    return {"max_age": SESSION_TTL_S, "httponly": True, "samesite": "lax",
+            "path": "/", "secure": (request.url.scheme == "https")}
+
+
 def issue_session(user_row: dict, scopes=None) -> str:
     """签发一个浏览器会话：随机串只进 Cookie，DB 只存 sha256（同 token 存储纪律）。
     cred_type 复用 user_credentials 表，name 前缀 session- 便于改密时整批吊销。
@@ -418,8 +424,7 @@ async def login(body: LoginIn, request: Request):
     from starlette.responses import JSONResponse
     resp = JSONResponse({"ok": True, "username": body.username,
                          "is_admin": bool(rows[0]["is_admin"]), "user_perms": perms})
-    resp.set_cookie(SESSION_COOKIE, tok, max_age=SESSION_TTL_S, httponly=True,
-                    samesite="lax", path="/", secure=(request.url.scheme == "https"))
+    resp.set_cookie(SESSION_COOKIE, tok, **session_cookie_kwargs(request))
     _db.log_asset_event("user", body.username, "update", "user:" + body.username,
                         {"detail": "login ok; session cookie issued"})
     return resp

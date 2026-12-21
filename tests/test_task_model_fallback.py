@@ -189,6 +189,9 @@ class TestRetrySchedulesModelFallback(unittest.TestCase):
                            return_value={"t1": ["good/model"],
                                          "t2": ["bad/model", "good/model"]}), \
                 mock.patch.object(db, "execute") as ex, \
+                mock.patch.object(db, "query", side_effect=lambda sql, params=(): (
+                    [] if "FROM task_run_budgets" in sql
+                    else [{"status": "running"}])), \
                 mock.patch.object(db, "log_profile_event"):
             ok = tiers._schedule_exec_retry(
                 "run1", self.row, "unknown model: bad/model", "executor_claimed_failure",
@@ -209,6 +212,9 @@ class TestRetrySchedulesModelFallback(unittest.TestCase):
                            return_value={"t1": ["raccoon/good"],
                                          "t2": ["dumate/bad", "raccoon/good"]}), \
                 mock.patch.object(db, "execute") as ex, \
+                mock.patch.object(db, "query", side_effect=lambda sql, params=(): (
+                    [] if "FROM task_run_budgets" in sql
+                    else [{"status": "running"}])), \
                 mock.patch.object(db, "log_profile_event") as logev:
             ok = tiers._schedule_exec_retry(
                 "run1", row, "RATE_LIMIT 429: All target providers failed",

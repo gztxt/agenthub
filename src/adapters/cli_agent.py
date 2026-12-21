@@ -95,6 +95,19 @@ def _argv_cursor(p: str, m: Optional[str], x: List[str] = ()) -> List[str]:
     return ["-p", p] + list(x) + (["--model", m] if m else [])
 
 
+# T3-03 分阶段接入：未进派发池的两家先用显式 staged 规格。
+# OpenClaw 本机 2026-07-11 已下线（无二进制），OpenCode 已安装但直接塞进
+# SPECS 会让 registry.dispatchable_ids() 立刻多出它 ⇒ 改变既有调度行为。
+# 故只在 STAGED_SPECS 登记，经 staged_adapter() 显式构造，不进 build_adapters()。
+def _argv_openclaw(p: str, m: Optional[str], x: List[str] = ()) -> List[str]:
+    return ["agent", "--message", p] + list(x) + (["--model", m] if m else [])
+
+
+def _argv_opencode(p: str, m: Optional[str], x: List[str] = ()) -> List[str]:
+    # 2026-12-20 本机 `opencode run --help`：-m/--model provider/model
+    return ["run"] + list(x) + (["-m", m] if m else []) + [p]
+
+
 # ── 输出清洗 ─────────────────────────────────────────────────────────
 
 _PI_BANNER = re.compile(
@@ -318,6 +331,20 @@ SPECS: Dict[str, Dict[str, Any]] = {
                "label": "Cursor Agent（-p）"},
 }
 
+#: T3-03 分阶段接适配器的验收顺序：Claude / Hermes / OpenClaw 优先，
+#: 再 Codex / OpenCode / Pi。前 4 家已在 SPECS（照常走既有派发池）。
+STAGING_ORDER = ("claude-code", "hermes", "openclaw", "codex", "opencode", "pi")
+
+#: 仅显式接入的暂存规格：不注册进 registry ⇒ 不改变 dispatchable_ids()。
+STAGED_SPECS: Dict[str, Dict[str, Any]] = {
+    "openclaw": {"bin": "openclaw", "argv": _argv_openclaw, "clean": _clean_text,
+                 "model_path": None, "label": "OpenClaw（agent --message，待验证）",
+                 "staged": True},
+    "opencode": {"bin": "opencode", "argv": _argv_opencode, "clean": _clean_text,
+                 "model_path": "ccr", "label": "OpenCode（run，待验证）",
+                 "staged": True},
+}
+
 #: 默认工作目录：与终端入口/交接口令一致（这些 CLI 都以 cwd 为工作根）
 DEFAULT_CWD = "/fs/1000/ftp/技术文档"
 
@@ -334,10 +361,14 @@ def _yolo_enabled() -> bool:
     return os.getenv("TASK_CLI_YOLO", "1").strip().lower() not in _YOLO_OFF
 
 
-def _approve_flags(agent_id: str) -> List[str]:
+def _approve_flags_for_spec(spec: Dict[str, Any]) -> List[str]:
     if not _yolo_enabled():
         return []
-    return list(SPECS[agent_id].get("approve") or ())
+    return list(spec.get("approve") or ())
+
+
+def _approve_flags(agent_id: str) -> List[str]:
+    return _approve_flags_for_spec(SPECS[agent_id])
 
 
 _NEEDS_APPROVAL = re.compile(
@@ -413,6 +444,128 @@ def _pgid_of(pid: int) -> int:
         return pid
 
 
+# ── T2-06：取消/超时的精确进程组清理（SIGTERM → 宽限 → SIGKILL）──────────────
+# 本机禁 `pkill -f` / `killall`：只对**已知 pgid**（start_new_session 建的组）
+# 或 `_LIVE` 里精确 tag 匹配到的条目发信号，绝不按命令行匹配。
+
+
+def _pgid_alive(pgid: int, proc_root: str = "/proc") -> bool:
+    """进程组里是否还有非僵尸进程。只读 /proc 的 pgrp/state 列。"""
+    if not pgid or pgid <= 1:
+        return False
+    found = False
+    scanned = False
+    try:
+        names = os.listdir(proc_root)
+        scanned = True
+    except OSError:
+        names = []
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat"), "r") as fh:
+                fields = fh.read().rsplit(")", 1)[1].split()
+            state, pgrp = fields[0], int(fields[2])
+        except Exception:  # noqa: BLE001 — 进程在枚举期间消失是常态
+            continue
+        if pgrp != pgid:
+            continue
+        found = True
+        if state != "Z":
+            return True
+    if found:
+        return False  # 只剩僵尸：等父进程 wait 回收，不算「活着」
+    if scanned:
+        return False
+    # /proc 不可读时退回 killpg(0)（保守：可能把僵尸当活着）
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _signal_pgid(pgid: int, sig: int) -> bool:
+    """对精确 pgid 发信号；拒绝对自身进程组与 pid<=1 发信号。"""
+    if not pgid or pgid <= 1 or pgid == os.getpgrp() or pgid == os.getpid():
+        return False
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def terminate_pgid(pgid: int, grace_s: float = 1.0) -> dict:
+    """先 SIGTERM，宽限后仍活 ⇒ SIGKILL（精确 pgid）。返回处置记录。"""
+    out = {"pgid": int(pgid or 0), "term": False, "kill": False, "alive": False}
+    if not pgid or pgid <= 1 or pgid == os.getpgrp():
+        return out
+    if not _pgid_alive(pgid):
+        return out
+    out["term"] = _signal_pgid(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + max(0.05, float(grace_s))
+    while time.monotonic() < deadline:
+        if not _pgid_alive(pgid):
+            return out
+        await asyncio.sleep(0.05)
+    if _pgid_alive(pgid):
+        out["kill"] = _signal_pgid(pgid, signal.SIGKILL)
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and _pgid_alive(pgid):
+            await asyncio.sleep(0.05)
+    out["alive"] = _pgid_alive(pgid)
+    return out
+
+
+def _live_match(tag: str = "", prefix: str = "") -> list:
+    out = []
+    for v in list(_LIVE.values()):
+        t = str(v.get("tag") or "")
+        if tag and t == tag:
+            out.append(dict(v))
+        elif prefix and not tag and t.startswith(prefix):
+            out.append(dict(v))
+    return out
+
+
+async def terminate_tag(tag: str = "", prefix: str = "",
+                        grace_s: float = 0.5) -> list:
+    """按 `_LIVE` 登记表里**精确 tag**（或 run 前缀 `task-<run>-`）收进程组。
+
+    只处理本进程登记过的 pid（自建临时进程/本服务派出的 CLI），不发命令名匹配。
+    返回每个进程组的 `terminate_pgid` 处置记录。
+    """
+    entries = _live_match(tag=tag, prefix=prefix)
+    results = []
+    for e in entries:
+        pid = int(e.get("pid") or 0)
+        if not pid or pid == os.getpid():
+            continue
+        pgid = _pgid_of(pid)
+        res = await terminate_pgid(pgid, grace_s=grace_s)
+        results.append(res)
+        _LIVE.pop(pid, None)
+    return results
+
+
+async def _await_proc_term(proc, grace_s: float = 2.0) -> dict:
+    """取消/超时收尾：SIGTERM 进程组 → 宽限 → 仍活则 SIGKILL → wait 回收。"""
+    res = await terminate_pgid(_pgid_of(proc.pid), grace_s=grace_s)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=max(1.0, grace_s + 1.0))
+    except Exception:  # noqa: BLE001 — 已判死，等回收失败不改变结论
+        pass
+    return res
+
+
 def reap_orphans(parent_pid: int, min_age_s: float = REAP_MIN_AGE_S,
                  proc_root: str = "/proc") -> list:
     """杀掉 `parent_pid` 名下的**孤儿**子进程组，返回被杀的 pid 列表。
@@ -479,10 +632,17 @@ def kill_all_live() -> list:
 class CliAgentAdapter(BaseAdapter):
     """按 SPECS 把一个 agent id 变成一次无头 CLI 调用。"""
 
-    def __init__(self, config, agent_id: str):
+    # 统一契约（T3-01）：CLI 一次性执行 → execute/stream/cancel 支持；
+    # 模型域在各 CLI 自身、无 hub 侧会话、无独立用量查询 → 其余沿用显式 unsupported。
+    _CONTRACT_SUPPORTED = frozenset({
+        "discover", "health", "capabilities",
+        "execute", "stream", "cancel",
+    })
+
+    def __init__(self, config, agent_id: str, spec: Optional[Dict[str, Any]] = None):
         super().__init__(config)
         self.agent_id = agent_id
-        self.spec = SPECS[agent_id]
+        self.spec = spec if spec is not None else SPECS[agent_id]
         self.display_name = self.spec.get("label") or agent_id
         self._bin: Optional[str] = None
 
@@ -585,7 +745,7 @@ class CliAgentAdapter(BaseAdapter):
 
         used_model = self.resolve_model(model)
         argv = [self.bin_path()] + self.spec["argv"](prompt, used_model,
-                                                     _approve_flags(self.agent_id))
+                                                     _approve_flags_for_spec(self.spec))
         # 成本精确归因：调用方（_chat_dispatch）按需注入 env/argv；argv 只带变量名。
         cost_argv = list(kwargs.get("cost_argv") or [])
         if cost_argv:
@@ -622,10 +782,9 @@ class CliAgentAdapter(BaseAdapter):
             # 2026-11-21：心跳判死 / 外层 wait_for 超时都会 cancel 到这里。旧实现只接
             # Exception ⇒ CancelledError 静默穿过，子进程组继续跑，而重试又起一份：
             # 同一子任务两个进程并发改同一文件（实测 43 分钟孤儿）。必须杀组再上抛。
-            _kill_group(proc)
             unregister_process(proc)
             try:
-                await asyncio.wait_for(proc.wait(), timeout=5)
+                await _await_proc_term(proc, grace_s=2.0)
             except Exception:  # noqa: BLE001 — 已判死，等回收失败不改变结论
                 pass
             raise
@@ -633,7 +792,7 @@ class CliAgentAdapter(BaseAdapter):
             _kill_group(proc)
             unregister_process(proc)
             try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
+                await _await_proc_term(proc, grace_s=3.0)
             except Exception:  # noqa: BLE001
                 pass
             leaks: list = []
@@ -751,7 +910,7 @@ class CliAgentAdapter(BaseAdapter):
         prompt = self._build_prompt(message, history)
         used_model = self.resolve_model(model)
         argv = [self.bin_path()] + self.spec["argv"](prompt, used_model,
-                                                     _approve_flags(self.agent_id))
+                                                     _approve_flags_for_spec(self.spec))
         cost_argv = list(kwargs.get("cost_argv") or [])
         if cost_argv:
             argv = argv[:-1] + cost_argv + argv[-1:]
@@ -838,8 +997,14 @@ class CliAgentAdapter(BaseAdapter):
             if timed_out:
                 _kill_group(proc)
         finally:
+            # T2-06：上游 CancelledError / 超时 / 中断走到这里时进程可能还活着。
+            # 旧写法 wait(10) 空等 10 秒才 SIGTERM、且从不升级 SIGKILL；改为
+            # 精确 pgid SIGTERM→宽限→SIGKILL 并 wait 回收。
             try:
-                await asyncio.wait_for(proc.wait(), timeout=10)
+                if proc.returncode is None:
+                    await _await_proc_term(proc, grace_s=2.0)
+                else:
+                    await asyncio.wait_for(proc.wait(), timeout=10)
             except Exception:  # noqa: BLE001
                 _kill_group(proc)
             try:
@@ -902,3 +1067,63 @@ class CliAgentAdapter(BaseAdapter):
         ok, why = self.available()
         return {"status": "ok" if ok else "error", "agent": self.agent_id,
                 "binary": self.bin_path(), "reason": why or None}
+
+    # --- 统一 Adapter 契约（T3-01） ------------------------------------
+
+    async def discover(self) -> Dict[str, Any]:
+        out = await super().discover()
+        ok, why = self.available()
+        out.update({
+            "kind": "cli",
+            "display_name": self.display_name,
+            "binary": self.bin_path(),
+            "available": bool(ok),
+            "unavailable_reason": why or None,
+        })
+        return out
+
+    async def execute(self, message: str, session_id: Optional[str] = None,
+                      model: Optional[str] = None, history: Optional[list] = None,
+                      cwd: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+        result = await self.chat(message, session_id=session_id, model=model,
+                                 history=history, cwd=cwd, **kwargs)
+        return self._execute_result(result)
+
+    async def stream(self, message: str, session_id: Optional[str] = None,
+                     model: Optional[str] = None, history: Optional[list] = None,
+                     cwd: Optional[str] = None, **kwargs) -> AsyncIterator[dict]:
+        async for ev in self.chat_events(message, session_id=session_id, model=model,
+                                         history=history, cwd=cwd, **kwargs):
+            yield ev
+
+    async def cancel(self, run_id: Optional[str] = None,
+                     session_id: Optional[str] = None, tag: Optional[str] = None,
+                     **kwargs: Any) -> Dict[str, Any]:
+        """取消正在执行的 CLI 运行。
+
+        tag 给定：按 tag 精确收进程组（terminate_tag）。
+        否则按 run_id/session_id 查活跃运行，调用其登记的 interrupt 回调。
+        找不到运行或没有 interrupt 时如实返回 error，不假装已取消。
+        """
+        if tag:
+            results = await terminate_tag(tag=tag)
+            return self._contract_result(
+                "cancel", cancelled=bool(results), results=results)
+        run = events.find_run(self.agent_id, sid=session_id, run_id=run_id)
+        if not run:
+            return self._contract_result(
+                "cancel", ok=False, status="error", error="run_not_found")
+        fn = run.get("interrupt")
+        if not callable(fn):
+            return self._contract_result(
+                "cancel", ok=False, status="error", error="interrupt_unavailable")
+        fn()
+        return self._contract_result(
+            "cancel", cancelled=True, run_id=run.get("run_id"))
+
+
+def staged_adapter(config, agent_id: str) -> CliAgentAdapter:
+    """T3-03：按 STAGED_SPECS 显式构造适配器；不在派发池里。"""
+    if agent_id not in STAGED_SPECS:
+        raise KeyError(agent_id)
+    return CliAgentAdapter(config, agent_id, spec=STAGED_SPECS[agent_id])

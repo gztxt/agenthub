@@ -37,9 +37,30 @@ _ENFORCE_ERR_LOCK = threading.Lock()
 
 
 def enforce_error_count() -> int:
-    """enforce 判定异常累计次数（fail-open 放行但计次，供 healthx 判 degraded）。"""
+    """enforce 判定异常累计次数（供 healthx 判 degraded）。"""
     with _ENFORCE_ERR_LOCK:
         return int(sum(_ENFORCE_ERRS.values()))
+
+# ── T1-04 关键端点 fail-closed ────────────────────────────────────────────
+# 判定异常时，普通写端点仍 fail-open（观测期不许因新逻辑把合法请求打成 500）；
+# 关键端点（关机/重启、用户与凭据、审批票、全局配置、MCP 外呼）改为拒绝。
+# 回滚开关：HUB_AUTHZ_FAILCLOSED=0/false/off/no ⇒ 全部退回 fail-open。
+_CRITICAL_PREFIXES: Tuple[str, ...] = (
+    "/api/system/",
+    "/api/users/",
+    "/api/approvals/",
+    "/api/settings/",
+    "/mcp/",
+)
+
+
+def fail_closed_enabled() -> bool:
+    return os.getenv("HUB_AUTHZ_FAILCLOSED", "1").strip().lower() not in (
+        "0", "false", "off", "no")
+
+
+def is_critical_path(path: str) -> bool:
+    return any(str(path).startswith(p) for p in _CRITICAL_PREFIXES)
 
 WRITE_METHODS: Tuple[str, ...] = ("POST", "PUT", "PATCH", "DELETE")
 
@@ -316,7 +337,8 @@ async def write_gate(request, call_next):
     api_rate_limit 执行：被拒的请求不该占用限流预算，也不该走到 handler 产生副作用。
 
     P1-2 在「凭据已过」之后再加一态：`allow` 但落在 ASK 面 ⇒ 回 202 + 预览，**不执行**；
-    带有效一次性票据才放行（Commit）。ASK 面默认空（`HUB_ASK_PREFIXES`）⇒ 零行为变化。
+    带有效一次性票据（且参数摘要一致）才放行（Commit）。ASK 面 = 内置高危类别
+    （默认开，`HUB_ASK_HIGH_RISK=0` 关）+ `HUB_ASK_PREFIXES` 自定义前缀。
     """
     method = request.method
     path = request.url.path
@@ -352,9 +374,11 @@ async def write_gate(request, call_next):
             except Exception:  # noqa: BLE001 —— 观测面失败绝不打断业务
                 _tag, _need, _why = "error", None, "干跑解析异常"
             _dry_log(_tag, _need, method, path, _why)
-            # P0-3 enforce（默认关）：HUB_AUTHZ_ENFORCE=1 才生效，且只强制 22 条
-            # 副作用端点；其余 75 条写端点保持登录即放行。判定异常一律 fail-open
-            # （观测期不许因新逻辑把合法写请求打成 500）。
+            # P0-3 enforce（默认关）：HUB_AUTHZ_ENFORCE=1 才生效；强制范围为
+            # authz.enforce_verdict 的声明命中（粗/细 scope 任一命中即放行），
+            # 未声明 unscoped 端点仍放行。判定异常：关键端点 fail-closed（T1-04，
+            # 回滚开关 HUB_AUTHZ_FAILCLOSED=0），其余 fail-open 并计次暴露 healthx。
+            _enabled = False
             try:
                 import os as _os
                 import authz as _authz_e
@@ -370,8 +394,15 @@ async def write_gate(request, call_next):
                 else:
                     _ok, _etag, _eneed, _ewhy = True, "read", None, "读方法不受 scope 约束"
             except Exception as _exc:  # noqa: BLE001
-                _ok, _etag, _eneed, _ewhy = True, "error", None, "enforce 判定异常（fail-open）"
-                # T-04：放行不变，只增加可观测——计数 + 结构化审计（无异常正文）。
+                # T1-04 分阶段：enforce 开启且关键端点且未回滚 ⇒ fail-closed；
+                # 其余情况保持 fail-open（只计数 + 审计）。
+                _fc = bool(_enabled and fail_closed_enabled() and is_critical_path(path))
+                if _fc:
+                    _ok, _etag, _eneed, _ewhy = False, "error_failclosed", None, \
+                        "enforce 判定异常（关键端点 fail-closed）"
+                else:
+                    _ok, _etag, _eneed, _ewhy = True, "error", None, "enforce 判定异常（fail-open）"
+                # 只计次 + 结构化审计（无异常正文，避免凭据/路径参数泄露）。
                 with _ENFORCE_ERR_LOCK:
                     _ENFORCE_ERRS[type(_exc).__name__] += 1
                 try:
@@ -383,27 +414,39 @@ async def write_gate(request, call_next):
                             "path": path,
                             "actor": actor,
                             "exc_type": type(_exc).__name__,
+                            "fail_closed": _fc,
                         },
                     )
                 except Exception:  # noqa: BLE001 —— 审计面失败绝不打断业务
                     pass
             if not _ok:
+                if _etag == "error_failclosed":
+                    print(f"[writegate][enforce] 503 {method} {path} —— {_ewhy}")
+                    return JSONResponse({"detail": "鉴权判定异常，关键端点已拒绝（fail-closed）",
+                                         "tag": "error_failclosed"}, status_code=503)
                 print(f"[writegate][enforce] 403 need={_eneed} {method} {path} —— {_ewhy}")
                 return JSONResponse({"detail": "该会话没有此操作的 scope 授权",
                                      "required_scope": _eneed}, status_code=403)
-            ask = approvals.ask_reason(path)
+            ask = approvals.ask_reason(path, method)
             if ask:
                 aid, tk = approvals.split_header(approval_header(request.headers.raw))
-                ok, why = approvals.verify_and_consume(aid, tk, method, path, actor)
+                raw = await read_body_raw(request)
+                phash = approvals.params_digest(request.url.query, raw)
+                ok, why = approvals.verify_and_consume(
+                    aid, tk, method, path, actor, params_hash=phash)
                 if not ok:
-                    # ⚠ 只在这一支读 body：此处立刻 return，不会把下游的 receive 抽干。
-                    snippet, total = await read_body_preview(request)
+                    snippet = raw[:8192].decode("utf-8", "replace")
                     preview = approvals.build_preview(method, path, actor,
-                                                      request.url.query, snippet, total)
-                    rec = approvals.create(method, path, actor, ask, preview)
+                                                      request.url.query, snippet, len(raw))
+                    rec = approvals.create(method, path, actor, ask, preview,
+                                           params_hash=phash)
                     print(f"[writegate] 202：{method} {path} ASK（{why}）审批 id={rec['id']}")
                     return JSONResponse({"detail": ask, "requires_approval": True,
                                          "approval": rec, "why": why}, status_code=202)
+                # 票据已在中间件校验并消费：给下游 handler 留可核验的凭证标记，
+                # 免得 handler 二次 verify_and_consume 撞「已消费」或绕开票据。
+                request.state.approval_consumed = {
+                    "id": aid, "method": method, "path": path, "actor": actor}
         # 身份注入：Cookie/Basic 已解析出 ureq ⇒ 直接用；exempt 面（自带口令的
         # 设置端点）没有会话身份，但仍要记 state.user 供审计读（admin 语义）。
         try:
@@ -433,15 +476,17 @@ def approval_header(headers: Iterable[Tuple[bytes, bytes]]) -> str:
     return ""
 
 
-async def read_body_preview(request, cap: int = 8192) -> Tuple[str, int]:
-    """读一段正文做预览，返回 (截断后的文本, **原始字节数**)。
-
-    ⚠ **只能用在「读完整即 return」的分支里**（本闸门的 ASK 分支正是如此）：
-    在 BaseHTTPMiddleware 里 `await request.body()` 会把 receive 抽干，
-    若随后还调 `call_next`，下游 handler 读 body 会挂死。
-    """
+async def read_body_raw(request) -> bytes:
+    """读原始 body。Starlette 的 Request.body() 会缓存到 `_body`，
+    BaseHTTPMiddleware 的 `_CachedRequest` 会用缓存重放给下游 handler，
+    因此 ASK 面先读 body 再 `call_next` 不会抽干 receive。"""
     try:
-        raw = await request.body()
+        return await request.body()
     except Exception:  # noqa: BLE001
-        return "", 0
+        return b""
+
+
+async def read_body_preview(request, cap: int = 8192) -> Tuple[str, int]:
+    """读一段正文做预览，返回 (截断后的文本, **原始字节数**)。"""
+    raw = await read_body_raw(request)
     return raw[:cap].decode("utf-8", "replace"), len(raw)

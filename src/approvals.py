@@ -32,9 +32,10 @@ L0 纯函数测试原路径），未显式设开关且 `HUB_TEST_MODE` 已开时
 ticket **只存 sha256 哈希**（`ticket_hash`），明文只在
 approve 回包出现一次，不落库、不进 `public()` 视图。
 
-【为什么默认空集】ASK 是**新准入语义**。把既有路由默认改成「先审批」＝行为回归，
-撞「新能力不换旧默认」。故 `ASK_PREFIXES` 默认**空**，由 `HUB_ASK_PREFIXES`
-（逗号分隔的前缀）显式开启。默认下本模块对请求零影响。
+【ASK 面口径（T1-03 更新）】内置高危类别（删除数据 / 系统配置 / 安装工具 /
+GitHub push / 外部消息 / 生产变更）默认纳入审批，`HUB_ASK_HIGH_RISK=0` 可关闭；
+`HUB_ASK_PREFIXES`（逗号分隔前缀）继续可追加自定义面。票据绑定参数摘要
+（`params_hash` = sha256(query + NUL + raw body)），批准后换参数一律拒。
 
 本模块核心是纯函数 + 可注入时钟 ⇒ L0 可整层测（不起服务、不连网）。
 """
@@ -44,6 +45,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets as _secrets
 import threading
 import time
@@ -72,11 +74,78 @@ def configured_prefixes() -> Tuple[str, ...]:
                  (os.getenv("HUB_ASK_PREFIXES", "") or "").split(",") if p.strip())
 
 
-def ask_reason(path: str) -> Optional[str]:
-    """该路径是否落在 ASK 面内；是则返回理由（用于审计与回包）。"""
+# ── 高危操作分类（T1-03）─────────────────────────────────────────────
+#: 内置高危面默认开启；HUB_ASK_HIGH_RISK=0/false/off/no 可整体关闭（回退旧的
+#: 「仅 HUB_ASK_PREFIXES 生效」行为，供存量测试与紧急旁路使用）。
+_HIGH_RISK_OFF = ("0", "false", "off", "no")
+_HIGH_RISK_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
+    ("安装工具", re.compile(
+        r"^/(?:api/apps/[^/]+/(?:install|uninstall|update)|api/skill/(?:install|remove)"
+        r"|api/skill/store/(?:install|acquire)|mcp/install)$")),
+    ("GitHub push", re.compile(
+        r"^/api/(?:github|git)/(?:push|pr|merge|commit|release)(?:/|$)")),
+    ("外部消息", re.compile(
+        r"^/api/(?:notify|notifications|webhook|webhooks|broadcast)(?:/|$)"
+        r"|^/api/(?:messages?|email|sms|feishu|dingtalk|wecom)/send(?:/|$)")),
+    ("生产变更", re.compile(
+        r"^/api/system/(?:restart|shutdown|reboot)$"
+        r"|^/api/(?:deploy|release|publish|production)(?:/|$)"
+        r"|^/api/jobs(?:/|$)|^/api/resources/kill$")),
+    ("系统配置", re.compile(
+        r"^/api/(?:settings|prefs|system|users)(?:/|$)")),
+    ("记忆晋升", re.compile(r"^/api/memory/promote/m3(?:/|$)")),
+)
+
+
+def high_risk_enabled() -> bool:
+    raw = (os.getenv("HUB_ASK_HIGH_RISK") or "").strip().lower()
+    return raw not in _HIGH_RISK_OFF if raw else True
+
+
+def high_risk_category(path: str, method: str = "") -> Optional[str]:
+    """把写请求归入高危类别；不命中返回 None。DELETE 统一归「删除数据」。
+
+    只认写方法（POST/PUT/PATCH/DELETE）；显式 GET/HEAD/OPTIONS 一律 None ——
+    write_gate 对所有请求都会调 ask_reason，若不判方法，GET /api/settings 也会
+    被误打成 202。method 为空视为纯分类探针。
+    """
+    m = (method or "").upper()
+    if m and m not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    for cat, pat in _HIGH_RISK_PATTERNS:
+        if pat.search(path or ""):
+            return cat
+    if m == "DELETE":
+        return "删除数据"
+    return None
+
+
+def params_digest(query: str = "", body: Any = b"") -> str:
+    """请求参数摘要：绑定 query + 原始 body，防止批准后被换参数/换载荷。"""
+    if isinstance(body, str):
+        raw = body.encode("utf-8")
+    elif isinstance(body, (bytes, bytearray, memoryview)):
+        raw = bytes(body)
+    elif body is None:
+        raw = b""
+    else:
+        raw = str(body).encode("utf-8")
+    h = hashlib.sha256()
+    h.update((query or "").encode("utf-8"))
+    h.update(b"\x00")
+    h.update(raw)
+    return h.hexdigest()
+
+
+def ask_reason(path: str, method: str = "") -> Optional[str]:
+    """该请求是否落在 ASK 面内；是则返回理由（用于审计与回包）。"""
     for p in configured_prefixes():
         if path.startswith(p):
             return "写入面受 ASK 管控（HUB_ASK_PREFIXES 命中 %s）：需先预览并批准" % p
+    if high_risk_enabled():
+        cat = high_risk_category(path, method)
+        if cat:
+            return "高危操作（%s）受审批管控：需先预览并批准" % cat
     return None
 
 
@@ -143,13 +212,15 @@ CREATE TABLE IF NOT EXISTS approvals_task (
     by TEXT,
     created_at REAL NOT NULL,
     decided_at REAL,
-    consumed_at REAL
+    consumed_at REAL,
+    params_hash TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_appr_state_created ON approvals_task(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_appr_created ON approvals_task(created_at);
 """
 _AT_COLS = ("id", "method", "path", "actor", "reason", "preview_json", "link_json",
-            "state", "ticket_hash", "by", "created_at", "decided_at", "consumed_at")
+            "state", "ticket_hash", "by", "created_at", "decided_at", "consumed_at",
+            "params_hash")
 
 
 def _store_mode() -> str:
@@ -188,17 +259,30 @@ def prune(now: Optional[float] = None) -> None:
     _db.execute("DELETE FROM approvals_task WHERE created_at < ?", (t - TTL_S,))
 
 
+def _ensure_params_hash_col() -> None:
+    """存量库迁移：旧 approvals_task 无 params_hash 列时补列（默认空串）。"""
+    try:
+        cols = {str(r.get("name")) for r in _db.query("PRAGMA table_info(approvals_task)")}
+        if cols and "params_hash" not in cols:
+            _db.execute(
+                "ALTER TABLE approvals_task ADD COLUMN params_hash TEXT NOT NULL DEFAULT ''")
+    except Exception:  # noqa: BLE001 — 并发迁移撞列等不阻断请求
+        pass
+
+
 def ensure_schema(now: Optional[float] = None) -> bool:
     """启动期建表 + 过期清理。db 未开/ memory 模式返回 False（不抛，保启动不挂）。"""
     if not _use_sqlite():
         return False
     _db.execute_script(_STORE_TABLE_SQL)
+    _ensure_params_hash_col()
     prune(now)
     return True
 
 
 def _ensure_sqlite(now: Optional[float] = None) -> None:
     _db.execute_script(_STORE_TABLE_SQL)
+    _ensure_params_hash_col()
     prune(now)
 
 
@@ -215,7 +299,8 @@ def _row_to_rec(row: Dict[str, Any]) -> Dict[str, Any]:
             "state": row["state"], "ticket": None, "ticket_hash": row.get("ticket_hash"),
             "by": row.get("by"), "created_at": float(row["created_at"]),
             "decided_at": (float(row["decided_at"]) if row.get("decided_at") is not None else None),
-            "consumed_at": (float(row["consumed_at"]) if row.get("consumed_at") is not None else None)}
+            "consumed_at": (float(row["consumed_at"]) if row.get("consumed_at") is not None else None),
+            "params_hash": str(row.get("params_hash") or "")}
 
 
 def _fetch_sqlite(aid: str) -> Optional[Dict[str, Any]]:
@@ -245,7 +330,7 @@ def _gc(now: Optional[float] = None) -> None:
 
 def create(method: str, path: str, actor: str, reason: str,
            preview: Optional[Dict[str, Any]] = None, now: Optional[float] = None,
-           ctx: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+           ctx: Optional[Dict[str, str]] = None, params_hash: str = "") -> Dict[str, Any]:
     """建一条 pending 审批。返回**对外可见**的记录（**绝不含 ticket**）。
 
     P3（2026-12-08）：新增 `ctx` —— 把「这条审批是谁发起的」带上，供面板按
@@ -275,10 +360,11 @@ def create(method: str, path: str, actor: str, reason: str,
         aid0 = _secrets.token_urlsafe(12)
         _db.execute(
             "INSERT INTO approvals_task(id,method,path,actor,reason,preview_json,link_json,"
-            "state,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            "state,created_at,params_hash) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (aid0, method.upper(), path, actor, reason,
              json.dumps(preview or {}, ensure_ascii=False, default=str),
-             json.dumps(link0, ensure_ascii=False, default=str), "pending", float(t)))
+             json.dumps(link0, ensure_ascii=False, default=str), "pending", float(t),
+             str(params_hash or "")))
         return _public(_fetch_sqlite(aid0))
     aid = _secrets.token_urlsafe(12)
     link = {k: str(v) for k, v in (ctx or {}).items() if v}
@@ -292,7 +378,8 @@ def create(method: str, path: str, actor: str, reason: str,
         _store[aid] = {"id": aid, "method": method.upper(), "path": path, "actor": actor,
                        "reason": reason, "preview": preview or {}, "link": link,
                        "state": "pending", "ticket": None, "by": None,
-                       "created_at": t, "decided_at": None, "consumed_at": None}
+                       "created_at": t, "decided_at": None, "consumed_at": None,
+                       "params_hash": str(params_hash or "")}
         return public(aid)
 
 
@@ -405,15 +492,18 @@ def deny(aid: str, reason: str = "", by: str = "user", now: Optional[float] = No
 
 
 def verify_and_consume(aid: str, ticket: str, method: str, path: str, actor: str,
-                       now: Optional[float] = None) -> Tuple[bool, str]:
+                       now: Optional[float] = None,
+                       params_hash: Optional[str] = None) -> Tuple[bool, str]:
     """校验并**消费**票据（单次）。返回 (是否放行, 原因)。
 
-    五道闸缺一不可：
+    六道闸缺一不可：
       1. 审批存在且 state=approved；
       2. ticket 恒定时间比较（`compare_digest`）；
       3. TTL 内；
       4. **绑定三元组** (method, path, actor) 逐一相等 —— 票据不可挪用到别的路径/他人；
-      5. 未被消费过（消费即置 consumed）。
+      5. **绑定参数摘要**（审批创建时带 params_hash 才强制；旧记录无摘要且调用方
+         未传摘要时保持兼容，传了则拒）；
+      6. 未被消费过（消费即置 consumed）。
     """
     t = _now() if now is None else now
     if _use_sqlite():
@@ -434,6 +524,11 @@ def verify_and_consume(aid: str, ticket: str, method: str, path: str, actor: str
             return False, "票据绑定的动作不符（%s %s）" % (rec0["method"], rec0["path"])
         if rec0["actor"] != actor:
             return False, "票据绑定的身份不符"
+        stored_ph = str(rec0.get("params_hash") or "")
+        if stored_ph or params_hash is not None:
+            if (not stored_ph or params_hash is None
+                    or not _secrets.compare_digest(stored_ph, str(params_hash))):
+                return False, "票据绑定的参数不符"
         # 单次消费靠条件 UPDATE 原子完成：并发双消费只有一个 rowcount=1。
         n = _db.execute(
             "UPDATE approvals_task SET state='consumed',consumed_at=? "
@@ -458,6 +553,11 @@ def verify_and_consume(aid: str, ticket: str, method: str, path: str, actor: str
             return False, "票据绑定的动作不符（%s %s）" % (rec["method"], rec["path"])
         if rec["actor"] != actor:
             return False, "票据绑定的身份不符"
+        stored_ph = str(rec.get("params_hash") or "")
+        if stored_ph or params_hash is not None:
+            if (not stored_ph or params_hash is None
+                    or not _secrets.compare_digest(stored_ph, str(params_hash))):
+                return False, "票据绑定的参数不符"
         rec["state"] = "consumed"
         rec["consumed_at"] = t
         return True, "已批准"

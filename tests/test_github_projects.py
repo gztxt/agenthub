@@ -294,9 +294,21 @@ class TestCloneGuard(unittest.TestCase):
         self.tmp = _mktmp("ghclone-")
         self.base = self.tmp / "clones"
         self.base.mkdir()
+        # 夹具自隔离：真实 .env 现在会带 GITHUB_CLONE_BASE（设置页回写），
+        # 它按「DB→env→模块常量」优先于 gp.CLONE_BASE，不摘掉会把克隆
+        # 落到真实技术文档目录（test_token_fixture_hygiene 正是守这条）。
+        self._env_clean = mock.patch.dict(os.environ, {}, clear=False)
+        self._env_clean.start()
+        for k in ("GITHUB_API_BASE", "GITHUB_HOST", "GITHUB_OWNER",
+                  "GITHUB_CLONE_BASE", "GITHUB_TOKEN"):
+            os.environ.pop(k, None)
+        self.addCleanup(self._env_clean.stop)
         self._saved = (gp.CLONE_BASE, lp.ROOTS, gp._cache["repos"], gp._cache["at"],
                        dict(gp._cache.get("by") or {}))
         gp.CLONE_BASE = str(self.base)
+        self._p_clone_base = mock.patch.object(gp, "clone_base", lambda: str(self.base))
+        self._p_clone_base.start()
+        self.addCleanup(self._p_clone_base.stop)
         lp.ROOTS = []
         # v0.13.197：白名单来自「该源的远端清单」。固定一个源 + 预置该源缓存，
         # 让克隆闸门的用例仍然零网络、零 DB 依赖。
@@ -638,6 +650,112 @@ class TestStarHideQuartet(unittest.TestCase):
     def test_panel_title_removed(self):
         gh_panel = self._panel()
         self.assertNotIn("<h3>", gh_panel, "GitHub 面板不应再有 <h3> 大标题")
+
+
+class TestGithubFetchGzip(unittest.TestCase):
+    """拉取修复（v0.13.254）：gzip 压缩 + 更大超时 + Link 末页解析。
+
+    根因：GitHub API 未压缩单页 ~550KB，本机慢链路 ~15KB/s 要 13-15s，
+    旧 15s 超时频繁 IncompleteRead ⇒ star 失败连带仓库列表整组丢失。"""
+
+    class _Resp:
+        def __init__(self, body, headers=None):
+            self._body = body
+            self.headers = headers or {}
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def test_parse_link_last(self):
+        self.assertEqual(gp._parse_link_last(
+            '<https://api.github.com/x?page=2>; rel="next", '
+            '<https://api.github.com/x?page=4>; rel="last"'), 4)
+        self.assertEqual(gp._parse_link_last('<https://api.github.com/x?page=2>; rel="next"'), 0)
+        self.assertEqual(gp._parse_link_last(''), 0)
+
+    def test_gzip_response_decompressed_and_headers_sent(self):
+        import gzip as _gzip
+        payload = [{"full_name": "gztxt/agenthub"}]
+        body = _gzip.compress(json.dumps(payload).encode("utf-8"))
+        link = ('<https://api.github.com/user/repos?page=2>; rel="next", '
+                '<https://api.github.com/user/repos?page=3>; rel="last"')
+        seen = {}
+
+        class _Resp(self._Resp):
+            pass
+
+        def fake_urlopen(req, timeout=None):
+            seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+            seen["timeout"] = timeout
+            return _Resp(body, {"Content-Encoding": "gzip", "Link": link})
+
+        with mock.patch.object(gp.urllib.request, "urlopen", fake_urlopen):
+            items, last = gp._fetch_page_parts(
+                "https://api.github.com/user/repos?sort=pushed", "tok")
+        self.assertEqual(items, payload, "gzip 响应必须解压成 JSON 列表")
+        self.assertEqual(last, 3)
+        self.assertEqual(seen["headers"].get("accept-encoding"), "gzip")
+        self.assertEqual(seen["timeout"], gp.GH_HTTP_TIMEOUT_S)
+
+
+class TestGithubPagesParallel(unittest.TestCase):
+    """分页：Link 给出末页 ⇒ 第 1 页之后并行拉（慢链路上 4 页串行 17s→4.8s）。"""
+
+    def setUp(self):
+        gp._REQ_MEMO.clear()
+        gp._REQ_LOCKS.clear()
+        gp.resilience.instance.reset()
+
+        def _cleanup():
+            gp._REQ_MEMO.clear()
+            gp._REQ_LOCKS.clear()
+            gp.resilience.instance.reset()
+        self.addCleanup(_cleanup)
+
+    def test_parallel_pages_and_order(self):
+        seen = []
+        lock = __import__("threading").Lock()
+
+        def fake_parts(url, tok):
+            page = int(re.search(r"[?&]page=(\d+)", url).group(1))
+            with lock:
+                seen.append(page)
+            if page == 1:
+                return [{"name": "p1-%d" % i} for i in range(100)], 3
+            if page == 2:
+                return [{"name": "p2-%d" % i} for i in range(100)], 3
+            return [{"name": "p3-%d" % i} for i in range(30)], 3
+
+        with mock.patch.object(gp, "_fetch_page_parts", fake_parts):
+            items, err = gp._gh_pages("https://github-l0.test/repos?sort=pushed", "tok")
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 230)
+        self.assertEqual([x["name"] for x in items[:100]], ["p1-%d" % i for i in range(100)])
+        self.assertEqual([x["name"] for x in items[100:200]], ["p2-%d" % i for i in range(100)])
+        self.assertEqual([x["name"] for x in items[200:]], ["p3-%d" % i for i in range(30)])
+        self.assertEqual(sorted(seen), [1, 2, 3])
+
+    def test_no_link_falls_back_to_serial_until_short_page(self):
+        seen = []
+
+        def fake_parts(url, tok):
+            page = int(re.search(r"[?&]page=(\d+)", url).group(1))
+            seen.append(page)
+            if page == 1:
+                return [{"name": "p1-%d" % i} for i in range(100)], 0
+            return [{"name": "p2-%d" % i} for i in range(5)], 0
+
+        with mock.patch.object(gp, "_fetch_page_parts", fake_parts):
+            items, err = gp._gh_pages("https://github-l0.test/repos?sort=pushed", "tok")
+        self.assertIsNone(err)
+        self.assertEqual(len(items), 105)
+        self.assertEqual(seen, [1, 2])
 
 
 if __name__ == "__main__":

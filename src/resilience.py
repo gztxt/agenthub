@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import http.client
 import json
 import os
 import random
@@ -62,6 +63,18 @@ BASE_DELAY_S = float(os.getenv("HUB_RESILIENCE_BASE_DELAY_S", "0.5"))
 MAX_DELAY_S = float(os.getenv("HUB_RESILIENCE_MAX_DELAY_S", "8"))
 #: 对端给的 Retry-After 上限（秒）——见模块 docstring「Retry-After 要封顶」。
 RETRY_AFTER_CAP_S = float(os.getenv("HUB_RESILIENCE_RETRY_AFTER_CAP_S", "20"))
+
+#: T3-05 故障隔离默认参数：per-agent 健康窗口、失败率/健康分阈值、provider 限流窗。
+ISOLATION_HEALTH_WINDOW = int(os.getenv("HUB_ISOLATION_WINDOW", "20"))
+ISOLATION_HEALTH_LOW = float(os.getenv("HUB_ISOLATION_HEALTH_LOW", "0.3"))
+ISOLATION_FAILURE_RATE_HIGH = float(os.getenv("HUB_ISOLATION_FAIL_RATE", "0.6"))
+ISOLATION_MIN_SAMPLES = int(os.getenv("HUB_ISOLATION_MIN_SAMPLES", "3"))
+ISOLATION_PROVIDER_WINDOW_S = float(os.getenv("HUB_ISOLATION_PROVIDER_WINDOW_S", "30"))
+
+
+def isolation_enabled() -> bool:
+    """T3-05 接入总闸（默认关）：避免进程内状态污染未显式启用的场景/测试。"""
+    return os.getenv("HUB_FAULT_ISOLATION", "0").strip().lower() in ("1", "true", "yes", "on")
 
 #: 429/限流的错误文本里常见的「等 N 秒」表述。上游只认`retry after N seconds`
 #: 一种形态（`rate_limit_handler.py:88`），实测各对端措辞不一，故多收几种。
@@ -181,7 +194,9 @@ def is_retryable(exc: BaseException) -> bool:
     · **其它 4xx 不重试**：401 是 token 死了、403 是权限不足、404 是路径错了、
       422 是请求本身不合法 —— 睡 8 秒再发一次，得到的还是同一个错，纯浪费。
 
-    异常类型同理：`socket.timeout` / DNS 解析失败是瞬时的；`ConnectionRefused`
+    异常类型同理：`socket.timeout` / DNS 解析失败 / 连接被对端中途掐断
+    （IncompleteRead / RemoteDisconnected / ConnectionReset / BrokenPipe —— 慢链路
+    大响应被截断是本次 GitHub 项目页报障的实测根因）都是瞬时的；`ConnectionRefused`
     不列 —— 端口没人 listen 是确定事实，不是抖动。
     """
     code = _http_code(exc)
@@ -189,12 +204,17 @@ def is_retryable(exc: BaseException) -> bool:
         return code in (408, 425, 429) or 500 <= code < 600
     if isinstance(exc, (socket.timeout, TimeoutError)):
         return True
+    if isinstance(exc, (http.client.IncompleteRead, http.client.RemoteDisconnected,
+                        http.client.BadStatusLine, ConnectionResetError,
+                        ConnectionAbortedError, BrokenPipeError, EOFError)):
+        return True
     if isinstance(exc, urllib.error.URLError):
         reason = getattr(exc, "reason", None)
-        if isinstance(reason, (socket.timeout, TimeoutError)):
-            return True
-        if isinstance(reason, socket.gaierror):
-            return True  # DNS 瞬时抖动是常态
+        if isinstance(reason, (socket.timeout, TimeoutError, socket.gaierror,
+                               http.client.IncompleteRead, http.client.RemoteDisconnected,
+                               http.client.BadStatusLine, ConnectionResetError,
+                               ConnectionAbortedError, BrokenPipeError, EOFError)):
+            return True  # DNS 瞬时抖动 / 中途断流是常态
         return False
     return False
 
@@ -263,6 +283,10 @@ def classify_error(exc: BaseException) -> Dict[str, Any]:
         kind = "server"
     elif isinstance(exc, (socket.timeout, TimeoutError)):
         kind = "timeout"
+    elif isinstance(exc, (http.client.IncompleteRead, http.client.RemoteDisconnected,
+                          http.client.BadStatusLine, ConnectionResetError,
+                          ConnectionAbortedError, BrokenPipeError, EOFError)):
+        kind = "network"
     elif isinstance(exc, urllib.error.URLError):
         kind = "network"
     else:
@@ -353,11 +377,20 @@ class CircuitBreakers:
 
     def __init__(self, *, clock: Optional[Callable[[], float]] = None,
                  sleep: Optional[Callable[[float], None]] = None,
-                 rand: Optional[Callable[[], float]] = None) -> None:
+                 rand: Optional[Callable[[], float]] = None,
+                 failure_threshold: Optional[int] = None,
+                 recovery_timeout_s: Optional[float] = None,
+                 success_threshold: Optional[int] = None) -> None:
         self._clock = clock or time.monotonic
         self._sleep = sleep if sleep is not None else time.sleep
         self._rand = rand or random.random
         self._lock = threading.Lock()
+        self._failure_threshold = max(
+            1, int(FAILURE_THRESHOLD if failure_threshold is None else failure_threshold))
+        self._recovery_timeout_s = max(
+            0.0, float(RECOVERY_TIMEOUT_S if recovery_timeout_s is None else recovery_timeout_s))
+        self._success_threshold = max(
+            1, int(SUCCESS_THRESHOLD if success_threshold is None else success_threshold))
         # key -> {state, failures, successes, opened_at, last_failure_at,
         #          last_error, rate_limited_hits, calls, rejected, half_open_busy}
         self._st: Dict[str, Dict[str, Any]] = {}
@@ -373,7 +406,7 @@ class CircuitBreakers:
             st = self._st.get(key)
             if not st or self._refresh(st)["state"] != OPEN:
                 return 0.0
-            return max(0.0, round(RECOVERY_TIMEOUT_S - (self._clock() - (st["opened_at"] or 0.0)), 1))
+            return max(0.0, round(self._recovery_timeout_s - (self._clock() - (st["opened_at"] or 0.0)), 1))
 
     def snapshot(self) -> Dict[str, Any]:
         """/health 用：**只回开闸的**（含冷却剩余秒）+ 总数。closed 的不列 ——
@@ -391,15 +424,15 @@ class CircuitBreakers:
                     "state": st["state"],
                     "failures": st["failures"],
                     "cooldown_remaining_s": max(
-                        0.0, round(RECOVERY_TIMEOUT_S - (now - (st["opened_at"] or 0.0)), 1)),
+                        0.0, round(self._recovery_timeout_s - (now - (st["opened_at"] or 0.0)), 1)),
                     "last_error": st["last_error"],
                     "rate_limited_hits": st["rate_limited_hits"],
                 })
         rows.sort(key=lambda r: r["key"])
         return {"tracked": len(keys), "open": rows,
-                "policy": {"failure_threshold": FAILURE_THRESHOLD,
-                           "recovery_timeout_s": RECOVERY_TIMEOUT_S,
-                           "success_threshold": SUCCESS_THRESHOLD}}
+                "policy": {"failure_threshold": self._failure_threshold,
+                           "recovery_timeout_s": self._recovery_timeout_s,
+                           "success_threshold": self._success_threshold}}
 
     # ── 主入口 ────────────────────────────────────────────────────────
     def call(self, key: str, fn: Callable[[], Any], *, attempts: int = 1,
@@ -508,10 +541,49 @@ class CircuitBreakers:
         finally:
             self._leave(key)
 
+    # ── T3-05：非包装式放行/收口（per-agent 隔离层复用同一状态机）──────
+    def admit(self, key: str) -> bool:
+        """判定是否放行而不包住调用。True=获准，调用方收口时必须 `finish()`。
+
+        OPEN 直接拒；HALF_OPEN 只放一个探针（占位到 `finish`），其余拒。
+        """
+        with self._lock:
+            st = self._st.setdefault(key, self._blank())
+            self._refresh(st)
+            st["calls"] += 1
+            if st["state"] == OPEN:
+                st["rejected"] += 1
+                return False
+            if st["state"] == HALF_OPEN:
+                if st["half_open_busy"]:
+                    st["rejected"] += 1
+                    return False
+                st["half_open_busy"] = True
+            return True
+
+    def finish(self, key: str, *, ok: bool, exc: Optional[BaseException] = None,
+               limited: bool = False) -> None:
+        """`admit()` 的收口：成功/失败记账并释放半开探针占位。"""
+        if ok:
+            self._record_ok(key)
+        else:
+            self._record(key, exc or RuntimeError("failed"), limited=limited)
+        self._leave(key)
+
+    def state_info(self, key: str) -> Dict[str, Any]:
+        """返回状态字典副本（先按时钟推进 OPEN→HALF_OPEN）。"""
+        with self._lock:
+            st = self._st.get(key)
+            if st is None:
+                out = self._blank()
+                out.pop("last_failure_at", None)
+                return out
+            return dict(self._refresh(st))
+
     # ── 内部：状态机 ──────────────────────────────────────────────────
     def _refresh(self, st: Dict[str, Any]) -> Dict[str, Any]:
         """把超时的 OPEN 推进到 HALF_OPEN。**必须持锁调用**，返回该状态字典本身。"""
-        if st["state"] == OPEN and self._clock() - (st["opened_at"] or 0.0) >= RECOVERY_TIMEOUT_S:
+        if st["state"] == OPEN and self._clock() - (st["opened_at"] or 0.0) >= self._recovery_timeout_s:
             st["state"] = HALF_OPEN
             st["half_open_busy"] = False
             st["successes"] = 0
@@ -561,7 +633,7 @@ class CircuitBreakers:
                 st["state"] = OPEN
                 st["opened_at"] = self._clock()
                 st["successes"] = 0
-            elif st["state"] == CLOSED and st["failures"] >= FAILURE_THRESHOLD:
+            elif st["state"] == CLOSED and st["failures"] >= self._failure_threshold:
                 st["state"] = OPEN
                 st["opened_at"] = self._clock()
                 st["successes"] = 0
@@ -571,7 +643,7 @@ class CircuitBreakers:
             st = self._st.setdefault(key, self._blank())
             if st["state"] == HALF_OPEN:
                 st["successes"] += 1
-                if st["successes"] >= SUCCESS_THRESHOLD:
+                if st["successes"] >= self._success_threshold:
                     st.update(self._blank())     # 干净复位（含 calls/rejected 归零）
             elif st["state"] == CLOSED:
                 # 成功让失败计数**衰减**而非清零：偶发抖动不该永久累积到开闸，
@@ -587,3 +659,241 @@ class CircuitBreakers:
 
 #: 进程内唯一实例。**刻意不是模块级散落的全局 dict** —— 测试要能整体替换掉它。
 instance = CircuitBreakers()
+
+
+class FaultIsolation:
+    """T3-05：per-agent 故障隔离层（健康分 / 失败率 / 熔断 / 恢复探测 / provider 限流 / 并发上限）。
+
+    与出站 `CircuitBreakers` 共用三态机语义（OPEN 拒、冷却后半开、半开单探针、
+    成功阈值合闸），key 换成 `agent:<id>`；再叠加：
+    · 健康分与失败率：最近 `window` 次结果（限流不计入失败，单独记 `rate_limited`）。
+    · 恢复探测：冷却到期后 `allow()` 只放一个探针，探针在跑时其余 `allow()` 为 False；
+      探针成功按 `success_threshold` 合闸，失败立刻重新 OPEN。
+    · provider 限流窗：429/Retry-After 后按 provider 记窗口，窗口内调度/派发可跳过或等待。
+    · 单 agent 并发上限：`set_agent_cap()` 配置，供调度器与 runner 取用。
+    全部进程内、时钟/熔断器可注入；默认无任何记录时 `allow()` 恒 True、健康分 1.0，
+    ⇒ 未接入的 agent 行为零变化。
+    """
+
+    def __init__(self, *, clock: Optional[Callable[[], float]] = None,
+                 window: int = ISOLATION_HEALTH_WINDOW,
+                 failure_threshold: int = FAILURE_THRESHOLD,
+                 recovery_timeout_s: float = RECOVERY_TIMEOUT_S,
+                 success_threshold: int = SUCCESS_THRESHOLD,
+                 failure_rate_high: float = ISOLATION_FAILURE_RATE_HIGH,
+                 health_low: float = ISOLATION_HEALTH_LOW,
+                 min_samples: int = ISOLATION_MIN_SAMPLES,
+                 provider_rate_limit_s: float = ISOLATION_PROVIDER_WINDOW_S,
+                 breakers: Optional[CircuitBreakers] = None) -> None:
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._breakers = breakers or CircuitBreakers(
+            clock=self._clock, failure_threshold=failure_threshold,
+            recovery_timeout_s=recovery_timeout_s,
+            success_threshold=success_threshold)
+        self._window = max(1, int(window))
+        self._failure_rate_high = float(failure_rate_high)
+        self._health_low = float(health_low)
+        self._min_samples = max(1, int(min_samples))
+        self._provider_rate_limit_s = max(0.0, float(provider_rate_limit_s))
+        # agent -> [(ts, ok)] 滑动窗口；provider -> 限流截止时刻
+        self._outcomes: Dict[str, List[Tuple[float, bool]]] = {}
+        self._rate_limited: Dict[str, int] = {}
+        self._caps: Dict[str, int] = {}
+        self._provider_until: Dict[str, float] = {}
+
+    @staticmethod
+    def _key(agent_id: str) -> str:
+        return "agent:%s" % str(agent_id or "").strip()
+
+    @staticmethod
+    def _aid(agent_id: str) -> str:
+        return str(agent_id or "").strip()
+
+    # ── 熔断 / 恢复探测 ───────────────────────────────────────────────
+    def allow(self, agent_id: str) -> bool:
+        """派发前判定。空 agent_id 直接放行；否则交给三态机（半开只放一个探针）。"""
+        aid = self._aid(agent_id)
+        if not aid:
+            return True
+        return self._breakers.admit(self._key(aid))
+
+    def record_success(self, agent_id: str) -> None:
+        aid = self._aid(agent_id)
+        if not aid:
+            return
+        now = self._clock()
+        with self._lock:
+            buf = self._outcomes.setdefault(aid, [])
+            buf.append((now, True))
+            del buf[:-self._window]
+        self._breakers.finish(self._key(aid), ok=True)
+
+    def record_failure(self, agent_id: str, exc: Optional[BaseException] = None,
+                       *, rate_limited: bool = False) -> None:
+        """记一次失败。rate_limited=True 时不计入健康窗口与熔断失败（与 429 语义一致）。"""
+        aid = self._aid(agent_id)
+        if not aid:
+            return
+        now = self._clock()
+        with self._lock:
+            if rate_limited:
+                self._rate_limited[aid] = self._rate_limited.get(aid, 0) + 1
+            else:
+                buf = self._outcomes.setdefault(aid, [])
+                buf.append((now, False))
+                del buf[:-self._window]
+        self._breakers.finish(self._key(aid), ok=False, exc=exc, limited=rate_limited)
+
+    def record(self, agent_id: str, ok: bool, exc: Optional[BaseException] = None,
+               *, rate_limited: bool = False) -> None:
+        if ok:
+            self.record_success(agent_id)
+        else:
+            self.record_failure(agent_id, exc, rate_limited=rate_limited)
+
+    def state_of(self, agent_id: str) -> str:
+        aid = self._aid(agent_id)
+        if not aid:
+            return CLOSED
+        return self._breakers.state_of(self._key(aid))
+
+    def cooldown_remaining_s(self, agent_id: str) -> float:
+        aid = self._aid(agent_id)
+        if not aid:
+            return 0.0
+        return self._breakers.cooldown_remaining_s(self._key(aid))
+
+    # ── 健康分 / 失败率 ───────────────────────────────────────────────
+    def failure_rate(self, agent_id: str) -> float:
+        aid = self._aid(agent_id)
+        if not aid:
+            return 0.0
+        with self._lock:
+            buf = list(self._outcomes.get(aid) or [])
+        if not buf:
+            return 0.0
+        return round(sum(1 for _, ok in buf if not ok) / float(len(buf)), 4)
+
+    def health_score(self, agent_id: str) -> float:
+        """1.0 = 全成功，0.0 = 全失败；无样本记 1.0（不因缺数据隔离）。"""
+        return round(1.0 - self.failure_rate(agent_id), 4)
+
+    def isolated_reason(self, agent_id: str) -> str:
+        """调度器用：空串=可派发；否则返回隔离原因。不影响未熔断 agent。"""
+        aid = self._aid(agent_id)
+        if not aid:
+            return ""
+        st = self._breakers.state_info(self._key(aid))
+        if st.get("state") == OPEN:
+            return "circuit_open"
+        if st.get("state") == HALF_OPEN and st.get("half_open_busy"):
+            return "recovery_probe_busy"
+        with self._lock:
+            buf = list(self._outcomes.get(aid) or [])
+        if len(buf) >= self._min_samples:
+            rate = sum(1 for _, ok in buf if not ok) / float(len(buf))
+            if rate >= self._failure_rate_high:
+                return "failure_rate_high"
+            if 1.0 - rate <= self._health_low:
+                return "health_low"
+        return ""
+
+    # ── provider 限流窗 ───────────────────────────────────────────────
+    def mark_provider_rate_limited(self, provider: str,
+                                   retry_after_s: Optional[float] = None) -> float:
+        """记 provider 限流窗（默认 `provider_rate_limit_s`，Retry-After 优先且封顶）。"""
+        prov = str(provider or "").strip()
+        if not prov:
+            return 0.0
+        if retry_after_s is not None and float(retry_after_s) > 0:
+            wait = float(retry_after_s)
+            if self._provider_rate_limit_s > 0:
+                wait = min(wait, self._provider_rate_limit_s)
+        else:
+            wait = self._provider_rate_limit_s
+        if wait <= 0:
+            return 0.0
+        until = self._clock() + wait
+        with self._lock:
+            self._provider_until[prov] = max(self._provider_until.get(prov, 0.0), until)
+        return wait
+
+    def provider_remaining_s(self, provider: str) -> float:
+        prov = str(provider or "").strip()
+        if not prov:
+            return 0.0
+        with self._lock:
+            until = self._provider_until.get(prov, 0.0)
+        return max(0.0, round(until - self._clock(), 3))
+
+    def provider_limited(self, provider: str) -> bool:
+        return self.provider_remaining_s(provider) > 0.0
+
+    # ── 单 agent 并发上限 ─────────────────────────────────────────────
+    def set_agent_cap(self, agent_id: str, cap: int) -> None:
+        """cap<=0 表示清除覆盖（回到 manifest 默认）。"""
+        aid = self._aid(agent_id)
+        if not aid:
+            return
+        with self._lock:
+            c = int(cap or 0)
+            if c > 0:
+                self._caps[aid] = c
+            else:
+                self._caps.pop(aid, None)
+
+    def agent_cap(self, agent_id: str) -> int:
+        aid = self._aid(agent_id)
+        if not aid:
+            return 0
+        with self._lock:
+            return int(self._caps.get(aid) or 0)
+
+    # ── 观测 / 测试复位 ───────────────────────────────────────────────
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            agents = sorted(set(self._outcomes) | set(self._rate_limited) | set(self._caps))
+            outcomes = {a: list(self._outcomes.get(a) or []) for a in agents}
+            rl = {a: int(self._rate_limited.get(a) or 0) for a in agents}
+            caps = {a: int(self._caps.get(a) or 0) for a in agents}
+            provs = list(self._provider_until)
+        rows: List[Dict[str, Any]] = []
+        for aid in agents:
+            st = self._breakers.state_info(self._key(aid))
+            buf = outcomes.get(aid) or []
+            fails = sum(1 for _, ok in buf if not ok)
+            rate = round(fails / float(len(buf)), 4) if buf else 0.0
+            rows.append({
+                "agent_id": aid,
+                "state": st.get("state", CLOSED),
+                "health_score": round(1.0 - rate, 4),
+                "failure_rate": rate,
+                "rate_limited": rl.get(aid, 0),
+                "concurrency_limit": caps.get(aid, 0),
+                "isolated_reason": self.isolated_reason(aid),
+            })
+        limited = []
+        for p in sorted(provs):
+            rem = self.provider_remaining_s(p)
+            if rem > 0:
+                limited.append({"provider": p, "remaining_s": rem})
+        return {"agents": rows, "provider_limited": limited,
+                "policy": {"window": self._window,
+                           "failure_rate_high": self._failure_rate_high,
+                           "health_low": self._health_low,
+                           "min_samples": self._min_samples,
+                           "provider_rate_limit_s": self._provider_rate_limit_s}}
+
+    def reset(self) -> None:
+        """只给测试用。"""
+        with self._lock:
+            self._outcomes.clear()
+            self._rate_limited.clear()
+            self._caps.clear()
+            self._provider_until.clear()
+        self._breakers.reset()
+
+
+#: T3-05 进程内唯一隔离实例（测试可整体替换）。
+isolation = FaultIsolation()

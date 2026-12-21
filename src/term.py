@@ -1278,6 +1278,19 @@ def _attach_reader(sess: Session):
     loop.add_reader(sess.fd, on_readable)
 
 
+def ws_origin_ok(origin: str, host: str) -> bool:
+    """T1-04 WS 同源校验：浏览器带 Origin 时必须与 Host 同源；无 Origin 放行
+    （非浏览器客户端），鉴权仍由 Cookie 会话把关。"""
+    if not origin:
+        return True
+    try:
+        from urllib.parse import urlparse
+        netloc = urlparse(origin).netloc
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(netloc) and netloc.lower() == (host or "").strip().lower()
+
+
 @router.websocket("/ws/term/{sid}")
 async def term_ws(ws: WebSocket, sid: str):
     # 2026-11-07：只认 Cookie 会话（WS 握手自动带 Cookie）。共享 token 兼容面已删除。
@@ -1296,6 +1309,11 @@ async def term_ws(ws: WebSocket, sid: str):
         log.warning("[term] 拒绝：ws 握手未登录（/ws/term）")
         # WS 握手阶段不能用 HTTPException（Starlette 在 ws 上下文不可靠），显式关闭 4401=未授权
         await ws.close(code=4401)
+        return
+    # T1-04：跨源页面即使带 Cookie 也不能连终端 WS。
+    if not ws_origin_ok(ws.headers.get("origin", ""), ws.headers.get("host", "")):
+        log.warning("[term] 拒绝：ws 握手 Origin 跨源（/ws/term）")
+        await ws.close(code=4403)
         return
     sess = _sessions.get(sid)
     reject = None

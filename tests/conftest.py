@@ -29,6 +29,10 @@ sys.path.insert(0, str(_ROOT / "tests"))
 # 测试是**进程内**跑的，pop 后不还原也不影响调用者（与 run_tier 同一取舍）。
 os.environ.pop("MODELCFG_WRITER", None)
 
+# T1-03：高危类别审批默认开；存量 L0 假定写路由直接 200（不先走 202 审批）。
+# 测试进程统一关掉，专测（test_approvals_highrisk_l0）里显式开/临时 unset。
+os.environ["HUB_ASK_HIGH_RISK"] = "0"
+
 import authfix  # noqa: E402
 
 authfix.install()

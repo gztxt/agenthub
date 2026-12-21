@@ -18,11 +18,12 @@
 
 | 层 | 名字 | 内容 | 写入者 | 现有模块 |
 |---|---|---|---|---|
-| M1 | 最近 | 会话摘录、终端摘要、任务轨迹（默认 30 天） | hub 自动 | `memory.py` / `sessions_store` / `term_record` |
-| M2 | 库 | **FTS/LIKE + TDAI 远程语义 + RRF**（2026-12-13 T-21 改判：本机无向量实现，turbovec 已删），可按 Agent/项目/任务过滤 | 归档任务或人工钉住 | `memindex` / `memfed` / `kb.py` |
-| M3 | 画像 | 稳定偏好、环境事实、禁止项 | 仅人工或带引用的晋升 | `memory_archive` 晋升结果 |
+| M1 | 短期工作记录 | 会话摘录、终端摘要、任务轨迹（默认 30 天） | hub 自动 | `memory.py` / `sessions_store` / `term_record` |
+| M2 | 长期知识经验 | **FTS/LIKE + TDAI 远程语义 + RRF**（2026-12-13 T-21 改判：本机无向量实现，turbovec 已删），可按 Agent/项目/任务过滤 | 归档任务或人工钉住 | `memindex` / `memfed` / `kb.py` |
+| M3 | 稳定用户与环境画像 | 稳定偏好、环境事实、禁止项 | 仅人工或带引用的晋升 | `memory_archive` 晋升结果 |
 
-- 检索结果必须带来源层标签（最近/库/画像）。
+- 外部 Wiki 仍是权威知识库；本模块只存引用与摘要，不复制 Wiki 正文、不建第二 Wiki。
+- 检索结果必须带来源层标签（短期工作记录/长期知识经验/稳定用户与环境画像）。
 - 无嵌入服务时 M2 退化为 FTS，界面标明「未启用语义」，不得声称 RRF 已融合。
 > **2026-12-13 T-21 落地横幅**：`/api/memory/search` 与 `/api/kb/search` 回包新增
 > `semantic_state`（`remote_tdai` / `none_degraded`）与 `semantic_note`，判据是「TDAI 这一路

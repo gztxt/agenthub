@@ -84,18 +84,18 @@ function termAutoAttach(live) {
 
 /* termKill()（「销毁当前」整块按钮）已随 v0.10.1 外框统一拿掉；销毁只保留芯片上的 × = termKillOne。 */
 async function termKillOne(sid) {
-  // 乐观移除：先摘 DOM 芯片，用户即时看到"删掉了"，再与后端对账
-  const el = $('termSessList');
-  const chip = el && el.querySelector('.sess-item[data-sid="' + sid + '"]');
-  if (chip) chip.remove();
+  // 先等服务端确认销毁（含高危审批）再摘芯片；取消/失败时保留芯片并以服务端状态重绘
   try {
     await api('/api/term/sessions/' + sid, { method: 'DELETE', headers: termHeaders() });
+    const el = $('termSessList');
+    const chip = el && el.querySelector('.sess-item[data-sid="' + sid + '"]');
+    if (chip) chip.remove();
     toast('会话已销毁', 'ok');
     if (sid === termSid) termDetach();
     termRefreshList().then(list => termAutoAttach(list));   // 一次 GET：重绘芯片并接上剩下的会话
   } catch (e) {
-    toast(e.message, 'err');
-    termRefreshList();  // 404 等异常：以服务端真实状态重绘，DOM 不骗人
+    toast(e.message, e.cancelled ? 'warn' : 'err');
+    termRefreshList();  // 取消/404 等异常：以服务端真实状态重绘，DOM 不骗人
   }
 }
 

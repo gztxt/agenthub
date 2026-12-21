@@ -383,10 +383,10 @@ class TestVerifyingIsObservable(_Base):
         started, release = threading.Event(), threading.Event()
         orig = tasks.verifier.verify
 
-        def slow_verify(kind, *, output=None, expect=None):
+        def slow_verify(kind, *, output=None, expect=None, **kw):
             started.set()
             release.wait(5)
-            return orig(kind, output=output, expect=expect)
+            return orig(kind, output=output, expect=expect, **kw)
         tasks.verifier.verify = slow_verify
         self.addCleanup(lambda: setattr(tasks.verifier, "verify", orig))
 

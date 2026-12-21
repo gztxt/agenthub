@@ -129,9 +129,13 @@ class _Req:
     class state:
         pass
 
+    def __init__(self, path=None):
+        if path is not None:
+            self.url = type("U", (), {"path": path})()
+
 
 class EnforceErrorObservability(unittest.IsolatedAsyncioTestCase):
-    async def test_enforce_exception_still_allows_and_counts(self):
+    async def test_enforce_exception_noncritical_still_allows_and_counts(self):
         sentinel = object()
 
         async def nxt(_r):
@@ -147,23 +151,72 @@ class EnforceErrorObservability(unittest.IsolatedAsyncioTestCase):
                         side_effect=RuntimeError("boom-secret-body")), \
              mock.patch.object(writeauth, "log", stub), \
              mock.patch.dict(os.environ, {"HUB_AUTHZ_ENFORCE": "1"}, clear=True):
-            got = await writeauth.write_gate(_Req(), nxt)
+            got = await writeauth.write_gate(_Req("/api/tasks/decompose"), nxt)
 
-        # 放行不变：fail-open 语义一字未改
+        # 非关键端点：fail-open 语义不变
         self.assertIs(got, sentinel)
-        # 计数 +1
         self.assertEqual(writeauth.enforce_error_count(), before + 1)
-        # 结构化审计一条，字段齐，异常正文不落
         self.assertEqual(len(stub.calls), 1)
         msg, _args, kwargs = stub.calls[0]
         self.assertEqual(msg, "authz_enforce_error")
         extra = kwargs.get("extra") or {}
         self.assertEqual(extra.get("event"), "authz_enforce_error")
         self.assertEqual(extra.get("method"), "POST")
-        self.assertEqual(extra.get("path"), "/api/system/restart")
+        self.assertEqual(extra.get("path"), "/api/tasks/decompose")
         self.assertEqual(extra.get("actor"), "user:u")
         self.assertEqual(extra.get("exc_type"), "RuntimeError")
+        self.assertIs(extra.get("fail_closed"), False)
         self.assertNotIn("boom-secret-body", repr(stub.calls))
+
+    async def test_enforce_exception_critical_endpoint_fail_closed(self):
+        sentinel = object()
+
+        async def nxt(_r):
+            return sentinel
+
+        stub = _StubLogger()
+        before = writeauth.enforce_error_count()
+        with mock.patch("users.identity_of",
+                        return_value=({"username": "u", "scopes": '["hub.ops.write"]'}, None, "cookie")), \
+             mock.patch("db.is_open", return_value=True), \
+             mock.patch("approvals.ask_reason", return_value=None), \
+             mock.patch("authz.enforce_verdict",
+                        side_effect=RuntimeError("boom-secret-body")), \
+             mock.patch.object(writeauth, "log", stub), \
+             mock.patch.dict(os.environ, {"HUB_AUTHZ_ENFORCE": "1"}, clear=True):
+            got = await writeauth.write_gate(_Req("/api/system/restart"), nxt)
+
+        self.assertIsNot(got, sentinel)
+        self.assertEqual(getattr(got, "status_code", None), 503)
+        self.assertEqual(writeauth.enforce_error_count(), before + 1)
+        extra = stub.calls[0][2].get("extra") or {}
+        self.assertIs(extra.get("fail_closed"), True)
+        self.assertEqual(extra.get("exc_type"), "RuntimeError")
+        self.assertNotIn("boom-secret-body", repr(stub.calls))
+
+    async def test_enforce_exception_critical_rollback_switch_fail_open(self):
+        sentinel = object()
+
+        async def nxt(_r):
+            return sentinel
+
+        stub = _StubLogger()
+        before = writeauth.enforce_error_count()
+        with mock.patch("users.identity_of",
+                        return_value=({"username": "u", "scopes": "[]"}, None, "cookie")), \
+             mock.patch("db.is_open", return_value=True), \
+             mock.patch("approvals.ask_reason", return_value=None), \
+             mock.patch("authz.enforce_verdict",
+                        side_effect=RuntimeError("boom-secret-body")), \
+             mock.patch.object(writeauth, "log", stub), \
+             mock.patch.dict(os.environ, {"HUB_AUTHZ_ENFORCE": "1",
+                                          "HUB_AUTHZ_FAILCLOSED": "0"}, clear=True):
+            got = await writeauth.write_gate(_Req("/api/system/restart"), nxt)
+
+        self.assertIs(got, sentinel)
+        self.assertEqual(writeauth.enforce_error_count(), before + 1)
+        extra = stub.calls[0][2].get("extra") or {}
+        self.assertIs(extra.get("fail_closed"), False)
 
     async def test_no_error_no_count_no_audit(self):
         sentinel = object()

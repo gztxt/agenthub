@@ -53,7 +53,7 @@ Q = os.getenv("PROBE_Q", "CCR")
 FED = "local,tdai,claude_mem,claude_projects,workbuddy_memory,grok_memory,hermes_memory"
 
 def _fed_head(ctx: str):
-    """联邦段标题行（容忍 T-20 起的层标签）：`## 其他 Agent 记忆 [M2/库]（联邦）`。"""
+    """联邦段标题行（容忍 T-20 起的层标签）：`## 其他 Agent 记忆 [M2/长期知识经验]（联邦）`。"""
     m = re.search(r"^## 其他 Agent 记忆(?: \[M\d/[^\]]+\])?（联邦）$", ctx or "", re.M)
     return m.group(0) if m else None
 

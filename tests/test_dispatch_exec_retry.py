@@ -28,7 +28,15 @@ class TestExecFailureRetry(unittest.TestCase):
     def _run(self, attempts, known=None):
         if known is not None:
             tasks.set_context(agent_ids_fn=lambda: known)
+        def _q(sql, params=()):
+            if "FROM task_run_budgets" in sql:
+                return []
+            if "SELECT status FROM tasks" in sql:
+                return [{"status": "running"}]
+            return []
+
         with mock.patch.object(tasks.db, "execute") as ex, \
+                mock.patch.object(tasks.db, "query", side_effect=_q), \
                 mock.patch.object(tasks.db, "log_profile_event"):
             ok = tasks._schedule_exec_retry(
                 "run1", self.row, "dsh: RATE_LIMIT 429", "executor_claimed_failure",

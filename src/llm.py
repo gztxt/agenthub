@@ -555,6 +555,16 @@ async def _create_message(system: Optional[str], messages: List[dict],
         except Exception as _e:  # noqa: BLE001 —— 下面重新抛
 
             _llm_meter.record_error(cur, request_id, str(_e)[:300])
+            try:
+                # T3-05：限流是 provider 窗口事实（不是单模型故障）；开启隔离时登记，
+                # 供 tasks_runner._wait_provider_clear 排队参考。记账失败不得盖住原错误。
+                if resilience.isolation_enabled() and resilience.is_rate_limited(_e):
+                    _prov = _provider_of(cur)
+                    if _prov:
+                        resilience.isolation.mark_provider_rate_limited(
+                            _prov, retry_after_s=resilience.parse_retry_after(_e))
+            except Exception:  # noqa: BLE001
+                pass
             if len(tried) >= LLM_MODEL_FALLBACKS or not _switchable(_e):
                 # 多模型都试过还失败：把「试过谁」一并写进异常文本，否则台账上
                 # 只看得见最后一个模型的报错，回退过程被静默掉（同 11-27 replan_error）。

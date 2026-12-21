@@ -23,6 +23,34 @@ log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _conn: Optional[sqlite3.Connection] = None
 
+UNIFIED_EVENTS_DDL = """
+-- ── T6-01（2026-12-20）统一事件模型 ─────────────────────────────────────
+-- 把 profile_events / task_attempts / tasks / telemetry_events / asset_audit
+-- 收敛成 13 字段规范事件，只追加；写入/回填见 src/event_model.py。
+CREATE TABLE IF NOT EXISTS unified_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    trace_id TEXT,
+    project_id TEXT,
+    run_id TEXT,
+    task_id TEXT,
+    attempt_id TEXT,
+    agent_id TEXT,
+    event_type TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    duration INTEGER,
+    status TEXT,
+    cost REAL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ue_trace ON unified_events(trace_id, seq);
+CREATE INDEX IF NOT EXISTS idx_ue_run ON unified_events(run_id, seq);
+CREATE INDEX IF NOT EXISTS idx_ue_task ON unified_events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_ue_attempt ON unified_events(attempt_id, seq);
+CREATE INDEX IF NOT EXISTS idx_ue_type ON unified_events(event_type);
+CREATE INDEX IF NOT EXISTS idx_ue_ts ON unified_events(timestamp);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS telemetry_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -157,6 +185,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_created ON asset_audit(created_at);
 -- `_add_column_if_missing` 补列，而 `executescript(SCHEMA)` 在存量库上先跑：
 -- 若在此处 `CREATE INDEX ... (trace_id)`，**列还不存在**⇒ 整段迁移抛
 -- `OperationalError: no such column`，服务启动即挂。索引一律建在 ALTER 之后（见 init_db）。
+""" + UNIFIED_EVENTS_DDL + """
 -- v0.13.36 应用级偏好 KV：两项目页收藏/隐藏状态落服务端（此前只在浏览器
 -- localStorage，换浏览器/端侧即失效）。键白名单在 prefs.py，不是自由 KV。
 CREATE TABLE IF NOT EXISTS app_prefs (
@@ -266,6 +295,16 @@ CREATE TABLE IF NOT EXISTS command_receipts (
     result_json TEXT,                  -- 派发声明；写一次不改，保证重放回执一致
     created_at TEXT NOT NULL
 );
+-- T2-04：重复派发命中记录（重放命中回执时落一行，不改 command_receipts 首行，
+-- 保证「重放拿到与首次逐字相同的回执」这一既有契约不被破坏）。
+CREATE TABLE IF NOT EXISTS command_receipt_duplicates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    command_id TEXT NOT NULL,
+    run_id TEXT,
+    action TEXT,
+    detected_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_receipt_dup_cmd ON command_receipt_duplicates(command_id);
 CREATE TRIGGER IF NOT EXISTS trg_termrec_ins AFTER INSERT ON term_recordings BEGIN
     INSERT INTO term_rec_meta(k, v) VALUES('total_bytes', NEW.bytes)
     ON CONFLICT(k) DO UPDATE SET v = v + NEW.bytes;
@@ -281,6 +320,26 @@ def _add_column_if_missing(conn: sqlite3.Connection, table: str, col: str, decl:
     cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
     if col not in cols:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
+def add_missing_columns(table: str, columns) -> list:
+    """幂等补列：PRAGMA 检查 + 逐列 ALTER 在同一把 `_lock` 内完成。
+
+    2026-12-20（T2-01）：原先 tasks.ensure_schema / cost_backfill.ensure_schema 各自
+    「查表 → 循环 ALTER」跨多次加锁，后台 cost-backfill 线程与请求线程并发补列时
+    两边都看到缺列，后到者撞 `duplicate column name`。整段持锁后对同连接串行。
+    返回本次实际新增的列名列表（已存在则为空 = 幂等）。
+    """
+    added = []
+    with _lock:
+        have = {r[1] for r in _conn.execute(f"PRAGMA table_info({table})")}
+        for col, decl in columns:
+            if col not in have:
+                _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                added.append(col)
+        if added:
+            _conn.commit()
+    return added
 
 
 def init_db(path: Path) -> None:
@@ -344,6 +403,24 @@ def init_db(path: Path) -> None:
         for _col, _decl in (("content_hash", "TEXT"), ("simhash", "INTEGER"),
                             ("superseded_by", "INTEGER"), ("kind", "TEXT")):
             _add_column_if_missing(_conn, "memories", _col, _decl)
+        # T5-02 记忆字段扩展（2026-12-20）：存量 memories 表幂等补列。
+        # memory_id 是稳定外部标识，旧行用 'mem-<id>' 回填（由主键派生，不是
+        # 编造事实）；其它新字段无依据时保持 NULL，version 默认 1。
+        for _col, _decl in (
+            ("memory_id", "TEXT"),
+            ("source_ref", "TEXT"),
+            ("project_id", "TEXT"),
+            ("agent_id", "TEXT"),
+            ("confidence", "REAL"),
+            ("version", "INTEGER NOT NULL DEFAULT 1"),
+            ("expires_at", "TEXT"),
+        ):
+            _add_column_if_missing(_conn, "memories", _col, _decl)
+        _conn.execute(
+            "UPDATE memories SET memory_id='mem-' || CAST(id AS TEXT) "
+            "WHERE memory_id IS NULL OR memory_id=''")
+        _conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_memory_id "
+                      "ON memories(memory_id) WHERE memory_id IS NOT NULL")
         _conn.execute("CREATE INDEX IF NOT EXISTS idx_mem_arch_dedup "
                       "ON memories(layer, source, category, status)")
         _conn.execute("CREATE INDEX IF NOT EXISTS idx_mem_arch_hash "
@@ -359,6 +436,25 @@ def init_db(path: Path) -> None:
         # 不回填** —— 回填等于替历史编造过期时间）；非空 = ISO8601 UTC，校验时过期即无效。
         # 为什么默认 NULL 而不是给个期限：收紧默认值会当场让所有在用机器 token 失效。
         _add_column_if_missing(_conn, "user_credentials", "expires_at", "TEXT")
+        # T2-04 幂等回执状态机（2026-12-20）：存量 command_receipts 只补列不动行。
+        # 旧行 state 默认 'dispatched'（当时语义就是「已派发」），不编造更细的状态。
+        # 原始 5 列 INSERT 仍然合法（新列均可空或有默认值）。
+        for _col, _decl in (
+            ("state", "TEXT DEFAULT 'dispatched'"),
+            ("state_reason", "TEXT"),
+            ("updated_at", "TEXT"),
+            ("task_id", "TEXT"),
+            ("attempt", "INTEGER"),
+            ("attempt_id", "TEXT"),
+            ("agent_id", "TEXT"),
+            ("model", "TEXT"),
+            ("external_op", "TEXT"),
+            ("detail_json", "TEXT"),
+            ("checked_by", "TEXT"),
+            ("checked_note", "TEXT"),
+            ("checked_at", "TEXT"),
+        ):
+            _add_column_if_missing(_conn, "command_receipts", _col, _decl)
         _conn.commit()
 
 
@@ -470,11 +566,19 @@ def log_profile_event(source: str, subject: str, status: str,
                       duration_ms: Optional[int], trace_id: Optional[str] = None,
                       detail: Optional[dict] = None) -> None:
     """S2 画像事件（append-only，统计成功率/耗时的口径源）"""
-    execute(
+    row_id = execute_insert(
         "INSERT INTO profile_events(source,subject,trace_id,status,duration_ms,detail,created_at)"
         " VALUES(?,?,?,?,?,?,?)",
         (source, subject, trace_id, status, duration_ms,
          json.dumps(detail, ensure_ascii=False) if detail else None, _now()))
+    # T6-01 实时桥接进统一事件表（best-effort：失败只记日志，不影响业务）
+    try:
+        import event_model
+        event_model.record_profile_event(row_id, source, subject, status, duration_ms,
+                                         trace_id=trace_id, detail=detail)
+    except Exception as e:  # noqa: BLE001
+        log.debug("[unified_events] profile bridge failed: %s: %s",
+                   type(e).__name__, e)
 
 
 #: 审计动作枚举——写死在这里，避免各调用点自由发挥（自由文本 = 查不动）
@@ -537,12 +641,21 @@ def log_asset_event(asset_type: str, asset_slug: str, action: str, actor: str,
 
 
 def add_memory(content: str, category: str = "fact", source: str = "manual",
-               session_id: Optional[str] = None, layer: str = "L1") -> int:
+               session_id: Optional[str] = None, layer: str = "L1",
+               memory_id: Optional[str] = None, source_ref: Optional[str] = None,
+               project_id: Optional[str] = None, agent_id: Optional[str] = None,
+               confidence: Optional[float] = None,
+               expires_at: Optional[str] = None) -> int:
     now = _now()
     with _lock:
         cur = _conn.execute(
-            "INSERT INTO memories(layer,category,content,source,session_id,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?)",
-            (layer, category, content, source, session_id, now, now))
+            "INSERT INTO memories(layer,category,content,source,session_id,created_at,"
+            "updated_at,version,source_ref,project_id,agent_id,confidence,expires_at)"
+            " VALUES(?,?,?,?,?,?,?,1,?,?,?,?,?)",
+            (layer, category, content, source, session_id, now, now, source_ref,
+             project_id, agent_id, confidence, expires_at))
+        mid = int(cur.lastrowid)
+        mid_text = memory_id or f"mem-{mid}"
+        _conn.execute("UPDATE memories SET memory_id=? WHERE id=?", (mid_text, mid))
         _conn.commit()
-        return cur.lastrowid
+        return mid

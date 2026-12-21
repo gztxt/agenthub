@@ -302,6 +302,15 @@
         .nav-search { flex: 0 0 auto; }
         .nav-search input { width: 100%; font-size: var(--fs-base); padding: 9px 11px; background: var(--field); }
         /* ── 手风琴（单开）── */
+        /* T7-03（2026-12-21）：工作流快捷条（项目/任务/Agent/记忆知识/自动化/治理） */
+        .wf-nav { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 6px; }
+        .wf-title { font-size: var(--fs-xs); color: var(--muted); letter-spacing: .04em; padding: 2px 4px; }
+        .wf-row { display: flex; flex-wrap: wrap; gap: 4px; }
+        .wf-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 2px 8px; font-size: var(--fs-xs); color: var(--text-2); background: var(--field); border: 1px solid var(--divider); border-radius: 999px; cursor: pointer; }
+        .wf-chip:hover { background: var(--hover); color: var(--text-1); }
+        .wf-chip.on { background: var(--sel-bg); border-color: var(--sel-border); color: var(--text-1); font-weight: 600; }
+        .wf-chip svg.i { width: var(--ico-xs); height: var(--ico-xs); }
+        .sidebar.collapsed .wf-nav { display: none; }
         .nav-acc { display: flex; flex-direction: column; gap: 1px; flex: 0 0 auto; min-height: 0; }
         .nav-acc-head { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; flex: 0 0 auto;
                         background: transparent; border: 1px solid transparent; color: var(--muted);
@@ -2145,6 +2154,8 @@
         <!-- v0.13.52 资源监控：系统菜单新增资源子菜单，列出所有 Agent 进程资源占用，支持一键结束。 -->
         <button class="side-item side-top" id="btnNavResources" data-sys="resources" role="tab" aria-selected="false"
                 aria-label="资源监控" title="资源监控 · 进程资源占用"><svg class="i" aria-hidden="true"><use href="#i-monitor"/></svg><span class="lbl">资源</span></button>
+        <!-- T7-03：工作流导航快捷条（芯片由 25-workflow-nav.js 渲染，无内联 onclick） -->
+        <div id="wfNav" class="wf-nav" role="navigation" aria-label="工作流导航"></div>
         <!-- AGENTS / 基础设施 / 系统 三组手风琴由 renderNav() 渲染 -->
         <div id="navTree"></div>
         <!-- v0.13.43：设置从「右侧抽屉」改成手风琴第四组（模型 / GitHub / 认证状态），
@@ -4115,7 +4126,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=46516da3';
+      var HUB_SRC = '/static/hub.js?v=5ef9f6ef';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

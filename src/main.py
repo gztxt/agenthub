@@ -63,8 +63,15 @@ from writeauth import write_gate
 from registry import build_adapters, get_adapter, dispatchable_ids
 import hook as hook_mod
 import memory as memory_mod
+import memory_promote as memory_promote_mod
 import memfed as memfed_mod
 import kb as kb_mod
+import knowledge_sync as knowledge_sync_mod
+import event_api as event_api_mod   # T6-02：/api/events/timeline（只读事件时间线）
+import cost_report as cost_report_mod   # T6-03：/api/costs/summary（成本管理汇总）
+import quality_metrics as quality_metrics_mod   # T6-04：/api/quality/metrics（质量指标，只读）
+import alerts as alerts_mod   # T6-05：/api/alerts（自动告警，只读）
+import api_contract as api_contract_mod   # T7-02：/api/contract（统一 API 契约，只读）
 import skill as skill_mod
 import skill_store as skill_store_mod
 import skill_direct as skill_direct_mod   # 第二数据源：从会话转录采集真实技能调用
@@ -107,6 +114,7 @@ import cloudcli as cloudcli_mod     # CloudCLI 项目直达：项目清单（直
 import localprojects as localprojects_mod  # 本机项目清单（多根 git 扫描 + cloudcli 合并）
 import resources as resources_mod          # 资源监控：Agent 进程资源列表 + 一键结束
 import githubprojects as github_mod  # GitHub 远端仓库清单 + 即时克隆（本机项目页的远端半程）
+import projectshub as projectshub_mod  # B4/T4：Project Hub（项目模型/上下文/链路/工作流/交付中心）
 import prefs as prefs_mod           # 应用级偏好 KV（v0.13.36）：两项目页收藏/隐藏落服务端
 import api_apps as apps_mod          # 2026-11-25：/api/apps（CLI Apps 应用功能模块，vendored nanobot/apps）
 import modelcfg as modelcfg_mod     # 各 Agent 默认模型统一设置（v0.13.41：设置→模型子菜单）
@@ -130,7 +138,37 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.253"
+VERSION = "0.13.255"
+# ── v0.13.255（2026-12-19）GitHub 项目页持久缓存：拉取一次跨重启/重开页面不重拉 ──
+# 根因：v0.13.254 修完拉取链路后，列表缓存仍只在进程内存（`_cache["by"]`）——
+#   服务每次重启/部署后缓存归零，用户再打开 GitHub 项目页就重新整表拉 GitHub
+#   （页面先卡在「拉取 GitHub 仓库清单…」再出结果）；另外 `_assemble` 的 `age_s`
+#   用刚写入的 `_cache["at"]` 算恒为 0，前端总像刚拉取。修法：
+#   ① 新增 SQLite `github_repo_cache` 表（sid + api_base/git_host/owner + token 指纹，
+#      token 原文永不落库）：`_list_one` 内存未命中时回读，半成功也落盘；只有
+#      force=1（页面「刷新」）或设置变更（`invalidate_cache`）才重拉/清表；
+#   ② `_assemble` 按分组真实 age 汇总，`age_s` 反映距上次拉取的时间；
+#   ③ `ghsettings.list_status` 内存空时回落持久缓存摘要，重启后设置页也报「有缓存」；
+#   ④ 本地仓库 remote 扫描结果加 10s 短缓存（按 host+ROOTS，force/设置/克隆后清），
+#      缓存命中时页面返回从 ~400ms 降到毫秒级。后端需重启后生效，详见 CHANGELOG.md。
+# 验证：L0 新增重启后命中持久缓存 / force 重拉 / token 变更失效 / invalidate 清表用例。
+# ── v0.13.254（2026-12-19）GitHub 项目页拉取修复：gzip + 超时 + 断流重试 + 分页并行 + 半成功缓存 ──
+# 根因（实测，2026-12-19 01:10）：设置「测试连接」只拉 per_page=1（几十 KB）正常，但
+#   GitHub 项目页 /api/github/repos 每页 100 条：`/user/starred` 未压缩一页 550KB，本机慢链路
+#   ~15KB/s 要 13-15s；旧 `_fetch_page` 15s 超时且不请求压缩 ⇒ 频繁 IncompleteRead。
+# 修复：
+#   ① `_fetch_page_parts` 带 `Accept-Encoding: gzip` 并解压（实测 550KB→66KB / 4s），
+#      超时提到 GH_HTTP_TIMEOUT_S=30s；
+#   ② `resilience.is_retryable/classify_error` 把 IncompleteRead / RemoteDisconnected /
+#      ConnectionResetError / BrokenPipeError 归为可重试的瞬态 network 错误（旧判定：不重试
+#      且计入熔断，一次截断就把整个 host|gh_repos 熔断器打挂，star 与仓库清单一并失败）；
+#   ③ 按 Link rel="last" 在第 1 页后**并行**拉后续页（4 页串行 17s→并行 4.8s）；
+#   ④ `_list_one` 改半成功缓存：仓库/star 两路各自缓存，star 失败不再丢掉已成功仓库列表，
+#      下次非 force 只补失败的那一路。后端改动需下次 term_sessions=0 经
+#      scripts/hub-restart.sh 重启生效。
+# 验证：L0 新增 gzip/Link/并行分页/半成功缓存/截断重试用例；实机直拉四路 API
+#   user/repos 81 条 1.8s、user/starred 324 条 7.95s、users/openai/repos 283 条 3.45s，errors
+#   全为 None（详见 CHANGELOG.md）。
 # ── v0.13.253（2026-12-19）资源页 Argus 式增强（Linux 原生实现，不搬 AGPL 源码） ──
 # 根因：① 用户要求按 Ray-lea/Argus 的进程页思路升级资源模块；Argus 是 Windows/GPUI 原生
 #   桌面任务管理器（Win32/NT API + DirectX），本机 Debian Linux 无法直接运行 ⇒ 只借鉴交互
@@ -1285,8 +1323,15 @@ if static_path.exists():
 # 子路由（Hook / 记忆 / 指挥官）
 app.include_router(hook_mod.router)
 app.include_router(memory_mod.router)
+app.include_router(memory_promote_mod.router)
 app.include_router(memfed_mod.router)
 app.include_router(kb_mod.router)
+app.include_router(knowledge_sync_mod.router)
+app.include_router(event_api_mod.router)        # T6-02：统一事件时间线（只读）
+app.include_router(cost_report_mod.router)      # T6-03：成本管理汇总（只读）
+app.include_router(quality_metrics_mod.router)  # T6-04：质量指标（只读）
+app.include_router(alerts_mod.router)           # T6-05：自动告警（只读）
+app.include_router(api_contract_mod.router)     # T7-02：统一 API 契约（只读）
 app.include_router(skill_mod.router)
 app.include_router(skill_store_mod.router)   # PT-20261020-02：商店搜索/安装（写侧独立模块）
 app.include_router(tasks_mod.router)
@@ -1301,6 +1346,7 @@ app.include_router(localprojects_mod.router)
 app.include_router(resources_mod.router)
 app.include_router(botboy_mod.router)          # v0.13.170：/api/botboy/overview（只读）
 app.include_router(github_mod.router)
+app.include_router(projectshub_mod.router)     # B4/T4：/api/projects/*（Project Hub）
 app.include_router(prefs_mod.router)
 app.include_router(modelcfg_mod.router)
 app.include_router(ghsettings_mod.router)
@@ -1639,6 +1685,10 @@ def _health_body(request: Request) -> dict:
     except Exception as e:  # noqa: BLE001  情报字段不得把 /health 打挂
         log.warning(f"[health] model_gate 降级判定失败：{type(e).__name__}: {str(e)[:120]}")
     return out
+
+
+# T6-05：告警复用 /health 同口径快照（memory_backend / authz / 自证字段）
+alerts_mod.set_health_provider(_health_body)
 
 
 @app.get("/api/datastore")

@@ -38,14 +38,16 @@ def _sha256(text: str) -> str:
 def entry(label: str, text: str, source: str, *, scope: str = "global",
           ids: Optional[List[str]] = None, as_of: Optional[str] = None,
           confidence: Optional[float] = None, note: Optional[str] = None,
-          memory_layer: Optional[str] = None) -> Dict[str, Any]:
+          memory_layer: Optional[str] = None,
+          trust: Optional[str] = None) -> Dict[str, Any]:
     """造一个 manifest **条目**（同时它就是注入文本的载体，供 `build_manifest` 用）。
 
     `text` 是**逐字节要进 prompt 的那段** —— 哈希算的就是它，不是摘要、不是原文。
+    `trust` 为 T5-06 可信度标签（trusted/internal/external/mixed），**不进**摘要哈希。
     """
     return {"label": label, "text": text or "", "source": source, "scope": scope,
             "ids": list(ids or []), "as_of": as_of, "confidence": confidence,
-            "note": note, "memory_layer": memory_layer}
+            "note": note, "memory_layer": memory_layer, "trust": trust}
 
 
 def excluded(source: str, reason: str, **extra: Any) -> Dict[str, Any]:
@@ -71,6 +73,7 @@ def build_manifest(parts: List[Dict[str, Any]], *, budget_chars: int = 0,
             "confidence": p.get("confidence"),
             "note": p.get("note"),
             "memory_layer": p.get("memory_layer"),
+            "trust": p.get("trust"),
             "chars": len(t),
             "sha256": _sha256(t),
         })

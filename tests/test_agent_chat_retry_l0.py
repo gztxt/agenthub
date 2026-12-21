@@ -63,7 +63,8 @@ class _Resp:
         return self._text
 
     async def json(self):
-        return {"choices": [{"message": {"content": "pong"}}],
+        return {"id": "chatcmpl-test",
+                "choices": [{"message": {"content": "pong"}}],
                 "model": "m1", "usage": {"total_tokens": 3}}
 
 
@@ -162,6 +163,7 @@ class TestChatRetryWiring(unittest.TestCase):
         out = asyncio.run(a.chat("hi"))
         self.assertTrue(out["success"])
         self.assertEqual("pong", out["response"])
+        self.assertEqual("chatcmpl-test", out["external_run_id"])
         self.assertEqual(2, len(calls), "限流必须被重试掉")
         self.assertEqual(2, len(self.recs), "两次尝试两条留痕（失败+成功各一）")
         self.assertEqual(1, len({r["call_id"] for r in self.recs}),
@@ -229,8 +231,11 @@ class TestChatRetryWiring(unittest.TestCase):
     def test_success_contract_unchanged(self):
         a, _c = self._patch_post([_Resp(200)])
         out = asyncio.run(a.chat("hi"))
-        self.assertEqual({"success", "agent", "response", "model", "usage"},
-                         set(out), "dict 契约逐键不变")
+        # T5-02：新增 external_run_id 附加键，原 5 键与含义保持不变
+        self.assertEqual({"success", "agent", "response", "model", "usage",
+                          "external_run_id"},
+                         set(out), "dict 契约只允许追加键")
+        self.assertEqual("chatcmpl-test", out["external_run_id"])
         self.assertEqual("claude", out["agent"])
         self.assertEqual({"total_tokens": 3}, out["usage"])
 

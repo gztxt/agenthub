@@ -75,11 +75,17 @@ DEP_OK_STATUSES = ("success", "submitted")
 
 # ── 转移表（T-07）────────────────────────────────────────────────────
 # 反推依据：全仓 `UPDATE tasks SET status=` 写点逐一登记（2026-12-11 grep 全量）。
-# 规范转移（主干）在此；两条运维复活**故意不在表内**，留在直写 SQL 并在此声明：
-#   · failed→pending   （tasks.retry_run 人工/自动重跑）
-#   · blocked→pending  （runner blocked 自愈：上游恢复后复活）
+# 规范转移（主干）在此；两条运维复活**故意不在表内**，统一走恢复入口
+# `tasks_runner.recover_task_status(kind=...)`，按来源区分：
+#   · failed→pending   （manual_retry=tasks.retry_run 人工重跑；auto_retry=执行期自动重试）
+#   · blocked→pending  （manual_retry=tasks.retry_run 人工重跑；system_recovery=runner 自愈）
 # 理由：任务书硬要求「终态无出边」；把复活写进表会让终态有出边、状态机失去收敛语义。
-# 复活路径若被 shadow 校验扫到，只会记 status_mismatch 留痕，不拦截（见 tasks_runner.set_task_status）。
+# 非法转移由 tasks_runner.set_task_status 一律拒绝并抛 ValueError，不再有 shadow 放行。
+RETRY_KINDS = ("manual_retry", "system_recovery", "auto_retry")
+REVIVE_RULES = {
+    ("failed", "pending"): frozenset(("manual_retry", "auto_retry")),
+    ("blocked", "pending"): frozenset(("manual_retry", "system_recovery")),
+}
 #: from → 合法 to 集。终态四项无出边（空 frozenset）。
 TRANSITIONS: dict = {
     "pending": frozenset({"running", "blocked", "failed", "paused", "cancelled"}),
@@ -105,6 +111,13 @@ def transition_ok(frm, to) -> bool:
     return to in TRANSITIONS.get(frm, frozenset())
 
 
+def revive_ok(frm, to, kind) -> bool:
+    """终态复活是否被允许：仅声明过的 (frm,to) 且 kind 匹配对应来源。"""
+    if kind not in RETRY_KINDS:
+        return False
+    return kind in REVIVE_RULES.get((frm, to), frozenset())
+
+
 def explain(frm, to) -> str:
     """人话原因。合法时说明合法；非法时给出合法去向（终态/未知态给出对应提示）。"""
     legal = TRANSITIONS.get(frm)
@@ -115,7 +128,7 @@ def explain(frm, to) -> str:
         return "%s → %s 合法" % (frm, to)
     if not legal:
         return ("%s → %s 非法：%s 是终态（TERMINAL_STATUSES）无出边；"
-                "合法去向：无（复活须走 retry_run/自愈直写路径）" % (frm, to, frm))
+                "合法去向：无（复活须走 recover_task_status 恢复命令）" % (frm, to, frm))
     if to not in TASK_STATUSES:
         return ("%s → %r 非法：目标不是合法状态；%s 的合法去向：%s"
                 % (frm, to, frm, ", ".join(sorted(legal))))
@@ -970,6 +983,11 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
     超时、任意异常），各写一遍重试必然漂移（2026-10-29 就是只给 verifier 失败
     写了重试，执行失败三处全漏 ⇒ dsh 429 直接终态、汇总永远跑不到）。
     """
+    # T2-04：自愈/模型回退的 UPDATE 依赖 `dispatch_seq`；存量库可能尚未补列。
+    try:
+        _runner.ensure_task_columns()
+    except Exception:  # noqa: BLE001 — 补列失败不阻断判断，UPDATE 走旧行为
+        pass
     # 2026-12-16（协同 v3）：重试也要花钱 —— 余量不够覆盖上次尝试就不再排重试，
     # 交给调用方落 failed 并保留预算原因（未设预算时恒允许）。
     _allow, _ = run_budget_allows(run_id, next_tokens=int(spent_tokens or 0))
@@ -995,14 +1013,23 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
     if known and exec_agent and exec_agent not in known:
         nxt_agent = pick_healthy_agent(exec_agent, known, _agent_scores())
         if nxt_agent:
-            db.execute(
-                "UPDATE tasks SET status='pending',agent_id=?,model_planned=NULL,"
-                "model=NULL,model_sent=NULL,tier_reason=?,error=?,verify_reason=?,"
-                "finished_at=NULL,updated_at=? WHERE run_id=? AND task_id=?",
-                (nxt_agent, "agent_selfheal:not_in_pool",
-                 ("执行者不可用（%s 不在派发池），已自愈换人 %s→%s"
-                  % (err[:160], exec_agent, nxt_agent))[:500],
-                 reason[:500], _now(), run_id, row["task_id"]))
+            import tasks_runner as _runner
+            _runner.recover_task_status(
+                run_id, row["task_id"], "pending",
+                why="agent_selfheal:not_in_pool", kind="auto_retry",
+                sets=[("agent_id=?", (nxt_agent,)),
+                      # T2-04：自愈不占 attempts，必须显式递增 dispatch_seq，
+                      # 否则新派发命中上一执行者的旧回执被误判重放跳过。
+                      ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                      ("model_planned=NULL", ()),
+                      ("model=NULL", ()),
+                      ("model_sent=NULL", ()),
+                      ("tier_reason=?", ("agent_selfheal:not_in_pool",)),
+                      ("error=?", (("执行者不可用（%s 不在派发池），已自愈换人 %s→%s"
+                                    % (err[:160], exec_agent, nxt_agent))[:500],)),
+                      ("verify_reason=?", (reason[:500],)),
+                      ("finished_at=NULL", ()),
+                      ("updated_at=?", (_now(),))])
             db.log_profile_event("task_exec", exec_agent, "agent_selfheal", dur,
                                  trace_id=row["trace_id"],
                                  detail=dict({"task": row["task_id"],
@@ -1037,17 +1064,22 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
                 prefer_agent_default=prefers_agent_default(err, reason, row.get("error")),
                 avoid_providers=avoid)
             if nxt:
-                db.execute(
-                    "UPDATE tasks SET status='pending',model_planned=?,tier_reason=?,"
-                    "models_tried=?,model_fallbacks=COALESCE(model_fallbacks,0)+1,"
-                    "error=?,verify_reason=?,finished_at=NULL,updated_at=?"
-                    " WHERE run_id=? AND task_id=?",
-                    (nxt, "model_fallback:model_unusable",
-                     json.dumps(tried, ensure_ascii=False),
-                     ("模型不可用（%s），已自动切换 %s→%s（第 %d/%d 次模型回退）"
-                      % (err[:200], exec_model or "?", nxt,
-                         done + 1, MAX_MODEL_FALLBACK))[:500],
-                     reason[:500], _now(), run_id, row["task_id"]))
+                import tasks_runner as _runner
+                _runner.recover_task_status(
+                    run_id, row["task_id"], "pending",
+                    why="model_fallback:model_unusable", kind="auto_retry",
+                    sets=[("model_planned=?", (nxt,)),
+                          # T2-04：模型回退不占 attempts，显式递增 dispatch_seq 生成新 command_id。
+                          ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
+                          ("tier_reason=?", ("model_fallback:model_unusable",)),
+                          ("models_tried=?", (json.dumps(tried, ensure_ascii=False),)),
+                          ("model_fallbacks=COALESCE(model_fallbacks,0)+1", ()),
+                          ("error=?", (("模型不可用（%s），已自动切换 %s→%s（第 %d/%d 次模型回退）"
+                                        % (err[:200], exec_model or "?", nxt,
+                                           done + 1, MAX_MODEL_FALLBACK))[:500],)),
+                          ("verify_reason=?", (reason[:500],)),
+                          ("finished_at=NULL", ()),
+                          ("updated_at=?", (_now(),))])
                 db.log_profile_event("task_exec", row["agent_id"], "model_fallback", dur,
                                      trace_id=row["trace_id"],
                                      detail={"task": row["task_id"],
@@ -1066,15 +1098,19 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
     # ⚠ 不在这里写 agent_id / model_planned：真正的换人换模型发生在派发时的
     # `_resolve_exec_target`（它按 attempts 再算一次 escalate_target）。这里也写就等于
     # 一跳两档（2026-11-30 自我纠正）。
-    db.execute("UPDATE tasks SET status='pending',attempts=?,error=?,verify_reason=?,"
-               "spent_ms=?,spent_tokens=?,model=?,finished_at=NULL,updated_at=?"
-               " WHERE run_id=? AND task_id=?",
-               (attempts_done + 1,
-                ("%s（自动重试 %d/%d，升档 %s→%s）"
-                 % (err, attempts_done + 1, MAX_AUTO_RETRY,
-                    exec_agent, esc.get("agent_id")))[:500],
-                reason[:500], dur, spent_tokens, used_model, _now(),
-                run_id, row["task_id"]))
+    import tasks_runner as _runner
+    _runner.recover_task_status(
+        run_id, row["task_id"], "pending", why="auto_retry:escalate", kind="auto_retry",
+        sets=[("attempts=?", (attempts_done + 1,)),
+              ("error=?", (("%s（自动重试 %d/%d，升档 %s→%s）"
+                            % (err, attempts_done + 1, MAX_AUTO_RETRY,
+                               exec_agent, esc.get("agent_id")))[:500],)),
+              ("verify_reason=?", (reason[:500],)),
+              ("spent_ms=?", (dur,)),
+              ("spent_tokens=?", (spent_tokens,)),
+              ("model=?", (used_model,)),
+              ("finished_at=NULL", ()),
+              ("updated_at=?", (_now(),))])
     db.log_profile_event("task_exec", row["agent_id"], "retry", dur,
                          trace_id=row["trace_id"],
                          detail=dict({"task": row["task_id"], "verify": kind,

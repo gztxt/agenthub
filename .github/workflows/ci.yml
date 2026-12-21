@@ -25,6 +25,16 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      run_l1:
+        description: '运行 L1 host 隔离闸门（需自托管 runner：self-hosted, linux, agenthub）'
+        type: boolean
+        default: false
+      run_l2:
+        description: '运行影子 L2 冒烟（需自托管 runner）'
+        type: boolean
+        default: false
 
 # 同一 PR 的后续提交取消上一轮（省配额，且结果以最新提交为准）
 concurrency:
@@ -59,6 +69,14 @@ jobs:
         with:
           node-version: '20'
 
+      - name: 静态质量闸门（依赖锁定 / 前端 lint / 安全扫描）
+        # T7-04：与本地 `bash scripts/quality_gate.sh --fast` 同口径（静态三项）；
+        # L0 hermetic 仍由下面单独一步跑（零跳过闸门）。
+        env:
+          HUB_VENV: ${{ github.workspace }}/venv/bin/python
+        run: |
+          bash scripts/quality_gate.sh --fast
+
       - name: L0 hermetic —— 零跳过必过
         # ⚠ 不给 continue-on-error：闸门红了就是红了。
         # ⚠ 显式给 HUB_VENV：仓内 venv 不入 git，runner 上是新建的，
@@ -81,3 +99,34 @@ jobs:
           . venv/bin/activate
           python -m unittest discover -s tests -t . --collect-only 2>&1 | tail -3 || true
           python -m pytest tests --collect-only -q 2>&1 | tail -3
+
+  # ── T7-04：以下两个 job 只在手动 workflow_dispatch 且自托管 runner 可用时才跑 ──
+  # L1 host 依赖本机真实安装面（家目录 agent / node / 真实端口），不进默认 CI；
+  # 需要时在自托管 runner（labels: self-hosted, linux, agenthub）上手动触发。
+  l1-isolated:
+    name: L1 host（隔离运行 / workflow_dispatch）
+    if: github.event_name == 'workflow_dispatch' && inputs.run_l1 == true
+    runs-on: [self-hosted, linux, agenthub]
+    timeout-minutes: 20
+    env:
+      NO_COLOR: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: L1 host —— 只跑 host 层（显式 SKIP(host-dependent) 允许）
+        run: |
+          bash scripts/run_tests.sh host
+
+  # 影子 L2 冒烟：隔离 DATA_DIR/LOG_DIR/PORT 起影子实例 → 只读探针 /health /api/meta
+  # /api/contract /api/events/timeline → 按 work/shadow-data/shadow.pid 精确停止。
+  l2-shadow-probe:
+    name: 影子 L2 冒烟（workflow_dispatch）
+    if: github.event_name == 'workflow_dispatch' && inputs.run_l2 == true
+    runs-on: [self-hosted, linux, agenthub]
+    timeout-minutes: 15
+    env:
+      NO_COLOR: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: 起影子实例 → 只读探针 → 精确停进程
+        run: |
+          bash scripts/l2_shadow_smoke.sh 3290

@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -66,8 +67,8 @@ class TestMemoryLayers(MemoryLayerCase):
         data = response.json()
         context = data["context"]
         manifest = data["manifest"]
-        for label in ("[M1/最近]", "[M2/库]", "[M3/画像]"):
-            self.assertIn(label, context)
+        for code, name in memory.MEMORY_LAYERS.items():
+            self.assertIn(f"[{code}/{name}]", context)
         layers = [p.get("memory_layer") for p in manifest["parts"]]
         self.assertIn("M1", layers)
         self.assertIn("M2", layers)
@@ -89,7 +90,8 @@ class TestMemoryLayers(MemoryLayerCase):
         self.assertEqual(result["status"], "created")
         row = memory_archive.list_rows()["memories"][0]
         self.assertEqual(row["memory_layer_code"], "M3")
-        self.assertEqual(row["memory_layer"], "画像")
+        self.assertEqual(row["memory_layer"],
+                         importlib.import_module("memory").MEMORY_LAYERS["M3"])
         saved = json.loads(row["citation_ref"])
         self.assertEqual(saved["source_id"], "session-123")
         self.assertEqual(saved["summary_hash"], "a" * 64)
@@ -114,6 +116,85 @@ class TestMemoryLayers(MemoryLayerCase):
         detail = json.loads(audit[0]["detail"])
         self.assertEqual(detail["count"], 1)
         self.assertEqual(detail["reason"], "m1_retention_expired")
+
+    def test_t502_legacy_migration_idempotent_and_readable(self):
+        db._conn.close()
+        db._conn = None
+        legacy = self.tmp / "legacy.db"
+        con = sqlite3.connect(str(legacy))
+        con.executescript(
+            "CREATE TABLE memories (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " layer TEXT NOT NULL DEFAULT 'L1', category TEXT NOT NULL DEFAULT 'fact',"
+            " content TEXT NOT NULL, source TEXT, session_id TEXT,"
+            " status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,"
+            " updated_at TEXT NOT NULL);"
+            "INSERT INTO memories(layer,category,content,source,status,created_at,updated_at)"
+            " VALUES('L1','fact','legacy','test','active','2026-01-01','2026-01-01');")
+        con.commit()
+        con.close()
+        db.init_db(legacy)
+        cols = {r[1] for r in db._conn.execute("PRAGMA table_info(memories)")}
+        for col in ("memory_id", "source_ref", "project_id", "agent_id",
+                    "confidence", "version", "expires_at"):
+            self.assertIn(col, cols)
+        row = db.query("SELECT * FROM memories WHERE id=1")[0]
+        self.assertEqual(row["content"], "legacy")
+        self.assertEqual(row["memory_id"], "mem-1")
+        self.assertEqual(row["version"], 1)
+        self.assertIsNone(row["source_ref"])
+        old_conn = db._conn
+        db._conn = None
+        old_conn.close()
+        db.init_db(legacy)
+        self.assertEqual(len(db.query("SELECT * FROM memories")), 1)
+        self.assertEqual(db.query("SELECT memory_id FROM memories")[0]["memory_id"], "mem-1")
+
+    def test_t502_new_fields_version_and_optimistic_update(self):
+        mid = db.add_memory(
+            "扩展字段", "fact", "claude", "s-1", source_ref="task-9",
+            project_id="proj-1", agent_id="claude", confidence=0.8,
+            expires_at="2027-01-01T00:00:00+00:00")
+        row = db.query("SELECT * FROM memories WHERE id=?", (mid,))[0]
+        self.assertEqual(row["memory_id"], f"mem-{mid}")
+        self.assertEqual(row["source_ref"], "task-9")
+        self.assertEqual(row["project_id"], "proj-1")
+        self.assertEqual(row["agent_id"], "claude")
+        self.assertEqual(row["confidence"], 0.8)
+        self.assertEqual(row["expires_at"], "2027-01-01T00:00:00+00:00")
+        self.assertEqual(row["version"], 1)
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import memory
+        app = FastAPI()
+        app.include_router(memory.router)
+        client = TestClient(app)
+        r = client.put(f"/api/memory/l1/{mid}", json={
+            "content": "扩展字段改", "expected_version": 1})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["version"], 2)
+        r = client.put(f"/api/memory/l1/{mid}", json={
+            "content": "过期写入", "expected_version": 1})
+        self.assertEqual(r.status_code, 409, r.text)
+
+    def test_t502_archive_fields_and_tag_memory_layers(self):
+        memory_archive = importlib.import_module("memory_archive")
+        result = memory_archive.submit(
+            "归档扩展字段", "fact", "claude", "distilled",
+            source_ref="src-1", project_id="proj-2", confidence=0.9,
+            expires_at="2028-01-01T00:00:00+00:00")
+        self.assertEqual(result["status"], "created")
+        row = memory_archive.list_rows()["memories"][0]
+        self.assertEqual(row["memory_id"], f"mem-{row['id']}")
+        self.assertEqual(row["source_ref"], "src-1")
+        self.assertEqual(row["project_id"], "proj-2")
+        self.assertEqual(row["agent_id"], "claude")
+        self.assertEqual(row["confidence"], 0.9)
+        self.assertEqual(row["version"], 1)
+        memory = importlib.import_module("memory")
+        items = [{"memory_layer": "M2"}, {}]
+        memory._tag_memory_layers(items, "local")
+        self.assertEqual(items[0]["memory_layer"], "M2")
+        self.assertEqual(items[1]["memory_layer"], "M1")
 
     def test_unlabelled_legacy_rows_do_not_crash(self):
         db.execute(

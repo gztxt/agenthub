@@ -88,7 +88,7 @@ ls tests/probe_*.py | wc -l
 
 实测：`test_*.py` 343、`verify_*.py` 53、`probe_*.py` 16。分层定义与收集方式见
 `tests/tiers.py`、`scripts/run_tier.py`、`scripts/run_tests.sh`；基线见
-`docs/quality/BASELINE.md`（2026-12-21 实测：L0=5572 / L1=79+1 skip / L2=69 文件；初版 2026-12-20 曾记 5065）。
+`docs/quality/BASELINE.md`（2026-12-21 实测：L0=5573 / L1=79+1 skip / L2=69 文件；初版 2026-12-20 曾记 5065）。
 
 模块职责归类见 [MODULE-MAP.md](MODULE-MAP.md)；三条主链路见 [DATA-FLOW.md](DATA-FLOW.md)。
 

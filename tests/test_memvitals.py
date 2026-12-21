@@ -208,6 +208,31 @@ class TestInfoIsNotWarn(unittest.TestCase):
         self.assertEqual(rep["verdict"], "ok")
         self.assertTrue(any(n["id"] == "note:semantic_floor" for n in rep["notes"]))
 
+    def test_three_info_notes_are_merged_into_one(self):
+        """2026-12-21 用户令：记忆知识页 3 条说明精简为 1 条。
+
+        投影退役 + 本地 L1 便签陈旧 + 语义无下限同时出现时，report["notes"] 必须只有
+        1 条摘要（summary.notes=1）；原始三条 info 仍留在 checks 里可审计。
+        """
+        s = src("local", count=4)
+        s["fresh_at"] = "2026-09-06"
+        p = good_probes()
+        p[3]["evidence"]["semantic_floor"] = {"count": 3, "top_score": 0.77}
+        pr = proj()
+        pr["retired"] = True
+        pr["retired_reason"] = "用户裁定退役，检索改由 rg + TDAI 承担。"
+        rep = memvitals.build_report([s, src("pi_sessions")], pr, p, None, NOW)
+        self.assertEqual(len(rep["notes"]), 1, "3 条 info 说明必须合并成 1 条：%r" % rep["notes"])
+        n = rep["notes"][0]
+        self.assertEqual(n["id"], "note:summary")
+        for kw in ("退役", "TDAI", "语义", "3 条", "0.77"):
+            self.assertIn(kw, n["reason"])
+        self.assertEqual(rep["summary"]["notes"], 1)
+        self.assertEqual(rep["verdict"], "ok")
+        info_ids = {c["id"] for c in rep["checks"] if c["status"] == "info"}
+        self.assertTrue({"l1:projection", "l1:local"} <= info_ids,
+                        "checks 里原始 info 项不得丢失：%r" % info_ids)
+
 
 class TestProjectionCache(unittest.TestCase):
     """分组计数按 db mtime 缓存：数据没变不得重扫 2.4GB。

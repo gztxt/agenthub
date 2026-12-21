@@ -445,6 +445,36 @@ def _prev_median_took(prev: Optional[Dict[str, Any]], cid: str) -> Optional[floa
     return vals[len(vals) // 2] if vals else None
 
 
+def _merge_notes(notes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """把多条 info 说明合并成一条摘要（2026-12-21 用户令：3 条说明精简为 1 条）。
+
+    0/1 条原样返回（不改变单条时的 id 语义）；多条时汇成 `note:summary`，
+    `checks` 里各条 info 原样保留（可审计），只收口对外展示的 report["notes"]。
+    """
+    if len(notes) <= 1:
+        return notes
+    by_id = {n.get("id"): n for n in notes}
+    parts: List[str] = []
+    if "l1:projection" in by_id:
+        parts.append("会话投影索引已退役（检索走 rg + TDAI）")
+    if "l1:local" in by_id:
+        parts.append("本地 L1 便签仅作历史存档（已被 TDAI 取代）")
+    if "note:semantic_floor" in by_id:
+        floor = (((by_id["note:semantic_floor"] or {}).get("evidence") or {})
+                 .get("semantic_floor")) or {}
+        if floor.get("count") is not None:
+            parts.append("TDAI 语义通道无相关性下限（不存在的词仍返回 %s 条、top %s），"
+                         "故反向探针只量词法通道" % (floor.get("count"), floor.get("top_score")))
+        else:
+            parts.append("TDAI 语义通道无相关性下限，故反向探针只量词法通道")
+    used = {"l1:projection", "l1:local", "note:semantic_floor"}
+    for n in notes:
+        if n.get("id") not in used and n.get("reason"):
+            parts.append("%s：%s" % (n.get("name") or "", n.get("reason")))
+    return [{"id": "note:summary", "layer": "L1", "name": "检索口径",
+             "reason": "；".join(parts)}]
+
+
 def build_report(sources: List[Dict[str, Any]], proj: Dict[str, Any],
                  probes: List[Dict[str, Any]], prev: Optional[Dict[str, Any]] = None,
                  now: Optional[datetime] = None,
@@ -566,6 +596,10 @@ def build_report(sources: List[Dict[str, Any]], proj: Dict[str, Any],
                             f"不存在的词在 TDAI 语义检索仍返回 {floor['count']} 条（top {floor['top_score']}）"
                             "；属上游行为，故反向探针只量词法通道",
                             {"semantic_floor": floor}))
+
+    # 2026-12-21 用户令：「记忆知识模块 3 条说明精简为 1 条」——报告里 notes 只给一条摘要；
+    # 原始 info 项仍留在 checks（可审计/带证据），不丢判据。
+    notes = _merge_notes(notes)
 
     # 每源真数回填（fedsources 的 count 不可信，用投影分组数覆盖）
     for s in sources:

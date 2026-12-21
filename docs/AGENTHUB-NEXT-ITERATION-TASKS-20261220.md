@@ -455,3 +455,16 @@
 - 生效方式：模板每次请求渲染 ⇒ 浏览器刷新即生效，无需重启（无 src 改动）。
 - 备份：`templates/index.html.bak-20261221_210135-cbhint`、`tests/test_collab_ui_l0.py.bak-20261221_210135-cbhint`、`tests/README.md.bak-20261221_210135-cbhint`、`tests/test_frontend_budget.py.bak-20261221_210314-cbhint`、`docs/quality/TEST-MATRIX.md.bak-*-cbhint`、`docs/quality/BASELINE.md.bak-*-cbhint`、本任务书 `.bak-*-cbhint`、会话快照 `.bak-*-cbhint`。
 
+---
+
+## 16. UI 调整（2026-12-21 21:30，记忆知识页 3 条说明合并为 1 条）
+
+- 用户令：「记忆知识模块 3 条说明请精简为 1 条」——原 `notes` 有 3 条 info：`l1:projection` 会话投影索引已退役（长文案）、`l1:local` 本地 L1 便签仅存档、`note:semantic_floor` 语义通道无相关性下限。
+- 修改：`src/memvitals.py` 新增纯函数 `_merge_notes(notes)`：≤1 条原样返回；多条合并为 `{"id":"note:summary","layer":"L1","name":"检索口径","reason":...}`（一句话串起三条要点，语义下限的条数/分值取自探针 evidence，不写死）；`build_report()` 在 notes 组装完成后调用它。`checks` 里原有 info 项（`l1:projection`、`l1:local`）原样保留可审计；`summary.notes` 随之为 1。前端 `mvRender` 无需改动（按 notes 数组渲染，自然只显示 1 条「说明 检索口径：…」）。
+- 合并后文案（实测 `data/memvitals.json`，as_of 21:30:35）：`会话投影索引已退役（检索走 rg + TDAI）；本地 L1 便签仅作历史存档（已被 TDAI 取代）；TDAI 语义通道无相关性下限（不存在的词仍返回 3 条、top 0.77），故反向探针只量词法通道`。
+- 测试：`tests/test_memvitals.py` 新增 `test_three_info_notes_are_merged_into_one`（3 条 info 同时出现 ⇒ `notes` 长度 1、id `note:summary`、含 退役/TDAI/语义/3 条/0.77、`summary.notes=1`、`verdict=ok`、checks 的 info 项不丢）。
+- 账本同步：`tests/README.md` L0 5572→5573（总 5652→5653）；`docs/quality/TEST-MATRIX.md`、`docs/quality/BASELINE.md`、`docs/architecture/CODEBASE-INVENTORY.md` 同步 5573/79+1 skip/69、对账 5653=5653。
+- 验证：定向 `pytest tests/test_memvitals.py tests/test_memindex_retired_l0.py tests/test_alerts_l0.py tests/test_readme_counts_l0.py -q` → 55 passed；手动 `systemctl --user start agenthub-memvitals.service` 实测：verdict=ok、anomalies=0、sources_ok 15/15、probes 5/5、**notes n=1**（`summary.notes=1`）；全量 hermetic → `Ran 5573 tests in 349.018s OK`、`ran=5573 skipped=0 failures=0 errors=0`、闸门 `validity=pass`、对账 `unittest=5653 = pytest=5653`。
+- 生效方式：`memvitals.py` 在 src/ 指纹内 ⇒ 需经授权重启 hub（并用 `systemctl --user start agenthub-memvitals.service` 重采一次）；纯前端无需改 hub.js。
+- 备份：`src/memvitals.py.bak-20261221_213000-mvnote`、`tests/test_memvitals.py.bak-20261221_213000-mvnote`、`tests/README.md.bak-20261221_213000-mvnote`、`docs/quality/TEST-MATRIX.md.bak-*-mvnote`、`docs/quality/BASELINE.md.bak-*-mvnote`、`docs/architecture/CODEBASE-INVENTORY.md.bak-*-mvnote`、本任务书 `.bak-*-mvnote`、会话快照 `.bak-*-mvnote`。
+

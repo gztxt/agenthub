@@ -468,3 +468,17 @@
 - 生效方式：`memvitals.py` 在 src/ 指纹内 ⇒ 需经授权重启 hub（并用 `systemctl --user start agenthub-memvitals.service` 重采一次）；纯前端无需改 hub.js。
 - 备份：`src/memvitals.py.bak-20261221_213000-mvnote`、`tests/test_memvitals.py.bak-20261221_213000-mvnote`、`tests/README.md.bak-20261221_213000-mvnote`、`docs/quality/TEST-MATRIX.md.bak-*-mvnote`、`docs/quality/BASELINE.md.bak-*-mvnote`、`docs/architecture/CODEBASE-INVENTORY.md.bak-*-mvnote`、本任务书 `.bak-*-mvnote`、会话快照 `.bak-*-mvnote`。
 
+---
+
+## 17. UI 调整（2026-12-21 22:05，记忆知识状态条单行显示）
+
+- 用户令：记忆知识状态条「可用 / 源 15/15（停用 2） · 探针 5/5 / 探测于 21:51（5 分钟前） · 下次 22:00」请单行显示。旧布局 `.mv-main` 是 block：`.mv-title`（结论+事实）一行、`#mvAsOf` 掉到第二行（1440×900 实测 strip 高 79px、a.y=96 vs title.y=68）。
+- 修改：`templates/index.html` `.mv-main` 由 `flex: 1; min-width: 0;` 改为 `flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap:4px 10px;`（`.mv-title` 与 `#mvAsOf` 同排基线对齐；窄屏由 flex-wrap 自然换行不溢出）。未改 JS/HTML 结构。
+- 预算：`templates/index.html` 352,170 B（内联样式 141,076→140,970 字符，≤141,000）；顺带删去上一轮协同说明的冗长 CSS 注释，未调预算。
+- 测试：`tests/test_memory_center_ui.py` 新增 `test_vitals_strip_single_line_layout`（`.mv-main` 必须 display:flex + align-items:baseline + flex-wrap:wrap；`#mvAsOf` 必须与 `.mv-title` 并列在 `.mv-main` 内）。
+- CDP 实测（真实登录会话，记忆页）：1440×900 / 1366×768 / 1280×720 / 1024×768 三元素同一基线（cy 82~83）、单行、strip 高 79→54、无横向溢出；768×1024 时 asof 自然换到第二行（无溢出）；390×844 标题行 + asof 行（a 高 51→仍换行但无溢出）。
+- 账本同步：`tests/README.md` L0 5573→5574（总 5653→5654）；`docs/quality/TEST-MATRIX.md`、`docs/quality/BASELINE.md`、`docs/architecture/CODEBASE-INVENTORY.md` 同步 5574/79+1 skip/69、对账 5654=5654。
+- 验证：定向 `pytest tests/test_memory_center_ui.py tests/test_frontend_budget.py tests/test_collab_ui_l0.py tests/test_sys_pages_layout.py tests/test_ls_guard.py -q` → 72 passed；全量 hermetic → `Ran 5574 tests in 334.522s OK`、`ran=5574 skipped=0 failures=0 errors=0`、闸门 `validity=pass`、对账 `unittest=5654 = pytest=5654`。
+- 生效方式：模板每请求渲染 ⇒ 刷新即生效，无需重启（无 src 改动）。
+- 备份：`templates/index.html.bak-20261221_220456-mvline`、`tests/test_memory_center_ui.py.bak-20261221_220456-mvline`、`tests/README.md.bak-20261221_220456-mvline`、`docs/quality/TEST-MATRIX.md.bak-*-mvline`、`docs/quality/BASELINE.md.bak-*-mvline`、`docs/architecture/CODEBASE-INVENTORY.md.bak-*-mvline`、本任务书 `.bak-*-mvline`、会话快照 `.bak-*-mvline`。
+

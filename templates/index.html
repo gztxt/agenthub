@@ -872,7 +872,7 @@
                    gap: 12px; flex-wrap: wrap; flex: 0 0 auto; }
         .cb-head-t { min-width: 0; }
         .cb-head h2 { font-size: var(--fs-xl); font-weight: 650; line-height: 1.25; color: var(--text-1); }
-        /* 2026-12-21 用户令「说明要单行」：nowrap + 省略号兜底；窄屏断点恢复 normal */
+        /* 2026-12-21 说明单行 */
         .cb-head-t p { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
         .cb-status { flex: 0 1 auto; justify-content: flex-end; max-width: 100%; }
         .cb-chip { border-radius: 6px; background: var(--surface-2); border-color: var(--divider);
@@ -1815,7 +1815,7 @@
         .mv-strip[data-verdict="ok"] .mv-dot { background: var(--ok); }
         .mv-strip[data-verdict="warn"] .mv-dot { background: var(--warn); }
         .mv-strip[data-verdict="error"] .mv-dot { background: var(--danger); }
-        .mv-main { flex: 1; min-width: 0; }
+        .mv-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap:4px 10px; }
         .mv-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
         .mv-title b { font-size: var(--fs-md); color: var(--text-1); }
 

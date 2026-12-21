@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Task 4 记忆中心：排序 + 截断文案 + 搜索防抖 + 矩阵 sticky（L0）。"""
+import re
 import unittest
 from pathlib import Path
 
@@ -34,6 +35,23 @@ class TestMemoryCenterUi(unittest.TestCase):
     def test_fed_result_expandable_full_text(self):
         # 联邦检索结果 300 字截断处保留全文入口（title 全文）
         self.assertIn("mem-item", self.js)
+
+    def test_vitals_strip_single_line_layout(self):
+        """2026-12-21 用户令：状态条「可用 / 源… / 探测于…」单行显示。
+
+        .mv-main 必须是 flex 行（.mv-title 与 #mvAsOf 同排基线对齐），不能是默认
+        block 让 #mvAsOf 掉到第二行；窄屏靠 flex-wrap 自然换行不溢出。
+        """
+        m = re.search(r"\.mv-main\s*\{([^}]*)\}", self.tpl)
+        self.assertTrue(m, "缺 .mv-main 规则")
+        css = m.group(1)
+        self.assertIn("display: flex", css)
+        self.assertIn("align-items: baseline", css)
+        self.assertIn("flex-wrap: wrap", css, "窄屏要能自然换行，不能溢出错位")
+        i = self.tpl.index('class="mv-main"')
+        seg = self.tpl[i:i + 500]
+        self.assertIn('class="mv-title"', seg)
+        self.assertIn('id="mvAsOf"', seg, "as-of 必须与 title 并列在 .mv-main 里才同排")
 
 
 if __name__ == "__main__":

@@ -499,3 +499,13 @@
 - 生效方式：静态分片 + 模板（每请求渲染）⇒ 刷新即生效，无需重启（无 src 改动）。
 - 备份：`static/hub/20-memory-page.js.bak-20261221_223214-noanom`、`static/hub.js.bak-*-noanom`、`templates/index.html.bak-*-noanom`、`tests/test_memory_center_ui.py.bak-*-noanom`、`tests/README.md.bak-*-noanom`、`docs/quality/TEST-MATRIX.md.bak-*-noanom`、`docs/quality/BASELINE.md.bak-*-noanom`、`docs/architecture/CODEBASE-INVENTORY.md.bak-*-noanom`、本任务书 `.bak-*-noanom`、会话快照 `.bak-*-noanom`。
 
+## 19. UI 调整（2026-12-21 23:50，协同工作台说明排版二次修复）
+
+- 用户令：「修复「协同工作台」顶部说明文字的排版」。
+- 现状取证（无头 Chromium + 真实登录会话，逐档实测 `.cb-head-t p`）：1440/1366/1280/1024 单行不截断；**900 宽被切在「…先预览…」、768 宽被切在「…才用」**（`scrollWidth 669 > clientWidth 619/487`，44/48、35/48 字可见）——第 15 节为落实「单行」加的 `nowrap + text-overflow: ellipsis` 兜底，在 768~920 档把半句吃掉了，这才是本次「排版」问题的实际表现。
+- 修改：`templates/index.html` `.cb-head-t p` 改 `white-space: normal; overflow-wrap: break-word; text-wrap: balance;`（保留 `margin-top: 2px`）——宽度够仍是一行（单行令不破），放不下时由 balance 折成两行等长（避免上次「次行只剩钱。」的孤行），任何宽度都不再出现省略号；两个 `@media (max-width: 767px)` 块去掉 `white-space: normal`（已无用），只留字号覆盖。`tests/test_collab_ui_l0.py` 的 `TestHeadHintSingleLine` 改判「不截断 + balance + 无 68ch」，并断言两个窄屏断点不得写回 nowrap（仍为 2 例，L0 计数不变）。
+- 复验（同一登录会话逐档改视口）：1440/1100/1024 → `lines=1`；900/800/768 → `lines=2`；600 → 2 行、390 → 3 行；**全部 `truncated=false` 且末字落在文本框内**（`lastCharVisible=true`），1440 截图与改前逐像素一致（单行观感未变）。
+- 预算：`templates/index.html` 实测 352,207 B（改前 352,174 B）；`MAX_INDEX` 352,400 与 `MAX_INLINE_STYLE` 141,000 均未动、无超限（首版注释写太细曾令内联样式 141,024 超 24 字符，缩短注释后回到预算内）。
+- 验证：`pytest tests/test_collab_ui_l0.py tests/test_frontend_budget.py tests/test_sys_pages_layout.py -q` → 52 passed。
+- 生效方式：模板每请求渲染 ⇒ 刷新即生效，无需重启（无 src 改动）；已用 `curl /` 确认线上 HTML 含新规则。
+- 备份：`templates/index.html.bak-20261221_2350-cbhint2`、`tests/test_collab_ui_l0.py.bak-20261221_2350-cbhint2`、本任务书 `.bak-20261221_2350-cbhint2`。

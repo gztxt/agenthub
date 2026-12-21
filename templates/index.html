@@ -859,7 +859,7 @@
             .cb-left { flex: 0 0 auto; }
             .cb { padding: 10px; gap: 8px; }
             .cb-head h2 { font-size: var(--fs-lg); }
-            .cb-head-t p { font-size: var(--fs-sm); white-space: normal; }
+            .cb-head-t p { font-size: var(--fs-sm); }
             .cb-status { justify-content: flex-start; }
             .cb-actions #btnPreview { flex: 1 1 100%; }
             .cb-runhead-top { flex-direction: column; gap: 2px; }
@@ -872,8 +872,8 @@
                    gap: 12px; flex-wrap: wrap; flex: 0 0 auto; }
         .cb-head-t { min-width: 0; }
         .cb-head h2 { font-size: var(--fs-xl); font-weight: 650; line-height: 1.25; color: var(--text-1); }
-        /* 2026-12-21 说明单行 */
-        .cb-head-t p { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        /* 2026-12-21 说明单行：够宽一行；放不下由 balance 折两行等长，不省略号截断 */
+        .cb-head-t p { margin-top: 2px; white-space: normal; overflow-wrap: break-word; text-wrap: balance; }
         .cb-status { flex: 0 1 auto; justify-content: flex-end; max-width: 100%; }
         .cb-chip { border-radius: 6px; background: var(--surface-2); border-color: var(--divider);
                    color: var(--text-2); padding: 3px 8px; font-size: var(--fs-xs); }
@@ -1017,7 +1017,7 @@
             .cb-left { flex: 0 0 auto; }
             .cb-right { flex: 0 0 auto; }
             .cb-head h2 { font-size: var(--fs-lg); }
-            .cb-head-t p { font-size: var(--fs-sm); white-space: normal; }
+            .cb-head-t p { font-size: var(--fs-sm); }
             .cb-status { justify-content: flex-start; }
             .cb-actions #btnPreview { flex: 1 1 100%; }
             .cb-runhead-top { flex-direction: column; gap: 2px; }

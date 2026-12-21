@@ -102,24 +102,29 @@ class TestHistoryVisible(unittest.TestCase):
 class TestHeadHintSingleLine(unittest.TestCase):
     """2026-12-21 用户令：协同工作台说明「要单行」。
 
-    旧样式 `.cb-head-t p { max-width: 68ch }` 把 44 字说明折成 2 行（1440×900 实测首行
-    639px、次行只剩「钱。」30px）；改为 nowrap（+ 省略号兜底），窄屏断点仍允许换行。
+    首版做法 nowrap + 省略号兜底，实测 900 宽被切在「先预览，」、768 宽切在「才用」——
+    半句直接消失。二次修复：宽屏放得下仍是一行（68ch 上限已去掉），放不下时由
+    text-wrap:balance 折成两行等长，全宽范围都不再出现省略号。
     """
 
-    def test_hint_is_nowrap_with_ellipsis_and_no_max_width(self):
+    def _rule(self):
         i = _HTML.index(".cb-head-t { min-width: 0; }")
-        block = _HTML[i:i + 600]
+        block = _HTML[i:i + 900]
         j = block.index(".cb-head-t p {")
-        line = block[j:].split("}")[0]
-        self.assertIn("white-space: nowrap", line)
-        self.assertIn("text-overflow: ellipsis", line)
-        self.assertNotIn("max-width: 68ch", line,
-                         "68ch 上限会把说明折成两行（用户明确要求单行）")
+        return block[j:].split("}")[0]
 
-    def test_narrow_breakpoints_restore_wrapping(self):
-        # 两个 @media(max-width:767px) 块都要恢复 normal，否则窄屏 nowrap 会横向溢出
+    def test_hint_never_truncated(self):
+        line = self._rule()
+        self.assertIn("white-space: normal", line)
+        self.assertIn("text-wrap: balance", line, "折行时要等长，避免「钱。」孤行")
+        for bad in ("text-overflow: ellipsis", "white-space: nowrap", "max-width: 68ch"):
+            self.assertNotIn(bad, line, "说明不得截断，也不得再设 68ch 折行上限")
+
+    def test_narrow_breakpoints_do_not_renail_nowrap(self):
+        # 窄屏断点只调字号；若再写回 nowrap/省略号，390 宽会横向溢出或截断
         self.assertEqual(
-            _HTML.count(".cb-head-t p { font-size: var(--fs-sm); white-space: normal; }"), 2)
+            _HTML.count(".cb-head-t p { font-size: var(--fs-sm); white-space: normal; }"), 0)
+        self.assertEqual(_HTML.count(".cb-head-t p { font-size: var(--fs-sm); }"), 2)
 
 
 class TestOutcomeBar(unittest.TestCase):

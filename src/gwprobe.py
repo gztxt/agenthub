@@ -36,7 +36,10 @@ import resilience
 
 TTL_S = float(os.getenv("HUB_GW_TTL_S", "300"))
 TIMEOUT_S = float(os.getenv("HUB_GW_TIMEOUT_S", "5"))
-MAX_IDS = 60            # /health 里最多回这么多 ID（本机实测 14 个，留足余量）
+# /health 里最多回多少 ID。2026-12-22 实测清单已从 14 涨到 88，旧的 60 会把 models
+# 列表截断，而 model_gate 正是拿这份列表比对 ⇒ 「在册却报缺失」的假红随时可能发生。
+# 改成可配 + 与 models_total/models_truncated 一起回，截断时自报，不再静默。
+MAX_IDS = int(os.getenv("HUB_GW_MAX_IDS", "200"))
 # 退避重试上限。**刻意给 0 次重试**：本函数已在后台线程跑（`_schedule_probe`），
 # 而它的结果进的是 TTL 缓存——晚 8 秒拿到和 8 秒后自然过期拿到，对用户没有区别，
 # 却会让「网关此刻不通」这件事晚 8 秒才出现在 /health。退避留给「同一次请求内
@@ -130,7 +133,11 @@ def _probe_once() -> Dict[str, Any]:
         "state": "error", "http": None, "probe_ms": None, "error": None,
         "url": url, "endpoint": endpoint_label(),
         "key_present": bool(_CFG["key"]), "key_len": len(_CFG["key"]),
-        "models_count": 0, "free_count": 0, "models": [], "watch": {},
+        "models_count": 0, "models_total": 0, "models_truncated": False,
+        "free_count": 0, "models": [],
+        # 取不到清单时 watch 是**未知**（None），不是「不在册」（False）：
+        # 2026-12-22 实测网关挂掉时 watch 回成空字典，前端把「没有这个键」与「红」读混。
+        "watch": {w: None for w in _CFG["watch"]}, "watch_known": False,
     }
     if not url:
         out["error"] = "no_base_url"
@@ -141,10 +148,16 @@ def _probe_once() -> Dict[str, Any]:
         out["http"] = code
         out["probe_ms"] = round((time.monotonic() - t0) * 1000, 1)
         out["models_count"] = len(ids)
+        out["models_total"] = len(ids)
         out["free_count"] = sum(1 for i in ids if is_free(i))
         out["models"] = ids[:MAX_IDS]
-        out["watch"] = {w: (w in ids) for w in _CFG["watch"]}
+        out["models_truncated"] = len(ids) > MAX_IDS
         out["state"] = "ok" if code == 200 and ids else ("error" if code != 200 else "empty")
+        # 只有真拿到**非空**清单才允许把 watch 判成 true/false；空清单是「未知」，
+        # 不能把「清单为空」读成「全部不在册」（2026-12-22 修的第二个假红源）。
+        if out["state"] == "ok":
+            out["watch"] = {w: (w in ids) for w in _CFG["watch"]}
+            out["watch_known"] = True
         if code != 200:
             out["error"] = "http_%d" % code
         elif not ids:
@@ -176,8 +189,10 @@ def _schedule_probe() -> bool:
         except Exception as e:  # noqa: BLE001  # 线程里抛出会静默杀掉刷新能力
             _commit({"state": "error", "error": "%s: %s" % (type(e).__name__, str(e)[:120]),
                      "endpoint": endpoint_label(), "key_present": bool(_CFG["key"]),
-                     "key_len": len(_CFG["key"]), "models_count": 0, "free_count": 0,
-                     "models": [], "watch": {}, "http": None, "probe_ms": None, "url": None})
+                     "key_len": len(_CFG["key"]), "models_count": 0, "models_total": 0,
+                     "models_truncated": False, "free_count": 0, "models": [],
+                     "watch": {w: None for w in _CFG["watch"]}, "watch_known": False,
+                     "http": None, "probe_ms": None, "url": None})
 
     t = threading.Thread(target=run, name="gwprobe", daemon=True)
     with _LOCK:
@@ -187,22 +202,37 @@ def _schedule_probe() -> bool:
 
 
 def status() -> Dict[str, Any]:
-    """/health 专用：**只读缓存**，永不阻塞。"""
+    """/health 专用：**只读缓存**，永不阻塞。
+
+    watch 的键**以当前配置为准重建**（2026-12-22）：此前把 d 原样合并，运行期
+    configure() 换过 watch 后旧键会残留到 TTL 过期 —— 「改了配置却看不到新键」
+    与「配置没生效」长得一样（RT_MODEL 换名那次就踩过这个读法）。
+    """
     with _LOCK:
         d, ts, n = _CACHE["data"], _CACHE["ts"], _CACHE["count"]
+        keys = list(_CFG["watch"])
     age = round(time.monotonic() - ts, 1) if ts else None
-    base = {"endpoint": endpoint_label(), "key_present": bool(_CFG["key"]),
-            "key_len": len(_CFG["key"]), "ttl_s": TTL_S, "probes": n,
-            "watch": {w: None for w in _CFG["watch"]}}
+    cached_watch = dict((d or {}).get("watch") or {})
+    watch_view = {w: cached_watch.get(w) for w in keys}
+    known = bool(d and ((d or {}).get("watch_known")
+                        or any(v is not None for v in watch_view.values())))
     if d is None:
         _schedule_probe()
-        return {**base, "state": "unknown", "stale": True, "age_s": None,
-                "models_count": 0, "free_count": 0, "models": []}
+        return {"endpoint": endpoint_label(), "key_present": bool(_CFG["key"]),
+                "key_len": len(_CFG["key"]), "ttl_s": TTL_S, "probes": n,
+                "watch": watch_view, "watch_known": False,
+                "state": "unknown", "stale": True, "age_s": None,
+                "models_count": 0, "models_total": 0, "models_truncated": False,
+                "free_count": 0, "models": []}
     stale = bool(age is not None and age > TTL_S)
     if stale:
         _schedule_probe()          # 先回旧值，刷新在后台
-    return {**d, **{k: v for k, v in base.items() if k not in d}, "age_s": age,
-            "stale": stale, "probes": n}
+    out = dict(d)
+    out.update({"endpoint": endpoint_label(), "key_present": bool(_CFG["key"]),
+                "key_len": len(_CFG["key"]), "ttl_s": TTL_S, "probes": n,
+                "watch": watch_view, "watch_known": known,
+                "age_s": age, "stale": stale})
+    return out
 
 
 def probe_now() -> Dict[str, Any]:

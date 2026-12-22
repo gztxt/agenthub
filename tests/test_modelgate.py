@@ -147,5 +147,31 @@ class TestConfiguredModels(unittest.TestCase):
         self.assertGreaterEqual(len(tiers), 4, f"档位成员收集不全会留盲区，实测 {tiers}")
 
 
+class TestGatewayWatchIds(unittest.TestCase):
+    """2026-12-22：watch 由配置登记表生成 —— 首轮上线曾因前缀白名单把 workbuddy/* 全滤掉。"""
+
+    def test_workbuddy_and_dumate_are_included(self):
+        cfg = {"manager": "workbuddy/deepseek-v4.1-flash",
+               "vitals_rt": "workbuddy/hy4flash-dev",
+               "memory": "dumate/deepseek-v41-flash",
+               "judge": "ccr/magpie/dumate/qwen3.8-max"}
+        self.assertEqual(
+            modelgate.gateway_watch_ids(cfg),
+            ["dumate/deepseek-v41-flash", "dumate/qwen3.8-max",
+             "workbuddy/deepseek-v4.1-flash", "workbuddy/hy4flash-dev"])
+
+    def test_drops_dead_and_free_members(self):
+        cfg = {"dead1": "minimax-m3:free", "dead2": "agnes/agnes-2.5-flash",
+               "dead3": "qwen3.8-flash", "free": "openrouter/x:free",
+               "ok": "workbuddy/ok"}
+        self.assertEqual(modelgate.gateway_watch_ids(cfg), ["workbuddy/ok"])
+
+    def test_dedup_and_sorted(self):
+        cfg = {"b": "workbuddy/z", "a": "workbuddy/a", "c": "ccr/workbuddy/a",
+               "empty": ""}
+        self.assertEqual(modelgate.gateway_watch_ids(cfg),
+                         ["workbuddy/a", "workbuddy/z"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

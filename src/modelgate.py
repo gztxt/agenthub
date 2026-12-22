@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Dict, Iterable, Optional
+from typing import Dict, Iterable, List, Optional
 
 #: 允许的 provider 前缀（剥 `ccr/` 之后的形态）。CCR 清单当前只有 `alibaba/*`；
 #: 其余前缀留在表里是为了未来接回时不用改代码，不代表它们现在可用。
@@ -211,6 +211,35 @@ def configured_models() -> Dict[str, str]:
 def configured_errors() -> Dict[str, str]:
     """上一次 `configured_models()` 的收集失败项（只用于诊断，不参与判定）。"""
     return dict(getattr(configured_models, "_last_errors", {}) or {})
+
+
+def gateway_watch_ids(configured: Optional[Dict[str, str]] = None) -> List[str]:
+    """交给 `gwprobe.configure(watch=...)` 的 ID 集合（2026-12-22，配置驱动）。
+
+    为什么不再在 main.py 硬编两键：写死模型共 9 类 16 处，只盯 manager + vitals_rt
+    时，tier / agent_probe / memory / judge / refscout 的模型改名或下架仍然静默。
+
+    过滤口径：
+      · 归一化（剥 `ccr/`/`magpie/` 与 `[1m]` 后缀）后去重；
+      · 去掉 `is_known_dead`（登记表里的历史死 ID，check 直报 missing，不再当在册断言）；
+      · 去掉免费池成员（`*:free`/`*/free`）：每日 12:00 轮换是设计行为，watch 它只会
+        每天翻红；免费池规模由 gwprobe.free_count 与 canary 的 free_* 呈现。
+
+    **不再用 `_KNOWN_PREFIXES` 白名单**（2026-12-22 当天实测踩到）：那张表还是 CCR 时代的
+    五前缀（alibaba/deepseek/openrouter/agnes/qwen），而现在的清单里 workbuddy/*、dumate/*、
+    raccoon/*、group/* 都是第一等公民 ⇒ 首轮上线 watch 被过滤成**空字典**（registry_watched=0）。
+    清单本身就是唯一真值：只要 ID 归一化后非空、不在死表、不在免费池，就交给 watch 断言。
+    """
+    cfg = configured if configured is not None else configured_models()
+    ids = set()
+    for m in (cfg or {}).values():
+        n = normalize(m)
+        if not n or is_known_dead(n):
+            continue
+        if n.endswith(":free") or n.endswith("/free"):
+            continue
+        ids.add(n)
+    return sorted(ids)
 
 
 def check(catalog: Optional[Iterable[str]] = None,

@@ -196,5 +196,66 @@ class TestStatusIsNonBlocking(unittest.TestCase):
         self.assertIn('"key_len": %d' % len(FAKE_KEY), blob)
 
 
+class TestWatchUnknownSemantics(unittest.TestCase):
+    """2026-12-22 修复：取不到清单时 watch 必须是**未知**(None)，不是「不在册」(False)；
+    且 models 不再被 MAX_IDS=60 静默截断（88 个模型曾被喂给 model_gate 只留 60 个）。"""
+
+    def setUp(self):
+        gwprobe.reset_cache_for_test()
+        gwprobe.configure("http://127.0.0.1:3456/v1", FAKE_KEY,
+                          watch=["alibaba/qwen3.8-flash", "agnes/agnes-2.0-flash"])
+        self._orig_fetch = gwprobe.fetch
+
+    def tearDown(self):
+        gwprobe.fetch = self._orig_fetch
+        gwprobe.reset_cache_for_test()
+
+    def test_gateway_down_keeps_watch_keys_as_none(self):
+        gwprobe.fetch = _fake_fetch_factory(exc=OSError("connection refused"))
+        d = gwprobe.probe_now()
+        self.assertEqual(d["state"], "error")
+        self.assertEqual(d["watch"],
+                         {"alibaba/qwen3.8-flash": None, "agnes/agnes-2.0-flash": None})
+        self.assertFalse(d["watch_known"])
+
+    def test_empty_catalog_marks_watch_unknown(self):
+        gwprobe.fetch = _fake_fetch_factory(ids=[])
+        d = gwprobe.probe_now()
+        self.assertEqual(d["state"], "empty")
+        self.assertFalse(d["watch_known"])
+        self.assertIsNone(d["watch"]["alibaba/qwen3.8-flash"])
+
+    def test_models_total_not_truncated_by_default(self):
+        ids = ["m/%03d" % i for i in range(90)]
+        gwprobe.fetch = _fake_fetch_factory(ids=ids)
+        d = gwprobe.probe_now()
+        self.assertEqual(d["models_total"], 90)
+        self.assertEqual(len(d["models"]), 90)
+        self.assertFalse(d["models_truncated"])
+
+    def test_truncation_is_self_reported(self):
+        orig = gwprobe.MAX_IDS
+        gwprobe.MAX_IDS = 5
+        try:
+            ids = ["m/%03d" % i for i in range(9)]
+            gwprobe.fetch = _fake_fetch_factory(ids=ids)
+            d = gwprobe.probe_now()
+        finally:
+            gwprobe.MAX_IDS = orig
+        self.assertTrue(d["models_truncated"])
+        self.assertEqual(len(d["models"]), 5)
+        self.assertEqual(d["models_total"], 9)
+
+    def test_status_rebuilds_watch_from_current_configure(self):
+        """运行期换 watch 后，status() 必须按新键出（旧键留给旧配置是误读）。"""
+        gwprobe.fetch = _fake_fetch_factory()
+        gwprobe.probe_now()
+        gwprobe.configure("http://127.0.0.1:3456/v1", FAKE_KEY,
+                          watch=["alibaba/qwen3.7-max", "brand/new-model"])
+        d = gwprobe.status()
+        self.assertEqual(set(d["watch"]), {"alibaba/qwen3.7-max", "brand/new-model"})
+        self.assertIsNone(d["watch"]["brand/new-model"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

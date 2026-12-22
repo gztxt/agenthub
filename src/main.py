@@ -89,6 +89,13 @@ import staticguard
 import tdai_client
 import gwprobe                      # 上游网关（CCR）连通性 + 模型注册清单的缓存式体检
 import modelgate                    # 配置模型 ⊂ 网关清单（2026-11-02 第 11 点：死 ID 闸门）
+import modelcanary                  # 清单逐模型 1-token 真调用（model_canary 情报源，2026-12-22）
+import modelhealth                  # registry × canary × L4 合成（model_health，2026-12-22）
+
+#: 配置登记表快照（label → 模型 ID），启动时采集一次。理由：/health 被前端高频轮询，
+#: 每轮都调 configured_models() 会把 9 类来源的 import 重复做一遍（纯浪费）；
+#: 快照只在进程重启时更新，与 watch 的口径同源。
+_WATCH_LABELS: Dict[str, str] = {}
 import modelcalls as modelcalls_mod # 2026-11-07 模型调用计量（借鉴 LangChat）
 import healthx                      # /health 派生量的纯函数层（L0 不 import src.main，故抽出来）
 import memview                     # 内存三口径可观测（本体/托管子进程/cgroup 记账）
@@ -139,7 +146,20 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.259"
+VERSION = "0.13.260"
+# ── v0.13.260（2026-12-22）watch 配置驱动 + 逐模型 canary + model_health 合成 ──
+# 来源：用户令「修复 watch；对清单做批量 1-token 调用（88 模型 × 每天一次）；优化组合 watch 和 L4」。
+# 根因：① watch 只硬编 manager + vitals_rt 两键（9 类 16 处写死模型只盖 2 处）；
+#   ② MAX_IDS=60 把 88 个模型的清单截断后喂给 model_gate ⇒ 在册却报缺失的假红；
+#   ③ 网关不可达时 watch 回成空字典 ⇒ 「没有这个键」与「红」读混。
+# 改动：① gwprobe 增 models_total/models_truncated，取不到清单时 watch 一律 None + watch_known，
+#   status() 的 watch 键以当前配置为准重建；② modelgate.gateway_watch_ids 由配置登记表生成
+#   watch（归一/去死/去网关前缀/去免费池）；③ 新增 modelcanary：清单每模型每天一发
+#   max_tokens=1（TTL 24h、并发 4、单飞、可关，非 chat 模型归 soft 不判死）；
+#   ④ 新增 modelhealth 纯函数：registry × canary × L4 → problems/verdict；
+#   ⑤ /health 增 model_canary 与 model_health，均只兑情报、不改 status。
+# 验证：定向用例；L0 全量零跳过；重启后 models 长度与 models_count 一致（不再截断），
+#   model_canary 出 checked_at，model_health 三层可见（watch 不再是两键）。
 # ── v0.13.259（2026-12-22）工作流快捷条从侧栏迁到总览页 ──
 # 来源：用户令「菜单栏显示的项目/任务/Agent/记忆知识/自动化/治理没有实际作用，就是一个
 #   快捷方式，还占用菜单栏空间，请全部迁移到总览页面」。
@@ -1610,6 +1630,22 @@ def _health_body(request: Request) -> dict:
     # 取不到清单时报 unknown（`checked:false`），不判死 —— 与 intake 的 count=0 口径同源。
     # 覆盖 9 类 16 处写死模型，明细见 src/modelgate.py 模块头。
     out["model_gate"] = modelgate.status(catalog=out["magpie_gateway"].get("models") or [])
+    # 逐模型 1-token canary（2026-12-22 用户令）：gwprobe 只证「在册」，证不出「能出话」。
+    # 纯读缓存（TTL 24h、并发 4、单飞），冷缓存只排队不阻塞；88 个模型/天 ≈ 几毛钱。
+    # 只兑情报、不改 status：模型调不通 ≠ hub 坏了（同 code_stale / memory_backend）。
+    out["model_canary"] = modelcanary.status(
+        catalog=out["magpie_gateway"].get("models") or None)
+    # 三层合成（registry × canary × L4）：把「在册 / 能出话 / agent 端到端」一次说清，
+    # problems 逐条落层与模型，读的人不必自己在三处字段间拼。纯函数、不改 status。
+    try:
+        out["model_health"] = modelhealth.build(
+            watch=out["magpie_gateway"].get("watch"),
+            canary=out["model_canary"],
+            l4=vitals_mod.vitals.snapshot(),
+            labels=dict(_WATCH_LABELS))
+    except Exception as e:  # noqa: BLE001  # 情报字段不得把 /health 打挂
+        out["model_health"] = {"verdict": "unknown",
+                               "error": "%s: %s" % (type(e).__name__, str(e)[:120])}
     # 保留期清理状态：最近一轮删除数、完成时间与异常。
     # 只读进程内状态，不触发清理，也不改 status（无清理读数 ≠ hub 已坏）。
     try:
@@ -2083,11 +2119,18 @@ async def startup():
         _drift_log(_drift_tick(), "启动")
     except Exception as e:  # noqa: BLE001 —— 体检/写回出岔子不许拖垮整个启动
         log.warning(f"[modelcfg] 启动漂移处理异常：{type(e).__name__}: {str(e)[:160]}")
-    # 上游网关注入（/health 的 magpie_gateway 情报源）。watch 放两个「写死在配置里的模型 ID」：
-    # manager 用的那个 + vitals L4 探针用的那个。上游一旦改名/下架，watch.<id>=false 当天可见，
-    # 不必等探活烧一轮 token 才发现（09-23 的 M1 阻塞「拿不到在线清单」就此长期解除）。
-    gwprobe.configure(config.manager_llm_base, config.manager_llm_key,
-                      watch=[config.manager_llm_model, vitals_mod.RT_MODEL])
+    # 上游网关注入（/health 的 magpie_gateway 情报源）。watch 自 2026-12-22 起由
+    # **配置登记表驱动**（modelgate.gateway_watch_ids）：此前只硬编 manager + vitals_rt 两键，
+    # 覆盖不到 tier / agent_probe / memory / judge / refscout 等 9 类 16 处写死模型 ——
+    # 那些位置改名/下架仍静默。过滤口径（归一化/去死 ID/去非网关前缀/去免费池）见该函数文档。
+    _WATCH_LABELS.clear()
+    _WATCH_LABELS.update(modelgate.configured_models())
+    _watch_ids = modelgate.gateway_watch_ids(_WATCH_LABELS)
+    gwprobe.configure(config.manager_llm_base, config.manager_llm_key, watch=_watch_ids)
+    # 逐模型 canary（2026-12-22 用户令）：清单每个模型每天打一发 max_tokens=1，把
+    # 「在册但不可调用」（11-02 `alibaba/decision-model-preview` 在册却每次 400）从
+    # 「等用户撞上」提前到当天可见。TTL 24h、并发 4、纯读缓存；HUB_MODEL_CANARY=0 可关。
+    modelcanary.configure(config.manager_llm_base, config.manager_llm_key)
     # 预热网关清单缓存（2026-11-02）：`/health` 的 `model_gate` 需要清单才能比对，
     # 而 gwprobe.status() 是「只读缓存 + 缺缓存时**后台**发探」⇒ 启动时调一次只是把探针排上，
     # 不阻塞启动；不排的话第一次 /health 的 model_gate 恒是 unknown（读的人会当成没配置）。

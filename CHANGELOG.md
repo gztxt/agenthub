@@ -1,3 +1,36 @@
+## v0.13.260 — watch 配置驱动 + 逐模型 canary + model_health 合成（2026-12-22）
+
+**来源**：用户令「修复 watch；对清单做批量 1-token 调用（88 模型 × 每天一次）；
+优化组合 watch 和 L4」。
+
+### 根因
+- `gwprobe.watch` 只硬编 manager + `vitals.RT_MODEL` 两键：9 类 16 处写死模型只盖了 2 处，
+  tier / agent_probe / memory / judge / refscout 改名或下架时仍然静默。
+- `MAX_IDS=60` 把 2026-12-22 实测 88 个模型的清单截断后喂给 `model_gate`（`catalog_size=60`
+  实证）⇒ 第 61 个之后的配置模型随时会被报成「缺失」的假红。
+- 网关不可达时 `_probe_once` 的 `watch` 初始化成 `{}` ⇒ 键消失（不是 None），
+  「没有这个键」与「红」在前端读起来一模一样。
+
+### 改动
+- `src/gwprobe.py`：`MAX_IDS` 可配（默认 200）+ `models_total` / `models_truncated` 自报；
+  取不到清单（异常/非 200/空清单）时 `watch` 一律 `None` 且 `watch_known=false`；
+  `status()` 按**当前配置**重建 watch 键（运行期 configure 不再残留旧键）。
+- `src/modelgate.py`：新增 `gateway_watch_ids()` —— 从配置登记表生成 watch（归一化、去已知死
+  ID、去非网关前缀、去免费池成员），写死模型 16 处一把覆盖。
+- `src/modelcanary.py`（新）：清单每个模型每天一发 `max_tokens=1` 的 chat 调用；TTL 24h、
+  并发 4、单飞、stale-while-revalidate、`HUB_MODEL_CANARY=0` 可关；免费池失败单列不判死；
+  非 chat 模型（实测 lyria `requires modalities audio`）归 `soft_fail` 不判死。
+- `src/modelhealth.py`（新）：registry × canary × L4 纯函数合成，`problems` 逐条落层，
+  `verdict` 只表达「哪一层坏了」；`None` 当未知、L4 flaky 不判死、不改 `/health.status`。
+- `src/main.py`：watch 改由 `gateway_watch_ids()` 驱动；`/health` 增 `model_canary` 与
+  `model_health`；`model_gate` 的 catalog 不再被截断。
+
+### 验证
+- 新增 `tests/test_modelcanary.py`、`tests/test_modelhealth.py`，`test_gwprobe.py` 增
+  watch 未知语义 / 截断自报 / 运行期换键 5 例。
+- L0 全量零跳过；重启后 `/health` 的 `magpie_gateway.models` 长度与 `models_count` 一致，
+  `model_canary.checked_at` 有值，`model_health.counts.registry_watched` > 2。
+
 ## v0.13.259 — 工作流快捷条从侧栏迁到总览页（2026-12-22）
 
 **来源**：用户令「菜单栏显示的项目/任务/Agent/记忆知识/自动化/治理没有实际作用，就是一个快捷方式，

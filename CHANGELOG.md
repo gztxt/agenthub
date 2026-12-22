@@ -1,3 +1,28 @@
+## v0.13.257 — L4 探针模型换更便宜档：workbuddy/hy4flash-dev（2026-12-22）
+
+**来源**：用户令「换更便宜的探针模型：workbuddy/hy4flash-dev」，并追问探针作用。
+
+### 根因
+- v0.13.256 接入 Token 监控后，页面显示「jcode 今天 15,976 tokens」而用户当天没手动用过 jcode。
+  定位结论：这是 agenthub 自身 vitals 的 L4 真请求探针（`RT_PROMPT=「只回复一个字：好」`，
+  每 agent 24h 内最多一次），由 jcode 日志 `input=15973 output=3` 与 Hub 数字逐字对上。
+- 探针本身必要（证明 agent 端到端真能应答，能抓「额度耗尽/鉴权失效」这类 L2 静态检查抓不到的
+  故障），但默认模型 `workbuddy/glm-5.3-flash` 单次输入侧 ~16k tokens 可以更便宜。
+
+### 改动
+- `src/vitals.py`：`RT_MODEL` 默认 `workbuddy/glm-5.3-flash` → **`workbuddy/hy4flash-dev`**
+  （magpie `GET :3425/v1/models` 在册；手工同命令实测 rc=0、3s 回「好」，tokens 16102/17）。
+  env `VITALS_RT_MODEL` 仍可覆盖；`VITALS_RT_SWEEP=0` 可整体关闭 L4。
+- 注意 `RT_MODEL` 同时是 `/health` `magpie_gateway.watch` 的幂等键：换名后 watch 列表同步换新，
+  判定要看新键为 `true`，不能只看 `state=ok`（F3 教训）。
+- 版本钉与版本注释同步：`0.13.257` + `VERSION_ROOT_CAUSES["0.13.257"]`。
+
+### 验证
+- 手工探针：`jcode run --model workbuddy/hy4flash-dev "只回复一个字：好"` → rc=0、「好」。
+- L0 全量零跳过；重启后 `/health` 的 watch 含 `workbuddy/hy4flash-dev: true`。
+
+---
+
 ## v0.13.256 — 系统菜单接入「Token 监控」子菜单：token-monitor 只读桥（导出文件 / Hub API）（2026-12-21）
 
 **来源**：用户令「分析理解评估 https://github.com/Javis603/token-monitor 并把它集成到 agenthub

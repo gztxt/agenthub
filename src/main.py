@@ -139,7 +139,16 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.256"
+VERSION = "0.13.257"
+# ── v0.13.257（2026-12-22）L4 探针模型换更便宜档：workbuddy/hy4flash-dev ──
+# 根因：v0.13.256 接入 Token 监控后，页面出现「jcode 今天 16k」——定位为 vitals L4
+#   每 24h 一次的**探针**真请求（RT_PROMPT「只回复一个字：好」）。数值真实，但默认
+#   模型 workbuddy/glm-5.3-flash 的输入侧 ~16k tokens 属可省成本。
+# 改动：RT_MODEL 默认 → workbuddy/hy4flash-dev（magpie 在册、jcode 实测 3s 应答）；
+#   env VITALS_RT_MODEL 仍可覆盖，VITALS_RT_SWEEP=0 可整体关掉 L4。
+# 注意：RT_MODEL 同时是 `/health` magpie_gateway.watch 的**幂等键**，换名后 watch
+#   列表同步换新；验证要看新键为 true，而不是只看 state=ok（F3 教训）。
+# 验证：jcode 手工同命令 rc=0 回「好」（tokens 16102/17）；重启后 /health watch 含新键。
 # ── v0.13.256（2026-12-21）系统菜单接入「Token 监控」：token-monitor 只读桥 ──
 # 来源：用户令「分析理解评估 Javis603/token-monitor 并把它集成到 agenthub 的系统菜单栏，
 #   建立子菜单」。

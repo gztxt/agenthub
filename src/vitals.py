@@ -77,7 +77,10 @@ RT_NEG_STREAK = int(os.getenv("VITALS_NEG_STREAK", "2"))
 # 所以它一死，`/health` 的 `magpie_gateway.watch` 就永久报 `agnes/agnes-2.5-flash: false`
 # —— 而 `state` 仍是 `ok`，没人看得见（F3）。L4 的用途是「证明这个 agent 真能应答」，
 # 对模型能力无要求，只要在册且快 ⇒ 取 3.2–7.2s 的 flash 档。
-RT_MODEL = os.getenv("VITALS_RT_MODEL", "workbuddy/glm-5.3-flash")
+# 2026-12-22 用户令：探针改走更便宜的 `workbuddy/hy4flash-dev`（magpie `GET :3425/v1/models`
+# 在册；手工同命令 `jcode run --model workbuddy/hy4flash-dev "只回复一个字：好"` 实测 rc=0、
+# 3s 回「好」，tokens 16102/17）。换名后 `/health` 的 magpie_gateway.watch 幂等键同步换新。
+RT_MODEL = os.getenv("VITALS_RT_MODEL", "workbuddy/hy4flash-dev")
 # 实测一轮真请求耗时：claude 14s / jcode 9s / grok 19s / hermes 21s，40s 够宽容抖。
 RT_TIMEOUT = float(os.getenv("VITALS_RT_TIMEOUT", "90"))
 # 2026-09-24：40s → 90s。实测 claude 走 CCR 在 40s 窗口下跑出一例

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """T6-05 自动告警（只读检测 + 每条可查原因，2026-12-21）。
 
-9 条规则（`RULES`），全部只读本地 SQLite / 进程内健康快照，不改任何状态：
+10 条规则（`RULES`），全部只读本地 SQLite / 进程内健康快照，不改任何状态：
 
   | id | 含义 | 触发判据 |
   |---|---|---|
@@ -15,6 +15,7 @@
   | budget_exceeded           | 预算超支         | spent_tokens > budget_tokens（>0）或 spent_ms > budget_ms（>0）的任务存在 |
   | backup_failed             | 备份失败         | backup_state.json status=failed，或最近成功时间超过 ALERT_BACKUP_MAX_H 小时 |
   | version_drift             | 运行版本≠git HEAD| /health 的 running_matches_head=false 或 code_stale=true 或 needs_restart=true |
+  | model_health_degraded     | 模型健康异常     | /health.model_health.verdict=degraded（在册缺失 / 调不通 / L4 被拒，逐层给原因） |
 
 设计纪律：
   · **每条规则无论是否触发都返回 reason + details**（"没告警"也要说清为什么，例如
@@ -22,7 +23,7 @@
   · 分母/证据缺失时给 `未评估：…`，**不伪装成正常**，也不乱报；
   · `evaluate(signals)` 是纯函数（输入=信号快照），L0 可逐条红绿对照；
   · `collect(...)` 负责采集真实信号（DB SQL + 写锁探测 + /health 快照 + 备份状态文件）；
-  · `GET /api/alerts` 只读返回全部 9 条规则结果；main 注册 health provider 后复用
+  · `GET /api/alerts` 只读返回全部 10 条规则结果；main 注册 health provider 后复用
     `/health` 同口径快照（memory_backend / authz / 自证字段），未注册时用轻量默认快照。
 """
 from __future__ import annotations
@@ -252,7 +253,7 @@ def _default_health() -> Dict[str, Any]:
     return out
 
 
-# ── 9 条规则（纯函数：signals → (triggered, reason, details)） ────────────
+# ── 10 条规则（纯函数：signals → (triggered, reason, details)） ────────────
 
 def _db_of(sig: Dict[str, Any]) -> Dict[str, Any]:
     d = sig.get("db")
@@ -398,6 +399,51 @@ def _r_version(sig, cfg):
     return False, "运行代码与 git HEAD 一致（running_matches_head=%s）" % rmh, det
 
 
+def _r_model_health(sig, cfg):
+    """模型健康（watch × canary × L4）：把 /health.model_health.problems 转成一条可查原因的告警。
+
+    为什么合成一条而不是每个模型一条：canary 一轮可能有近 20 个模型同时红（额度/鉴权），
+    逐条会刷屏；这里按层汇总计数 + 前 5 条明细进 details，完整清单仍在
+    /health.model_health.problems。severity 固定 warning：模型不可用不等于 hub 坏了
+    （同 memory_backend 与 version_drift 的分级口径）。
+    """
+    h = sig.get("health") or {}
+    mh = h.get("model_health")
+    if not isinstance(mh, dict):
+        return False, "未评估：缺少 health.model_health（/health 未提供或进程版本过旧）", {}
+    verdict = str(mh.get("verdict") or "unknown").lower()
+    probs = [p for p in (mh.get("problems") or []) if isinstance(p, dict)]
+    layers = mh.get("layers") or {}
+    counts = mh.get("counts") or {}
+    by = {"registry": [], "canary": [], "l4": []}
+    for p in probs:
+        by.setdefault(str(p.get("layer") or "?"), []).append({
+            "model": p.get("model"), "agent": p.get("agent"),
+            "detail": str(p.get("detail") or "")[:120]})
+    det = {"verdict": verdict, "layers": layers, "counts": counts,
+           "registry_missing": by["registry"][:5],
+           "canary_failed": by["canary"][:5],
+           "l4_rejected": by["l4"][:5],
+           "problems_total": len(probs)}
+    if verdict == "unknown":
+        return False, "未评估：watch / canary / L4 三层都没有可用信号", det
+    if not probs:
+        return False, ("模型健康无异常（registry=%s / canary=%s / l4=%s）"
+                       % (layers.get("registry"), layers.get("canary"), layers.get("l4"))), det
+    segs = []
+    if by["registry"]:
+        segs.append("在册缺失 %d 个（%s）" % (
+            len(by["registry"]), "、".join(str(x["model"]) for x in by["registry"][:3])))
+    if by["canary"]:
+        segs.append("调不通 %d 个（%s）" % (
+            len(by["canary"]), "、".join(str(x["model"]) for x in by["canary"][:3])))
+    if by["l4"]:
+        segs.append("L4 被拒 %d 个 agent（%s）" % (
+            len(by["l4"]), "、".join(str(x.get("agent")) for x in by["l4"][:3])))
+    return True, ("模型健康异常：" + "；".join(segs)
+                  + "。明细见 /health.model_health.problems（canary TTL 24h，可 HUB_MODEL_CANARY=0 关）"), det
+
+
 RULES = (
     ("task_stalled", "无进展任务", "warning", _r_stalled),
     ("agent_repeated_failure", "agent 反复失败", "warning", _r_agent_fail),
@@ -408,12 +454,13 @@ RULES = (
     ("budget_exceeded", "预算超支", "warning", _r_budget),
     ("backup_failed", "备份失败", "critical", _r_backup),
     ("version_drift", "运行版本≠git HEAD", "warning", _r_version),
+    ("model_health_degraded", "模型健康异常", "warning", _r_model_health),
 )
 
 
 def evaluate(signals: Dict[str, Any],
              thresholds: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """纯函数：信号快照 → 9 条规则结果（每条都有 triggered/reason/details）。"""
+    """纯函数：信号快照 → 10 条规则结果（每条都有 triggered/reason/details）。"""
     cfg = default_thresholds(thresholds)
     alerts: List[Dict[str, Any]] = []
     for rid, title, sev, fn in RULES:
@@ -454,7 +501,7 @@ def collect(health: Optional[Dict[str, Any]] = None, *, now: Any = None,
 
 @router.get("/api/alerts")
 async def alerts_api(request: Request):
-    """自动告警（只读）：返回 9 条规则是否触发、原因与证据；不修改任何状态。"""
+    """自动告警（只读）：返回 10 条规则是否触发、原因与证据；不修改任何状态。"""
     health = None
     if _HEALTH_PROVIDER is not None:
         try:

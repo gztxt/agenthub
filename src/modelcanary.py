@@ -162,7 +162,8 @@ def _empty_result() -> Dict[str, Any]:
         "state": "unknown", "error": "", "checked_at": None,
         "models_total": 0, "ok_count": 0, "fail_count": 0,
         "free_total": 0, "free_fail_count": 0, "paid_fail_count": 0,
-        "soft_fail_count": 0, "fails": {}, "slowest_ms": None, "elapsed_ms": None,
+        "soft_fail_count": 0, "rate_limited_count": 0,
+        "fails": {}, "slowest_ms": None, "elapsed_ms": None,
         "endpoint": endpoint_label(),
         "key_present": bool(_CFG["key"]), "key_len": len(_CFG["key"]),
     }
@@ -203,7 +204,7 @@ def _run_once(models: List[str]) -> Dict[str, Any]:
 
     ok_count = 0
     fails: Dict[str, str] = {}
-    free_fail = paid_fail = soft_fail = 0
+    free_fail = paid_fail = soft_fail = rate_limited = 0
     slowest = 0.0
     for m in ids:
         r = results.get(m) or {}
@@ -212,7 +213,12 @@ def _run_once(models: List[str]) -> Dict[str, Any]:
             ok_count += 1
             continue
         why = str(r.get("error") or "unknown")
-        if gwprobe.is_free(m):
+        # 429 / rate limit 是外部条件（同 vitals 的 rate_limited/flaky），不判死：
+        # 2026-12-22 实测 lyria 三个模型回 `free-models-per-min` 限流，曾被算成 paid_fail
+        # 而把告警 reason 的前三条全带成音乐模型 —— 噪声盖住了 raccoon 积分、dumate 403 这类真故障。
+        if r.get("http") == 429 or "rate limit" in why.lower():
+            rate_limited += 1
+        elif gwprobe.is_free(m):
             free_fail += 1
         elif _soft(why):
             soft_fail += 1
@@ -232,7 +238,8 @@ def _run_once(models: List[str]) -> Dict[str, Any]:
         "ok_count": ok_count, "fail_count": len(ids) - ok_count,
         "free_total": sum(1 for m in ids if gwprobe.is_free(m)),
         "free_fail_count": free_fail, "paid_fail_count": paid_fail,
-        "soft_fail_count": soft_fail, "fails": fails,
+        "soft_fail_count": soft_fail, "rate_limited_count": rate_limited,
+        "fails": fails,
         "slowest_ms": round(slowest, 1),
         "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
     })

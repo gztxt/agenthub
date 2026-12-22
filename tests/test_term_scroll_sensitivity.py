@@ -240,11 +240,16 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.260"   # 2026-12-22 跟上 main.py（watch 配置驱动 + canary + model_health）
+    CURRENT_VERSION = "0.13.261"   # 2026-12-22 跟上 main.py（model_health.problems 接入告警）
     #: v0.13.259：本轮改的是「工作流快捷条从侧栏迁到总览页」，不是终端滚动；
     #: 关键词取 main.py 版本注释里实际写下的字句。
     #: v0.13.260：本轮改的是「watch 配置驱动 + 逐模型 canary + model_health 合成」，不是终端滚动；
     #: 关键词取 main.py 版本注释里实际写下的字句。
+    #: v0.13.261：本轮改的是「model_health.problems 接入自动告警（第 10 条规则）」，不是终端滚动；
+    #: 关键词取 main.py 版本注释里实际写下的字句。
+    VERSION_ROOT_CAUSES["0.13.261"] = (
+        "model_health", "problems", "告警", "alerts", "10 条",
+    )
     VERSION_ROOT_CAUSES["0.13.260"] = (
         "canary", "watch", "model_health", "配置登记表", "1-token",
     )

@@ -48,7 +48,7 @@ _NOW = "2026-12-21T12:00:00+00:00"
 _RULE_IDS = (
     "task_stalled", "agent_repeated_failure", "memory_backend_unavailable",
     "db_locked", "task_backlog", "authz_anomaly", "budget_exceeded",
-    "backup_failed", "version_drift",
+    "backup_failed", "version_drift", "model_health_degraded",
 )
 
 
@@ -58,6 +58,9 @@ def _clean_health():
         "git_sha_boot": "abc123", "git_sha_now": "abc123", "version": "0.13.255",
         "memory_backend": {"state": "ok", "stale": False, "age_s": 1.0},
         "authz": {"state": "ok", "unscoped": 0, "enforce_errors": 0, "reason": None},
+        "model_health": {"verdict": "green", "problems": [],
+                         "layers": {"registry": "ok", "canary": "ok", "l4": "ok"},
+                         "counts": {"registry_watched": 9, "canary_failed": 0}},
     }
 
 
@@ -123,7 +126,7 @@ class _AlertCase(unittest.TestCase):
 
     # ── 规则清单与全量结构 ──────────────────────────────────────────────
 
-    def test_rule_inventory_all_nine_and_clean_state(self):
+    def test_rule_inventory_all_rules_and_clean_state(self):
         res, by = self._run()
         self.assertTrue(res["ok"])
         self.assertEqual(res["schema"], "alerts/1")
@@ -139,6 +142,45 @@ class _AlertCase(unittest.TestCase):
         self.assertEqual(res["thresholds"]["agent_fail_n"], 3)
         self.assertEqual(res["thresholds"]["backlog_max"], 20)
         self.assertEqual(res["checked_at"], _NOW)
+
+    # ── 10. 模型健康（watch × canary × L4 → 一条告警） ──────────────────
+
+    def test_model_health_degrades_on_real_problems(self):
+        h = _clean_health()
+        h["model_health"] = {
+            "verdict": "degraded",
+            "layers": {"registry": "ok", "canary": "degraded", "l4": "ok"},
+            "counts": {"registry_watched": 9, "canary_failed": 2, "l4_problems": 0},
+            "problems": [
+                {"layer": "canary", "model": "raccoon/raccoon-090dd3",
+                 "detail": "http_400 商汤小浣熊: 积分余额不足"},
+                {"layer": "canary", "model": "dumate/deepseek-v4-pro",
+                 "detail": "http_403 model_access_denied"},
+            ],
+        }
+        res, by = self._run(h)
+        a = by["model_health_degraded"]
+        self.assertTrue(a["triggered"])
+        self.assertEqual(a["severity"], "warning")
+        self.assertIn("调不通 2 个", a["reason"])
+        self.assertIn("积分余额不足", a["details"]["canary_failed"][0]["detail"])
+        self.assertEqual(a["details"]["problems_total"], 2)
+        self.assertEqual(res["active"], ["model_health_degraded"])
+
+    def test_model_health_clean_is_silent(self):
+        res, by = self._run()
+        a = by["model_health_degraded"]
+        self.assertFalse(a["triggered"])
+        self.assertIn("无异常", a["reason"])
+        self.assertEqual(res["active"], [])
+
+    def test_model_health_missing_is_unassessed(self):
+        h = _clean_health()
+        h.pop("model_health", None)
+        _, by = self._run(h)
+        a = by["model_health_degraded"]
+        self.assertFalse(a["triggered"])
+        self.assertTrue(a["reason"].startswith("未评估"))
 
     # ── 1. 无进展任务 ───────────────────────────────────────────────────
 
@@ -391,7 +433,7 @@ class _AlertCase(unittest.TestCase):
     def test_collect_default_smoke(self):
         res = alerts.collect()
         self.assertTrue(res["ok"])
-        self.assertEqual(len(res["alerts"]), 9)
+        self.assertEqual(len(res["alerts"]), 10)
         by = {a["id"]: a for a in res["alerts"]}
         self.assertFalse(by["db_locked"]["triggered"], "临时库写锁探测应正常")
         self.assertFalse(by["backup_failed"]["triggered"])
@@ -407,7 +449,7 @@ class _AlertCase(unittest.TestCase):
         body = r.json()
         self.assertTrue(body["ok"])
         self.assertEqual(body["schema"], "alerts/1")
-        self.assertEqual(len(body["alerts"]), 9)
+        self.assertEqual(len(body["alerts"]), 10)
         self.assertEqual(tuple(a["id"] for a in body["alerts"]), _RULE_IDS)
         self.assertNotIn("memory_backend_unavailable", body["active"])
         # provider 返回记忆后端 down ⇒ 对应告警进入 active

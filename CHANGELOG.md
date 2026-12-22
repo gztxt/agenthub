@@ -1,3 +1,25 @@
+## v0.13.261 — model_health.problems 接入自动告警（第 10 条规则）（2026-12-22）
+
+**来源**：用户令「把 model_health.problems 接进现有告警」。
+
+### 根因
+- 模型健康三层（watch / canary / L4）只在 `/health.model_health.problems` 里可见，需要人主动去看；
+  旧 9 条告警规则不覆盖它 ⇒「在册但调不通」（raccoon 积分耗尽、dumate 403）这类故障不进告警面。
+
+### 改动
+- `src/alerts.py`：新增第 10 条规则 `model_health_degraded`（severity=warning）——
+  `verdict=degraded` 且 `problems` 非空即触发；reason 按层汇总（在册缺失 N 个 /
+  调不通 N 个 / L4 被拒 N 个 agent，各带前 3 个模型）；details 给
+  `registry_missing` / `canary_failed` / `l4_rejected` 各前 5 条 + `problems_total`；
+  字段缺失时写「未评估：缺少 health.model_health」，不误报也不伪装正常。
+- `tests/test_alerts_l0.py`：规则清单 9→10；新增触发 / 不触发 / 未评估三态用例。
+- `src/modelcanary.py`：429 / rate limit 归 `rate_limited_count`，不计 paid 失败——
+  实测 lyria 回 `free-models-per-min` 限流曾被算成「调不通」，占据告警 reason 前三条。
+
+### 验证
+- 定向 `tests/test_alerts_l0.py` 19 例全绿；L0 全量零跳过（计数见 `tests/README.md`）。
+- 重启后 `/api/alerts` 的 `model_health_degraded` 与 `/health.model_health` 同口径。
+
 ## v0.13.260 — watch 配置驱动 + 逐模型 canary + model_health 合成（2026-12-22）
 
 **来源**：用户令「修复 watch；对清单做批量 1-token 调用（88 模型 × 每天一次）；

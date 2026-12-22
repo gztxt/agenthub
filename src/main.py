@@ -146,7 +146,17 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.260"
+VERSION = "0.13.261"
+# ── v0.13.261（2026-12-22）model_health.problems 接入自动告警（第 10 条规则） ──
+# 来源：用户令「把 model_health.problems 接进现有告警」。
+# 根因：模型健康三层（watch/canary/L4）只在 /health.model_health.problems 里可见，要人主动去看；
+#   旧 9 条告警规则不覆盖它 ⇒ 「在册但调不通」（如 raccoon 积分耗尽、dumate 403）不进告警面。
+# 改动：alerts 新增第 10 条规则 model_health_degraded（severity=warning）：
+#   verdict=degraded 且 problems 非空 ⇒ 触发；reason 按层汇总（在册缺失 N / 调不通 N /
+#   L4 被拒 N 个 agent），details 给 registry_missing/canary_failed/l4_rejected 各前 5 条
+#   与 problems_total；字段缺失时写「未评估」，不把取不到当正常、也不乱报。
+# 验证：tests/test_alerts_l0.py 19 例绿；L0 全量零跳过；重启后 /api/alerts 的
+#   model_health_degraded 与 /health.model_health 同口径（当前 19 条 canary 失败）。
 # ── v0.13.260（2026-12-22）watch 配置驱动 + 逐模型 canary + model_health 合成 ──
 # 来源：用户令「修复 watch；对清单做批量 1-token 调用（88 模型 × 每天一次）；优化组合 watch 和 L4」。
 # 根因：① watch 只硬编 manager + vitals_rt 两键（9 类 16 处写死模型只盖 2 处）；

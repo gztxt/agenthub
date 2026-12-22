@@ -81,9 +81,23 @@ class TestAggregate(unittest.TestCase):
         self.assertIn("b/2", d["fails"])
         self.assertIn("model_not_found", d["fails"]["b/2"])
 
+    def test_rate_limited_is_not_death(self):
+        """429 / rate limit 是外部条件（同 vitals 的 flaky），不判死也不进 fails。
+
+        2026-12-22 实测：lyria 三个模型回 `free-models-per-min` 限流，被算成 paid_fail 后
+        告警 reason 前三条全是音乐模型，压住了 raccoon 积分 / dumate 403 这类真故障。
+        """
+        self._fake({"openrouter/google/lyria-4": _fail(
+            429, "http_429 OpenRouter: Rate limit exceeded: free-models-per-min")})
+        d = modelcanary.probe_now(["a/1", "openrouter/google/lyria-4"])
+        self.assertEqual(d["state"], "ok")
+        self.assertEqual(d["rate_limited_count"], 1)
+        self.assertEqual(d["paid_fail_count"], 0)
+        self.assertNotIn("openrouter/google/lyria-4", d["fails"])
+
     def test_free_failure_does_not_degrade(self):
         """免费池每天 12:00 轮换（军规第 4 条）⇒ 它的失败只计数，不判死。"""
-        self._fake({"openrouter/x:free": _fail(429, "http_429 quota")})
+        self._fake({"openrouter/x:free": _fail(402, "http_402 insufficient_quota")})
         d = modelcanary.probe_now(["a/1", "openrouter/x:free"])
         self.assertEqual(d["state"], "ok")
         self.assertEqual(d["free_fail_count"], 1)

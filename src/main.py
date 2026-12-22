@@ -139,7 +139,16 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.258"
+VERSION = "0.13.259"
+# ── v0.13.259（2026-12-22）工作流快捷条从侧栏迁到总览页 ──
+# 来源：用户令「菜单栏显示的项目/任务/Agent/记忆知识/自动化/治理没有实际作用，就是一个
+#   快捷方式，还占用菜单栏空间，请全部迁移到总览页面」。
+# 改动：`#wfNav` 容器由侧栏（#navTree 上方）移入 `#page-classroom` 的 `.home-intro`，
+#   六个芯片与点击行为（go(page) / 展开 AGENTS 组）一字不改，只换落点；侧栏回收
+#   ~24px 手风琴可见高度。CSS 未新增（沿用 .wf-nav/.wf-row/.wf-chip）。
+# 闸门：test_workflow_nav_l0 增「容器必须在 #page-classroom 内且全站唯一」判据，
+#   防止以后被顺手挪回侧栏。
+# 验证：hub.js 重建（25 分片注释变更 ⇒ ?v= 由内容哈希自动更新）；L0 全量零跳过。
 # ── v0.13.258（2026-12-22）L4 探针执行者由 jcode 换为 omp ──
 # 来源：用户令「不要使用 jcode，更换使用 omp 执行」。
 # 改动：`profiles.AGENT_PROBE` 删 `jcode` 项、加 `omp` 项

@@ -2163,8 +2163,8 @@
         <!-- v0.13.52 资源监控：系统菜单新增资源子菜单，列出所有 Agent 进程资源占用，支持一键结束。 -->
         <button class="side-item side-top" id="btnNavResources" data-sys="resources" role="tab" aria-selected="false"
                 aria-label="资源监控" title="资源监控 · 进程资源占用"><svg class="i" aria-hidden="true"><use href="#i-monitor"/></svg><span class="lbl">资源</span></button>
-        <!-- T7-03：工作流导航快捷条（芯片由 25-workflow-nav.js 渲染，无内联 onclick） -->
-        <div id="wfNav" class="wf-nav" role="navigation" aria-label="工作流导航"></div>
+        <!-- v0.13.259（用户令 2026-12-22）：工作流快捷条已迁入总览页（#page-classroom），
+             侧栏不再为纯快捷方式常驻占位。 -->
         <!-- AGENTS / 基础设施 / 系统 三组手风琴由 renderNav() 渲染 -->
         <div id="navTree"></div>
         <!-- v0.13.43：设置从「右侧抽屉」改成手风琴第四组（模型 / GitHub / 认证状态），
@@ -2206,6 +2206,9 @@
                          用 CSS 断点分两份，而不是用 JS 改文字（多一份真相源）。 -->
                     <p class="home-desc only-wide">左侧手风琴收拢全部 <b id="cntAgent">–</b> 个 Agent 与 <b id="cntInfra">–</b> 项基础设施，点选即在右侧打开对应工作台（终端 / 嵌入 / 对话 / 详情按各自能力动态给出）。Ctrl+k唤起搜索框支持所有功能检索。</p>
                     <p class="home-desc only-narrow">左侧 <b id="cntAgent2">–</b> 个 Agent 与 <b id="cntInfra2">–</b> 项基础设施。点左侧图标条进入；点图标条顶部按钮可展开带名称的完整列表。</p>
+                    <!-- v0.13.259（用户令 2026-12-22）：工作流快捷条从侧栏迁到总览。 -->
+                    <p class="home-kicker">常用工作流</p>
+                    <div id="wfNav" class="wf-nav" role="navigation" aria-label="常用工作流导航"></div>
                     <div class="home-stat" id="homeStat">
                         <button class="hs" type="button" data-hs="agents" title="点开左侧 AGENTS 组"><div class="n" id="hsAgent">–</div><div class="t">Agent</div></button>
                         <button class="hs" type="button" data-hs="running" title="可用 = vitals 实测能服的 Agent（装了≠能用：入口壳假卡、账号额度耗尽均不计入）。点开左侧 AGENTS 组"><div class="n" id="hsRunning">–</div><div class="t">可用</div></button>
@@ -4191,7 +4194,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=646e38e4';
+      var HUB_SRC = '/static/hub.js?v=13ae0a16';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

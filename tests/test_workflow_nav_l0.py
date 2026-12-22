@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """L0 hermetic：T7-03 工作流导航快捷条（static/hub/25-workflow-nav.js + index.html #wfNav）。
 
-验收口径：前端导航按工作流（项目/任务/Agent/记忆知识/自动化/治理）调整，**不为美观整页重写**。
+验收口径：六个工作流快捷方式（项目/任务/Agent/记忆知识/自动化/治理）。
+**2026-12-22 用户令**：它们只是快捷方式，不许常驻占侧栏空间 ⇒ 容器必须在总览页
+`#page-classroom` 内，全站唯一；本条由 test_container_moved_into_classroom 防守。
 
 守的不变量：
 1. 6 个工作流齐全且各指向既有页面/分组（不改原 4 组手风琴、不新造页面）；
@@ -90,6 +92,14 @@ class _WorkflowNavCase(unittest.TestCase):
         self.assertNotIn("function renderNav(", self.slice,
                          "不得在 25 分片重定义 renderNav 本体")
         self.assertIn("function renderNav()", self.nav05, "renderNav 本体仍在 05 分片")
+
+    def test_container_moved_into_classroom(self):
+        """2026-12-22 用户令：快捷条迁入总览页，不许再占侧栏空间。"""
+        self.assertEqual(self.html.count('id="wfNav"'), 1, "#wfNav 必须全站唯一")
+        start = self.html.index('id="page-classroom"')
+        end = self.html.index("</section>", start)
+        self.assertTrue(start < self.html.index('id="wfNav"') < end,
+                        "#wfNav 必须在 #page-classroom 内（迁到总览）")
 
     def test_container_and_styles_in_template(self):
         self.assertIn('id="wfNav"', self.html)

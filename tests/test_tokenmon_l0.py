@@ -2,14 +2,15 @@
 # -*- coding: utf-8 -*-
 """L0 hermetic · Token 监控只读桥（token-monitor 集成）。
 
-守五件事：
+守六件事：
   A 导出文件解析口径：today/month/allTime 三段 + 工具/模型行 + 每日/月度趋势，
     坏行跳过、坏数归零，不把「缺字段」读成「有值」。
-  B Hub 聚合口径：多设备求和；**身份字段一律不出返回值**（accountKey/邮箱/设备名），
-    只留 provider / 窗口百分比 / 重置时间。
-  C 出站准入：指向云元数据端点的 Hub 地址必须在发请求**之前**被拒（零网络可判）。
-  D 配置口径：`AH_TOKENMON_EXPORT_DIR` 覆盖默认目录；未配置 Hub 时不伪造可达。
-  E 路由声明：两条 GET 必须在 `authz.READ_ROUTE_SCOPES` 里（读表是授权预览的唯一真源）。
+  B Hub 聚合口径（**v0.111 实测形状**）：`periods` 是跨设备聚合值，限额在顶层
+    `limits.providers` —— 按 devices 再求和会重复计数，把限额挂到设备上会永远取空。
+  C 隐私：Hub 记录里的 accountKey / 邮箱 / 账号名 / 设备名**一律不进返回值**。
+  D 出站准入：指向云元数据端点的 Hub 地址必须在发请求**之前**被拒（零网络可判）。
+  E 配置口径：`AH_TOKENMON_EXPORT_DIR` 覆盖默认目录；未配置 Hub 时不伪造可达。
+  F 路由声明：两条 GET 必须在 `authz.READ_ROUTE_SCOPES` 里（读表是授权预览的唯一真源）。
 
 零宿主依赖：不读真盘、不打网络、不 import src.main。
 """
@@ -47,24 +48,48 @@ EXPORT_DOC = {
     "monthly": [{"month": "2026-12", "tokens": 5000, "cost": 9.5}],
 }
 
+#: v0.111 实测形状：periods 已跨设备聚合；限额在顶层 limits.providers；
+#: devices 只有身份/元数据（含 hostname，必须被剥离）。
 HUB_STATS = {
+    "updatedAt": "2026-12-22T03:46:42.048Z",
+    "periods": {
+        "today": {"totalTokens": 150, "costUsd": 1.5,
+                  "clients": {"codex": 100, "claude": 50},
+                  "clientCosts": {"codex": 1.0, "claude": 0.5}},
+        "month": {"totalTokens": 400, "costUsd": 4.0,
+                  "clients": {"codex": 400}, "clientCosts": {"codex": 4.0}},
+        "allTime": {"totalTokens": 1100, "costUsd": 11.0,
+                    "clients": {"codex": 900, "claude": 200},
+                    "clientCosts": {"codex": 9.0, "claude": 2.0},
+                    "models": {"gpt-5": 1100}, "modelCosts": {"gpt-5": 11.0}},
+    },
     "devices": [
-        {"deviceId": "a", "hostname": "mbp", "updatedAt": "2026-12-21T01:00:00.000Z",
-         "today": {"totalTokens": 100, "costUsd": 1.0,
-                   "clients": {"codex": 100}, "models": {"gpt-5": 100}},
-         "month": {"totalTokens": 300, "costUsd": 3.0, "clients": {"codex": 300}},
-         "allTime": {"totalTokens": 900, "costUsd": 9.0, "clients": {"codex": 900}},
-         "limits": {"providers": [
-             {"provider": "claude", "accountKey": "sha256:abc",
-              "accountEmail": "someone@example.com", "accountName": "Someone",
-              "windows": [{"kind": "session", "usedPercent": 40,
-                           "remainingPercent": 60, "resetsAt": "2026-12-21T05:00:00.000Z"}]}]}},
-        {"deviceId": "b", "hostname": "srv",
-         "today": {"totalTokens": 50, "costUsd": 0.5},
-         "month": {"totalTokens": 100, "costUsd": 1.0},
-         "allTime": {"totalTokens": 200, "costUsd": 2.0}},
-    ]
+        {"deviceId": "a", "hostname": "mbp", "updatedAt": "2026-12-22T03:40:00.000Z"},
+        {"deviceId": "b", "hostname": "srv", "updatedAt": "2026-12-22T03:45:00.000Z"},
+    ],
+    "limits": {"providers": [
+        {"provider": "claude", "status": "ok", "accountKey": "sha256:abc",
+         "accountEmail": "someone@example.com", "accountName": "Someone",
+         "accountLabel": "工作号", "workspaceKind": "personal",
+         "windows": [{"kind": "session", "usedPercent": 40,
+                      "remainingPercent": 60, "resetsAt": "2026-12-22T05:00:00.000Z"}]},
+        {"provider": "codex", "status": "unavailable", "windows": []},
+    ]},
 }
+
+#: 旧形状（每设备带 today/month/allTime、限额挂设备）：仅作回退兼容。
+HUB_LEGACY = {"devices": [
+    {"deviceId": "a", "today": {"totalTokens": 100, "costUsd": 1.0,
+                                "clients": {"codex": 100}},
+     "month": {"totalTokens": 300, "costUsd": 3.0},
+     "allTime": {"totalTokens": 900, "costUsd": 9.0},
+     "limits": {"providers": [{"provider": "claude", "status": "ok",
+                               "windows": [{"kind": "session", "usedPercent": 10,
+                                            "remainingPercent": 90}]}]}},
+    {"deviceId": "b", "today": {"totalTokens": 50, "costUsd": 0.5},
+     "month": {"totalTokens": 100, "costUsd": 1.0},
+     "allTime": {"totalTokens": 200, "costUsd": 2.0}},
+]}
 
 
 class ParseExportTest(unittest.TestCase):
@@ -99,20 +124,35 @@ class ParseExportTest(unittest.TestCase):
 
 
 class AggregateHubTest(unittest.TestCase):
-    def test_sums_devices(self):
+    def test_periods_are_aggregated_not_summed_again(self):
+        """periods 已是跨设备聚合 ⇒ 再按 devices 求和会把总量翻倍。"""
         d = tokenmon.aggregate_hub_stats(HUB_STATS)
+        self.assertEqual(d["updated_at"], "2026-12-22T03:46:42.048Z")
         self.assertEqual(d["device_count"], 2)
         self.assertEqual(d["totals"]["today"]["tokens"], 150.0)
         self.assertEqual(d["totals"]["allTime"]["cost"], 11.0)
-        self.assertEqual(d["updated_at"], "2026-12-21T01:00:00.000Z")
+        self.assertEqual(d["tools"][0]["name"], "codex")
+        self.assertEqual(d["tools"][0]["allTime"], 900.0)
+        self.assertEqual([m["name"] for m in d["models"]], ["gpt-5"])
+
+    def test_limits_come_from_top_level_and_skip_unavailable(self):
+        d = tokenmon.aggregate_hub_stats(HUB_STATS)
+        self.assertEqual([p["provider"] for p in d["limits"]], ["claude"],
+                         "unavailable/notConfigured 的 provider 不该进页面（不是「限额为 0」）")
+        self.assertEqual(d["limits"][0]["windows"][0]["remaining_percent"], 60.0)
 
     def test_identity_fields_stripped(self):
         d = tokenmon.aggregate_hub_stats(HUB_STATS)
         raw = json.dumps(d, ensure_ascii=False)
-        for bad in ("accountKey", "accountEmail", "accountName", "someone@example.com", "mbp", "srv"):
+        for bad in ("accountKey", "accountEmail", "accountName", "accountLabel",
+                    "workspaceKind", "someone@example.com", "mbp", "srv", "工作号"):
             self.assertNotIn(bad, raw, "身份字段 %s 不该出现在返回值里" % bad)
-        self.assertEqual(d["limits"][0]["provider"], "claude")
-        self.assertEqual(d["limits"][0]["windows"][0]["remaining_percent"], 60.0)
+
+    def test_legacy_shape_falls_back_to_device_sum(self):
+        d = tokenmon.aggregate_hub_stats(HUB_LEGACY)
+        self.assertEqual(d["totals"]["today"]["tokens"], 150.0)
+        self.assertEqual(d["totals"]["allTime"]["cost"], 11.0)
+        self.assertEqual([p["provider"] for p in d["limits"]], ["claude"])
 
     def test_empty_hub(self):
         d = tokenmon.aggregate_hub_stats({})
@@ -122,10 +162,19 @@ class AggregateHubTest(unittest.TestCase):
 
 
 class HistoryTest(unittest.TestCase):
-    def test_daily_sorted_capped(self):
+    def test_daily_sorted_capped_and_daily_totals_fallback(self):
         rows = tokenmon.aggregate_hub_history({"daily": [
             {"date": "2026-12-20", "tokens": 2}, {"date": "2026-12-19", "tokens": 1}]})
         self.assertEqual([r["date"] for r in rows], ["2026-12-19", "2026-12-20"])
+        rows2 = tokenmon.aggregate_hub_history({"dailyTotals": [
+            {"date": "2026-12-18", "tokens": 3, "cost": 0.3}]})
+        self.assertEqual(rows2[0]["date"], "2026-12-18")
+
+    def test_monthly_rows(self):
+        rows = tokenmon.aggregate_hub_monthly({"monthly": [
+            {"month": "2026-12", "tokens": 10, "cost": 1},
+            {"month": "2026-11", "tokens": 5, "cost": 0.5}]})
+        self.assertEqual([r["month"] for r in rows], ["2026-11", "2026-12"])
 
 
 class ConfigAndGuardTest(unittest.TestCase):

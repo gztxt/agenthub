@@ -25,6 +25,7 @@
   `PAGE_LABELS`、go() 进页钩子、`#page-tokenmon` 页面与 `static/hub/26-tokenmon.js`
   （工具 / 模型 / 每日趋势 / 限额 / 接入 五个视图，全部 data-* 委托，无 inline onclick）。
 - 未接入 / Hub 不可达 / 导出解析失败都在页内如实上屏；KPI 在无来源时显示空态而非 0。
+- **Hub 形状按 v0.111 实测对齐**（2026-12-22）：`/api/stats` 的 `periods` 是跨设备聚合值、限额在顶层 `limits.providers`；按 devices 求和会重复计数，把限额挂设备上会永远取空。`unavailable`/`notConfigured` 的 provider（窗口为空）不进页面 —— 那不是「限额为 0」。`/api/history` 的 `daily`/`monthly` 直接喂趋势视图，`daily` 缺时回退 `dailyTotals`。
 - 闸门同步：`authz.READ_ROUTE_SCOPES` +2（process.inspect，读表 151→153）；
   `test_sys_pages_layout.SYS_PAGES` +tokenmon；前端预算（分片数 / bundle / index）
   按实测上调并写明理由；新增 `tests/test_tokenmon_l0.py`（解析/聚合/身份字段剥离/出站准入/路由声明）。

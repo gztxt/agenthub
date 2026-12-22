@@ -181,58 +181,114 @@ def _hub_rows(devices: List[dict], field: str) -> List[Dict[str, Any]]:
     return list(rows.values())
 
 
-def aggregate_hub_stats(doc: Any) -> Dict[str, Any]:
-    """纯函数：Hub `/api/stats` → 多设备聚合（总量 / 工具 / 模型 / 限额）。
+def _limits_from(src: Any) -> List[Dict[str, Any]]:
+    """从 limits（{providers:[...]}）抽展示信息：provider + 窗口 + 百分比 + 重置时间。
 
-    只取展示需要的字段：provider + 窗口 + 百分比 + 重置时间；
-    accountKey / 邮箱 / 设备名等身份字段不进入返回值。
+    notConfigured / unavailable 的 provider（windows 为空）不进页面 —— 它们不是
+    「限额为 0」，而是「这条限额源没配/不可用」，混进来会把空态读成满额。
+    身份字段（accountKey/accountName/accountEmail/accountLabel/workspaceKind）一律丢弃。
+    """
+    src = src if isinstance(src, dict) else {}
+    lim = src.get("limits") if isinstance(src.get("limits"), dict) else src
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    providers = lim.get("providers") if isinstance(lim, dict) else None
+    for prov in providers or []:
+        if not isinstance(prov, dict) or not prov.get("provider"):
+            continue
+        if str(prov.get("status") or "").lower() in ("notconfigured", "unavailable", "error"):
+            continue
+        windows = []
+        for w in prov.get("windows") or []:
+            if not isinstance(w, dict):
+                continue
+            windows.append({"kind": str(w.get("kind") or ""),
+                            "used_percent": round(_num(w.get("usedPercent")), 1),
+                            "remaining_percent": round(_num(w.get("remainingPercent")), 1),
+                            "resets_at": w.get("resetsAt") or None})
+        if not windows:
+            continue
+        key = (str(prov["provider"]), tuple((w["kind"], w["resets_at"]) for w in windows))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"provider": str(prov["provider"]), "windows": windows[:6]})
+    return sorted(out, key=lambda r: r["provider"])[:MAX_LIMITS]
+
+
+def _rows_from_maps(periods: Dict[str, dict], field: str, cost_field: str) -> List[Dict[str, Any]]:
+    rows = _rows_from_periods(periods, field)
+    _attach_costs(rows, periods, cost_field)
+    return rows
+
+
+def aggregate_hub_stats(doc: Any) -> Dict[str, Any]:
+    """纯函数：Hub `/api/stats` → 展示用汇总（总量 / 工具 / 模型 / 限额）。
+
+    真实形状（2026-12-22 对本机 node-hub v0.111 实测）：
+      {updatedAt, periods:{today|month|allTime:{totalTokens,costUsd,clients,clientCosts,
+       models,modelCosts,...}}, devices:[{deviceId,hostname,...}],
+       limits:{providers:[{provider,status,windows:[{kind,usedPercent,remainingPercent,resetsAt}]}]}}
+    注意：**限额在顶层 limits**，不是挂在每台设备上；periods 已是跨设备聚合值，
+    再按 devices 求和会重复计数。旧形状（每设备带 today/month/allTime）仅作回退。
     """
     doc = doc if isinstance(doc, dict) else {}
+    periods = doc.get("periods") if isinstance(doc.get("periods"), dict) else {}
     devices = [d for d in (doc.get("devices") or []) if isinstance(d, dict)]
     totals = {k: {"tokens": 0.0, "cost": 0.0} for k in ("today", "month", "allTime")}
-    limits: List[Dict[str, Any]] = []
-    updated: Optional[str] = None
-    for dev in devices:
-        if isinstance(dev.get("updatedAt"), str) and (updated is None or dev["updatedAt"] > updated):
-            updated = dev["updatedAt"]
-        for key in ("today", "month", "allTime"):
-            tp = _period(dev.get(key))
-            totals[key]["tokens"] += tp["tokens"]
-            totals[key]["cost"] += tp["cost"]
-        lim = dev.get("limits") if isinstance(dev.get("limits"), dict) else {}
-        for prov in lim.get("providers") or []:
-            if not isinstance(prov, dict) or not prov.get("provider"):
-                continue
-            windows = []
-            for w in prov.get("windows") or []:
-                if not isinstance(w, dict):
-                    continue
-                windows.append({"kind": str(w.get("kind") or ""),
-                                "used_percent": round(_num(w.get("usedPercent")), 1),
-                                "remaining_percent": round(_num(w.get("remainingPercent")), 1),
-                                "resets_at": w.get("resetsAt") or None})
-            limits.append({"provider": str(prov["provider"]), "windows": windows[:6]})
+    if any(isinstance(periods.get(k), dict) for k in totals):
+        for key in totals:
+            totals[key] = _period(periods.get(key))
+        tools = _sorted(_rows_from_maps(periods, "clients", "clientCosts"))
+        models = _sorted(_rows_from_maps(periods, "models", "modelCosts"))
+    else:
+        for dev in devices:
+            for key in totals:
+                tp = _period(dev.get(key))
+                totals[key]["tokens"] += tp["tokens"]
+                totals[key]["cost"] += tp["cost"]
+        tools = _sorted(_hub_rows(devices, "clients"))
+        models = _sorted(_hub_rows(devices, "models"))
+    limits = _limits_from(doc)
+    if not limits and devices:
+        limits = _limits_from({"providers": [p for dev in devices
+                                             for p in ((dev.get("limits") or {}).get("providers") or [])]})
+    updated = doc.get("updatedAt")
     return {
         "device_count": len(devices),
-        "updated_at": updated,
+        "updated_at": updated if isinstance(updated, str) else None,
         "totals": totals,
-        "tools": _sorted(_hub_rows(devices, "clients")),
-        "models": _sorted(_hub_rows(devices, "models")),
-        "limits": sorted(limits, key=lambda r: r["provider"])[:MAX_LIMITS],
+        "tools": tools,
+        "models": models,
+        "limits": limits,
     }
 
 
 def aggregate_hub_history(doc: Any) -> List[Dict[str, Any]]:
-    """纯函数：Hub `/api/history` → 每日汇总（只认 daily 行）。"""
+    """纯函数：Hub `/api/history` → 每日汇总（只认 daily 行；daily 缺时回退 dailyTotals）。"""
     doc = doc if isinstance(doc, dict) else {}
+    rows = doc.get("daily") if isinstance(doc.get("daily"), list) else doc.get("dailyTotals")
     out: List[Dict[str, Any]] = []
-    for row in doc.get("daily") or []:
+    for row in rows or []:
         if not isinstance(row, dict) or not row.get("date"):
             continue
         out.append({"date": str(row["date"]), "tokens": _num(row.get("tokens")),
                     "cost": _num(row.get("cost"))})
     out.sort(key=lambda r: r["date"])
     return out[-MAX_DAILY:]
+
+
+def aggregate_hub_monthly(doc: Any) -> List[Dict[str, Any]]:
+    """纯函数：Hub `/api/history` → 月度汇总。"""
+    doc = doc if isinstance(doc, dict) else {}
+    out: List[Dict[str, Any]] = []
+    for row in doc.get("monthly") or []:
+        if not isinstance(row, dict) or not row.get("month"):
+            continue
+        out.append({"month": str(row["month"]), "tokens": _num(row.get("tokens")),
+                    "cost": _num(row.get("cost"))})
+    out.sort(key=lambda r: r["month"])
+    return out[-36:]
 
 
 def _hub_get(path: str) -> Dict[str, Any]:
@@ -323,12 +379,15 @@ def _build_summary() -> Dict[str, Any]:
     url, secret = hub_conf()
     hub_stats: Optional[Dict[str, Any]] = None
     hub_history: List[Dict[str, Any]] = []
+    hub_monthly: List[Dict[str, Any]] = []
     if url:
         try:
             hub_stats = aggregate_hub_stats(_hub_get("/api/stats"))
             data["used"].append("hub")
             try:
-                hub_history = aggregate_hub_history(_hub_get("/api/history"))
+                hist_doc = _hub_get("/api/history")
+                hub_history = aggregate_hub_history(hist_doc)
+                hub_monthly = aggregate_hub_monthly(hist_doc)
             except Exception as e:  # noqa: BLE001 —— 历史是增强项，失败只记警告
                 warnings.append("Hub 历史不可用：%s" % e)
             hh: Optional[Dict[str, Any]] = None
@@ -360,6 +419,8 @@ def _build_summary() -> Dict[str, Any]:
             data["used"].append("export(daily)")
         elif hub_history:
             data["daily"] = hub_history
+            data["monthly"] = hub_monthly
+            data["used"].append("hub(history)")
     elif export_parsed:
         data["totals"] = export_parsed.get("totals")
         data["tools"] = export_parsed.get("tools") or []

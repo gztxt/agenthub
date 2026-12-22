@@ -1,3 +1,27 @@
+## v0.13.258 — L4 探针执行者由 jcode 换为 omp（2026-12-22）
+
+**来源**：用户令「不要使用 jcode，更换使用 omp 执行」。
+
+### 根因
+- v0.13.257 把探针模型降到 `workbuddy/hy4flash-dev` 后，用户进一步要求**不再由 jcode 执行**
+  探针（当天 15,976 tokens 全部来自探针，模型换成更便宜的等于把它彻底移出日常路径）。
+- 探针本身必须保留：它是「agent 端到端真能应答」的唯一判据，能抓额度耗尽/鉴权失效这类
+  L2 静态检查抓不到的假绿。
+
+### 改动
+- `profiles.AGENT_PROBE`：删除 `jcode` 项，新增 `omp` 项
+  `{"verify_argv": ["omp", "-p", "--model", "{m}", "{p}"]}`（oh-my-pi 的 `-p` 为非交互模式，
+  实测 `--model workbuddy/hy4flash-dev` 数秒回「好」，rc=0）。
+- 语义如实：jcode 没有 verify_argv 后，健康页将其标为「未实测应答」（skipped），
+  **不拿 omp 的回答冒充 jcode 可用**；omp 由此获得真探针（此前只到 L2）。
+- 频率/成本不变：仍受 `RT_TTL=86400s` 与 `RT_MAX_TRIES` 约束。
+
+### 验证
+- omp 手工同命令：`omp -p --model workbuddy/hy4flash-dev "只回复一个字：好"` → rc=0、「好」。
+- L0 全量零跳过；重启后 sweep 记录 omp 的 rt_state。
+
+---
+
 ## v0.13.257 — L4 探针模型换更便宜档：workbuddy/hy4flash-dev（2026-12-22）
 
 **来源**：用户令「换更便宜的探针模型：workbuddy/hy4flash-dev」，并追问探针作用。

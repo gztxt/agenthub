@@ -139,7 +139,15 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.257"
+VERSION = "0.13.258"
+# ── v0.13.258（2026-12-22）L4 探针执行者由 jcode 换为 omp ──
+# 来源：用户令「不要使用 jcode，更换使用 omp 执行」。
+# 改动：`profiles.AGENT_PROBE` 删 `jcode` 项、加 `omp` 项
+#   （`omp -p --model {m} {p}`，非交互；实测 hy4flash-dev 数秒回「好」rc=0）。
+# 语义：**不伪造**——jcode 失去 verify_argv ⇒ 健康页显示「未实测应答」（skipped），
+#   而不是拿 omp 的回答冒充 jcode 可用；omp 从此有真探针（此前它停在 L2）。
+# 成本：仍受 RT_TTL 24h / RT_MAX_TRIES 约束，不新增频率。
+# 验证：omp 手工同命令 rc=0 回「好」；L0 全量零跳过；重启后 sweep 记录 omp。
 # ── v0.13.257（2026-12-22）L4 探针模型换更便宜档：workbuddy/hy4flash-dev ──
 # 根因：v0.13.256 接入 Token 监控后，页面出现「jcode 今天 16k」——定位为 vitals L4
 #   每 24h 一次的**探针**真请求（RT_PROMPT「只回复一个字：好」）。数值真实，但默认

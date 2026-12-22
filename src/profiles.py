@@ -889,7 +889,11 @@ CLI_DISPLAY = {s["names"][0]: s["display"] for s in CLI_ALIASES.values()}
 # 根本不存在，硬塞只会把「模型标识不对」读成「Agent 坏了」。故这三个保留各自默认模型。
 AGENT_PROBE: Dict[str, dict] = {
     "claude": {"verify_argv": ["claude", "-p", "{p}", "--model", "{m}"]},
-    "jcode":  {"verify_argv": ["jcode", "run", "--model", "{m}", "{p}"]},
+    # 2026-12-22 用户令：L4 探针**不再调用 jcode**（当天 15,976 tokens 全部来自探针），
+    # 改由 omp（oh-my-pi）执行：`omp -p` 非交互，实测 `--model workbuddy/hy4flash-dev`
+    # 数秒内回「好」（rc=0）。代价如实标注：jcode 因此失去「实测应答」判据（skipped），
+    # 不伪造 answered —— 健康页会把 jcode 显示为「未实测应答」，那是准确的。
+    "omp":    {"verify_argv": ["omp", "-p", "--model", "{m}", "{p}"]},
     "codex":  {"aliases": ["codex", "fcc-codex"],
                # --skip-git-repo-check 必需：cwd（技术文档根）不在 codex 信任目录里，
                # 缺这个参数 codex 会 rc=1 报「Not inside a trusted directory」——

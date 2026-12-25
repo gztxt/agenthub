@@ -1,3 +1,32 @@
+## 2026-12-25 登录闸门 hub.js 加载失败：自愈重试 + 真因提示（不重启生效）
+
+**来源**：用户报障「登录框显示错误 hub.js 加载失败：检查 agenthub 服务」。
+
+### 取证（本机实测，非推断）
+- 服务健康：`/health` 200；`/static/hub.js?v=<md5>` 200，gzip/br 解压后与磁盘 833515 B 逐字节一致，`?v=` == md5 前 8 位 ⇒ immutable 分支未受影响。
+- 服务日志（12-25 23:50→23:57）：报障时间窗内**没有任何** `/static/hub.js` 的 4xx/5xx；23:56:06 的登录序列 POST login 200 → GET / 304 → whoami 200 → hub.js 200 → 应用正常。
+  ⇒ 失败那次请求没有到达服务端（瞬时断连/客户端中途放弃），旧文案「检查 agenthub 服务」把客户端网络问题指错给服务。
+- 旧实现缺陷：`loadHub()` 单次注入 `<script>`，`onerror` 即永久停在登录框；无重试、无 onload 校验、无重试入口；`whoami` 非 2xx/网络错误被静默当成「未登录」显示登录表单。
+
+### 改动（`templates/index.html` 登录闸门引导脚本；Jinja auto_reload ⇒ 即时生效，无需重启）
+- `loadHub(attempt)`：失败自动重试 2 次（第 2/3 次 URL 追加 `&retry=N`，`?v=` 不变仍走 immutable）；
+  `onload` 校验 `typeof window.go === 'function'`，脚本到了却没执行时报「已加载但未执行」；
+  3 次全败才报错，先 `GET /health`（no-store）三档判定：在线 / 不可达 / 未确认，给对得上的文案 + 「重试加载工作台」按钮。
+- `whoami`：HTTP 非 2xx 或网络失败不再静默给登录表单，显示「会话检查失败：<原因>」；`username:null` 仍是正常未登录。
+- `hubLoadSeq`：连点重试只认最后一次。
+
+### 验证（无头 Chromium + CDP 路由注入；临时会话已吊销）
+- 正常：`go=function`、门隐藏、无错误。
+- 单次 hub.js 失败（第 1 次 abort）→ 自动 `&retry=1` 恢复，用户无感。
+- 3 次全 abort + `/health` 200 → 「已重试 3 次；服务在线，静态资源未取到」+ 重试按钮；解除拦截后点按钮恢复（`go=function`）。
+- hub.js 返回 200 空脚本 → 「已加载但未执行」。
+- `whoami` 返回 `username:null` → 干净登录框；`whoami` 断连 → 「会话检查失败：Failed to fetch」。
+- `scripts/frontend_lint.py` 25/25；`pytest tests/test_frontend_budget.py tests/test_hubjs_split.py tests/test_cache_policy.py -q` → 24 passed。
+- 备份：`templates/index.html.bak-20261226_001312-hubjs-retry`。
+
+### 未做 / 留待下次（需重启 hub，`term_sessions=1` 按活会话军规未重启）
+- `src/embed_proxy.py` 两处同链路问题已复现：① 未登录 302 的 `next=` 丢 query（`_req_line` 去 query）⇒ 登录后嵌页 `?k=` 丢失（magpie 落到 sign-in 页）；② `probeEmbed` 的 no-cors fetch 被 `doc_like` 当文档 ⇒ 每次开嵌页多 2 个 302 + 2 份 341KB 登录页下载。
+
 ## v0.13.261 — model_health.problems 接入自动告警（第 10 条规则）（2026-12-22）
 
 **来源**：用户令「把 model_health.problems 接进现有告警」。

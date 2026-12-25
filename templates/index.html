@@ -4221,11 +4221,59 @@
         if (n) { location.href = n; return; }
         location.reload();
       }
-      function loadHub() {
-        gate.style.display = 'none';
+      /* 2026-12-25：单次脚本加载失败就永久停在登录框，且不管真因一律报「检查 agenthub 服务」
+         （用户实测错误文案；服务日志里那次请求根本没到服务端 ⇒ 瞬时断连/重启也会背锅）。
+         改为：① 自动重试 2 次（带 &retry= 绕缓存，?v= 不变仍走 immutable）；② onload 却没定义
+         go ⇒ 报「已加载未执行」而不是假装成功；③ 三次都失败先探 /health 再给对得上的报错，
+         并就地带一个「重试加载工作台」按钮，不必重输密码。 */
+      var HUB_TRIES = 3, hubLoadSeq = 0;
+      function _diag(m) { try { (window.__DIAG_LOG__ || (window.__DIAG_LOG__ = [])).push(m); } catch (e) {} }
+      function loadFailed(msg) {
+        gate.style.display = 'flex';
+        btn.disabled = false; btn.textContent = '登录';
+        err.textContent = '';
+        var tx = document.createElement('span');
+        tx.textContent = msg;
+        var rb = document.createElement('button');
+        rb.type = 'button'; rb.className = 'btn sm ghost'; rb.textContent = '重试加载工作台';
+        rb.style.marginTop = '6px';
+        rb.addEventListener('click', function () { err.textContent = ''; loadHub(0); });
+        err.appendChild(tx); err.appendChild(document.createElement('br')); err.appendChild(rb);
+      }
+      function probeHealth(cb) {   /* true=在线 / false=不可达 / null=超时未确认 */
+        var done = false;
+        function fin(v) { if (done) return; done = true; cb(v); }
+        try {
+          fetch('/health', { cache: 'no-store', credentials: 'same-origin' })
+            .then(function (r) { fin(!!r.ok); }, function () { fin(false); });
+          setTimeout(function () { fin(null); }, 3000);
+        } catch (e) { fin(false); }
+      }
+      function loadHub(attempt) {
+        var n = attempt || 0, seq = ++hubLoadSeq;
+        if (n === 0) { gate.style.display = 'none'; err.textContent = ''; }
         var s = document.createElement('script');
-        s.src = HUB_SRC;
-        s.onerror = function () { gate.style.display = 'flex'; fail('hub.js 加载失败：检查 agenthub 服务'); };
+        s.src = HUB_SRC + (n ? '&retry=' + n : '');
+        s.onload = function () {
+          if (seq !== hubLoadSeq) return;
+          if (typeof window.go === 'function') { gate.style.display = 'none'; err.textContent = ''; return; }
+          _diag('hub.js 已加载但未执行: ' + s.src);
+          loadFailed('hub.js 已加载但未执行：浏览器版本过旧或被扩展拦截，请刷新或换浏览器');
+        };
+        s.onerror = function () {
+          if (seq !== hubLoadSeq) return;
+          if (s.parentNode) s.parentNode.removeChild(s);
+          _diag('hub.js 加载失败 attempt=' + (n + 1) + ': ' + s.src);
+          if (n + 1 < HUB_TRIES) { setTimeout(function () { if (seq === hubLoadSeq) loadHub(n + 1); }, 350 * (n + 1)); return; }
+          probeHealth(function (alive) {
+            if (seq !== hubLoadSeq) return;
+            loadFailed(alive === true
+              ? 'hub.js 加载失败（已重试 ' + HUB_TRIES + ' 次；服务在线，静态资源未取到）——点下方重试或刷新'
+              : alive === false
+                ? 'hub.js 加载失败：agenthub 服务不可达（已重试 ' + HUB_TRIES + ' 次）'
+                : 'hub.js 加载失败（已重试 ' + HUB_TRIES + ' 次；服务状态未能确认）——点下方重试或刷新');
+          });
+        };
         document.body.appendChild(s);
       }
       form.addEventListener('submit', function (e) {
@@ -4257,17 +4305,27 @@
       try { known = (localStorage.getItem('hub.login.user') || '').trim(); } catch (e) {}
       if (known) uEl.value = known;
       fetch('/api/users/whoami', { credentials: 'same-origin' })
-        .then(function (r) { if (!r.ok) throw new Error('no-session'); return r.json(); })
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json().then(function (d) { return d || {}; },
+                               function () { throw new Error('返回不是 JSON'); });
+        })
         .then(function (d) {
-          if (!d || !d.username) throw new Error('no-session');
+          if (!d.username) throw new Error('no-session');
           try { localStorage.setItem('hub.login.user', d.username); } catch (e) {}
           if (nextUrl()) { afterLogin(); return; }
           loadHub();
         })
-        .catch(function () {
-          try { localStorage.removeItem('hub.term.token'); } catch (e) {}
-          err.textContent = '';
-          uEl.focus();
+        .catch(function (e) {
+          try { localStorage.removeItem('hub.term.token'); } catch (x) {}
+          if (e && e.message === 'no-session') {   /* 真·未登录：静默给登录框 */
+            err.textContent = '';
+            uEl.focus();
+            return;
+          }
+          /* 不是「没登录」而是「问不到服务端」：别装作正常登录表单，把真因写出来 */
+          _diag('whoami 失败: ' + ((e && e.message) || e));
+          fail('会话检查失败：' + ((e && e.message) || '网络错误') + '（点登录可重试）');
         });
     })();
     </script>

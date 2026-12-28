@@ -146,7 +146,13 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.262"
+VERSION = "0.13.263"
+# ── v0.13.263（2026-12-29）embed 桥未登录回跳保留 query + 探活不当文档 ──
+# 来源：合并 master 前全仓审计，CHANGELOG 2026-12-25「未做/留待下次」两项同链路问题。
+# 改动：embed_proxy 新增 _req_target（path+query 只用于 302 的 next= 回跳，日志仍去
+#   query 防 ?k= 进审计）与 _is_fetch_probe（sec-fetch-dest: empty 的 no-cors 探活
+#   不再被 doc_like 当文档，未登录回小体积 401 而非 302+整份登录页）。
+# 验证：test_embed_proxy_basic_gate 新增回跳/探活判据用例；L0 全量零跳过。
 # ── v0.13.262（2026-12-23/29）Token 监控口径与看板重排 ──
 # 来源：用户令优化 token 监控前后端（数据准确、agent/工具对账、看板排版）。
 # 改动：tokenmon 口径修复（agents/tools/models 同源总量对齐、magpie 网关账仅并列对账

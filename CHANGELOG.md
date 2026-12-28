@@ -1,3 +1,20 @@
+## v0.13.263 — embed 桥未登录回跳保留 query + 探活不当文档（2026-12-29）
+
+**来源**：合并 master 前全仓代码+会话记录审计，唯一确认的代码级遗留为 2026-12-25
+「未做/留待下次」两项同链路问题，本次闭合。
+
+### 改动（`src/embed_proxy.py`）
+- `_req_target`：完整请求目标（path+query）只用于未登录 302 的 `next=` 回跳，
+  登录后嵌页 `?k=` 不再丢失；日志与 `doc_like` 判据仍用去 query 的 path，
+  避免 query 进审计日志。
+- `_is_fetch_probe`：`sec-fetch-dest: empty` 的 no-cors 探活不再被 `doc_like`
+  当文档，未登录回小体积 401，不再多下载 302 + 整份登录页；no-cors 下
+  opaque 响应照样 resolve，存活判定不受影响。
+
+### 验证
+- `tests/test_embed_proxy_basic_gate.py` 新增回跳保留 query / 探活判据用例。
+- pre-commit L0 hermetic 全量零跳过（提交时）。
+
 ## 2026-12-25 登录闸门 hub.js 加载失败：自愈重试 + 真因提示（不重启生效）
 
 **来源**：用户报障「登录框显示错误 hub.js 加载失败：检查 agenthub 服务」。

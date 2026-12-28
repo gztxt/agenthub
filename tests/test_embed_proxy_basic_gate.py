@@ -145,3 +145,28 @@ class TestIframeLoginGate(unittest.TestCase):
         self.assertIn("top.location.replace", html)
         self.assertIn('target="_top"', html, "无 JS 时必须有可点链接")
         self.assertIn("172.16.3.227:3102", html)
+
+
+class TestReqTargetAndFetchProbe(unittest.TestCase):
+    """2026-12-25 留待两项：next= 回跳保留 query；no-cors 探活不当文档。"""
+
+    def test_req_target_keeps_query(self):
+        h = b"GET /chat?k=abc&x=1 HTTP/1.1\r\nHost: zzst:3201\r\n\r\n"
+        self.assertEqual(embed_proxy._req_target(h), b"/chat?k=abc&x=1")
+        # 日志/doc_like 用的 path 仍去 query
+        self.assertEqual(embed_proxy._req_line(h), (b"GET", b"/chat"))
+
+    def test_req_target_fallbacks(self):
+        self.assertEqual(embed_proxy._req_target(b"garbage\r\n\r\n"), b"/")
+        self.assertEqual(
+            embed_proxy._req_target(b"GET http://evil.example/x HTTP/1.1\r\n\r\n"),
+            b"/")
+
+    def test_fetch_probe_detection(self):
+        probe = (b"GET / HTTP/1.1\r\nHost: zzst:3201\r\n"
+                 b"Sec-Fetch-Dest: empty\r\nSec-Fetch-Mode: no-cors\r\n\r\n")
+        self.assertTrue(embed_proxy._is_fetch_probe(probe))
+        doc = (b"GET / HTTP/1.1\r\nHost: zzst:3201\r\n"
+               b"Sec-Fetch-Dest: iframe\r\nAccept: text/html\r\n\r\n")
+        self.assertFalse(embed_proxy._is_fetch_probe(doc))
+        self.assertFalse(embed_proxy._is_fetch_probe(b"GET / HTTP/1.1\r\n\r\n"))

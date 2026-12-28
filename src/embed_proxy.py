@@ -445,6 +445,29 @@ def _req_line(header: bytes) -> tuple[bytes, bytes]:
     return parts[0].upper(), parts[1].split(b"?", 1)[0]
 
 
+def _req_target(header: bytes) -> bytes:
+    """完整请求目标（path+query）。只用于未登录 302 的 next= 回跳：
+    嵌页靠 ?k= 等 query 定位，丢了登录后落到上游 sign-in 页（2026-12-25 复现）。
+    日志与 doc_like 判据仍用去 query 的 path，避免 query 进审计日志。"""
+    parts = header.split(b"\r\n", 1)[0].split(b" ")
+    if len(parts) < 2 or not parts[1].startswith(b"/"):
+        return b"/"
+    return parts[1]
+
+
+def _is_fetch_probe(header: bytes) -> bool:
+    """fetch/XHR 探活（sec-fetch-dest: empty），不是文档导航。
+
+    probeEmbed 的 no-cors fetch 打到桥根路径时曾被 doc_like 当文档，
+    未登录时回 302+整份登录页（341KB）白下载（2026-12-25 复现）。
+    探活只需知道端口活着：回小体积 401 即可，no-cors 下 opaque 响应
+    照样 resolve，不影响存活判定。"""
+    for ln in header.split(b"\r\n"):
+        if ln.lower().startswith(b"sec-fetch-dest:"):
+            return ln.split(b":", 1)[1].strip().lower() == b"empty"
+    return False
+
+
 def _cookie_has(header: bytes, name: str, token: str) -> bool:
     for ln in header.split(b"\r\n"):
         if not ln.lower().startswith(b"cookie:"):
@@ -1334,8 +1357,9 @@ class EmbedProxy:
             # **绝不记 Cookie/token**。放行只记文档/顶层请求，静态资源不刷屏；拒绝按面记。
             _peer = _peer_of(writer)
             _p = path.decode(errors="replace") or "/"
-            doc_like = (method == b"GET" and (b"text/html" in header.lower()
-                                              or path == b"/" or bool(_HTML_PATH.search(path))))
+            doc_like = (method == b"GET" and not _is_fetch_probe(header)
+                        and (b"text/html" in header.lower()
+                             or path == b"/" or bool(_HTML_PATH.search(path))))
             # agent 级授权：管理员 perms=None 放行；普通用户必须被勾选了该模块。
             # 未授权一律 403（页面/接口都不给半截），别回落到上游（2026-11-08）。
             if _ok and self.perm and _perms is not None and self.perm not in _perms:
@@ -1354,7 +1378,7 @@ class EmbedProxy:
                 if doc_like and not _is_upgrade(header):
                     host = _host_of(header) or "127.0.0.1"
                     nxt = urllib.parse.quote("http://%s:%d%s" % (host, self.listen[1],
-                                                                 path.decode(errors="replace") or "/"))
+                                                                 _req_target(header).decode(errors="replace") or "/"))
                     loc = "http://%s:%d/?next=%s" % (host, self.hub_port, nxt)
                     # 2026-11-28：**iframe 内不许出现"登录页套娃"**。
                     # 用户报「pi web 在 agenthub 里打不开，刷新一下又可以」，2026-11-28
@@ -1410,8 +1434,9 @@ class EmbedProxy:
         # 未登录：文档请求给表单；其余（XHR/静态资源）一律 401，别把半截页面喂给前端。
         # 文档判据与 _is_document 同向（GET + .html 或 Accept 含 text/html），另加「无扩展名
         # 路径」——iframe 顶层导航不保证带 Accept，别让用户看到裸的 login required。
-        doc_like = (method == b"GET" and (b"text/html" in header.lower()
-                                          or path == b"/" or bool(_HTML_PATH.search(path))))
+        doc_like = (method == b"GET" and not _is_fetch_probe(header)
+                    and (b"text/html" in header.lower()
+                         or path == b"/" or bool(_HTML_PATH.search(path))))
         if doc_like:
             await self._send(writer, 200, _login_page(self.title + " 需要登录"))
         else:

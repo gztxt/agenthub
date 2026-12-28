@@ -29,6 +29,9 @@ URL，还得改写在 JS bundle 字符串里拼出来的 /api 与 WebSocket 路�
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import asyncio
 import base64
 import hashlib
@@ -1030,7 +1033,8 @@ def _rewrite_authority(header: bytes, authority: bytes) -> bytes:
 async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                   upstream: tuple[str, int], extra: bytes = b"",
                   pre_header: bytes | None = None, auth: bytes = b"",
-                  rewrite_authority: bool = False, cookie: bytes = b"") -> None:
+                  rewrite_authority: bool = False, cookie: bytes = b"",
+                  bearer: str = "") -> None:
     if pre_header is None:
         try:
             header = await reader.readuntil(_END)
@@ -1046,6 +1050,18 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
     # 浏览器在跨源 iframe 里拿不到表单，也弹不出上游的认证框，只能由桥代持。
     if auth and not re.search(rb"^authorization:", rest, re.I | re.M):
         rest = rest + b"\r\nAuthorization: Basic " + auth
+        header = head_line + b"\r\n" + rest + _END
+    # freehand web 的 token 是进程级随机、只接受 `Authorization: Bearer <token>`
+    # （server.py:798-801）；auth.js 从 `/?token=…` 取走后转 Bearer 调全部 API/EventSource。
+    # 嵌页经 hub 桥同源转发时浏览器看到的 origin 是桥端口而非上游 ⇒ 桥代补 Bearer，
+    # 且覆盖客户端可能携带的旧 Authorization（避免重启后旧 token 401）。
+    if bearer:
+        val = ("Bearer " + bearer).encode()
+        if re.search(rb"^authorization:", rest, re.I | re.M):
+            rest = re.sub(rb"^authorization:[^\r\n]*", b"Authorization: " + val, rest,
+                          count=1, flags=re.I | re.M)
+        else:
+            rest = rest + b"\r\nAuthorization: " + val
         header = head_line + b"\r\n" + rest + _END
     # 上游只认文档级 Cookie 时（pi-web：Basic 仅对 /api 生效，"/" 仍跳 /login），
     # 由桥补一枚服务端算出的会话 Cookie；客户端已有 Cookie 就追加，不覆盖。
@@ -1164,9 +1180,12 @@ class EmbedProxy:
                  rewrite_authority: bool = False,
                  hub_auth: bool = True, hub_port: int = 3102,
                  perm: str = "", basic_user: str = "hub", session_cookie: str = "",
-                 upstream_cookie_file: str = ""):
+                 upstream_cookie_file: str = "", bearer_state_file: str = "",
+                 upstream_state_file: str = ""):
         self.name = name
+        # 静态基线：无动态状态文件时直接用它；有状态文件时每次请求现读真实上游
         self.upstream = (upstream_host, int(upstream_port))
+        self.upstream_state_file = (upstream_state_file or "").strip()
         self.listen = (listen_host, int(listen_port))
         self.server: asyncio.base_events.Server | None = None
         # COMPAT_JS 与 css/keys 无关：它是「浏览器缺 API」的垫片，不是 ⌘K 功能的一部分。
@@ -1185,6 +1204,9 @@ class EmbedProxy:
         # 上游自带登录、但口令可离线铸造会话（codebuddy :35431 的 gateway_session）：
         # 文件里放完整 `name=value`，桥逐请求代发 ⇒ 用户只登 hub，不碰上游登录页。
         self.upstream_cookie_file = (upstream_cookie_file or "").strip()
+        # 上游 token 动态落在 JSON 状态文件的 `token` 字段（freehand web.json，0600），
+        # 每次现读：进程级随机 token 随重启即变，缓存旧值 = 嵌页 401。
+        self.bearer_state_file = (bearer_state_file or "").strip()
         # 非空 ⇒ 这个桥要求登录用户在 agenthub 里被授权该模块（agent 级鉴权）。
         # 管理员 perms=None 直接放行；普通用户 perms 不含该键 ⇒ 403（2026-11-08）。
         self.perm = (perm or "").strip()
@@ -1198,6 +1220,49 @@ class EmbedProxy:
         self.hub_auth = bool(hub_auth)
         self.hub_port = int(hub_port)
         self._secret_cache: tuple[float | None, str] = (None, "")
+
+    def _bearer_token(self) -> str:
+        if not self.bearer_state_file:
+            return ""
+        try:
+            st = json.loads(Path(self.bearer_state_file).read_text(encoding="utf-8"))
+            return str(st.get("token") or "")
+        except Exception:  # noqa: BLE001  读不到就不补，显式降级
+            return ""
+
+    # freehand daemon 空闲 IDLE_S=600s 退出并 unlink web.json，ui-start 重写有 1~3s 空窗；
+    # 该窗口内回落静态 8199 会让已打开 iframe 的帧内 API 全 502（2026-12-22 复现）。
+    DYNAMIC_UPSTREAM_WAIT_S = 3.0
+
+    def _upstream(self) -> tuple[str, int]:
+        """动态上游：每次请求现读状态文件的 `url`（freehand web 端口内核随机分配）。
+
+        桥监听端口不变 ⇒ freehand 重启换端口或 hub 晚于后端启动时都无需重建桥/重启 hub。
+        文件缺失、坏 JSON 或无有效 url/port 时回落静态基线，保持显式降级而不猜端口。
+        """
+        if not self.upstream_state_file:
+            return self.upstream
+        try:
+            st = json.loads(Path(self.upstream_state_file).read_text(encoding="utf-8"))
+            u = urllib.parse.urlsplit(str(st.get("url") or ""))
+            if u.hostname and u.port:
+                return (u.hostname, u.port)
+        except Exception:  # noqa: BLE001  读不到就回落静态地址
+            pass
+        return self.upstream
+
+    async def _resolve_upstream(self) -> tuple[str, int]:
+        """状态文件暂缺时短等后端重写，消除 daemon 重启空窗的 502。"""
+        up = self._upstream()
+        if not self.upstream_state_file or up != self.upstream:
+            return up
+        deadline = time.monotonic() + self.DYNAMIC_UPSTREAM_WAIT_S
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.2)
+            up = self._upstream()
+            if up != self.upstream:
+                return up
+        return self.upstream
 
     # ── 口令读取（按 mtime 缓存：面板轮换口令后无需重启 hub）──
     def _secret(self) -> str:
@@ -1251,8 +1316,9 @@ class EmbedProxy:
                      writer: asyncio.StreamWriter) -> None:
         """门 = hub 登录态；需要时由桥代补上游 Basic（用户零输入）。"""
         if not self.hub_auth and not self.auth_secret:
-            await _handle(reader, writer, self.upstream, self.extra,
-                          rewrite_authority=self.rewrite_authority)
+            await _handle(reader, writer, await self._resolve_upstream(), self.extra,
+                          rewrite_authority=self.rewrite_authority,
+                          bearer=self._bearer_token())
             return
         try:
             header = await reader.readuntil(_END)
@@ -1318,14 +1384,16 @@ class EmbedProxy:
                 log.info("[%s] 302 未登录 peer=%s %s %s -> hub 登录页",
                          self.name, _peer, method.decode(errors="replace"), _p)
                 return
+            up = await self._resolve_upstream()
             if doc_like:
                 log.info("[%s] 放行 user=%s peer=%s %s %s -> 上游 %s:%s",
                          self.name, _who or "?", _peer, method.decode(errors="replace"),
-                         _p, self.upstream[0], self.upstream[1])
-            await _handle(reader, writer, self.upstream, self.extra,
+                         _p, up[0], up[1])
+            await _handle(reader, writer, up, self.extra,
                           pre_header=header, auth=self._auth_header(),
                           rewrite_authority=self.rewrite_authority,
-                          cookie=self._upstream_cookie())
+                          cookie=self._upstream_cookie(),
+                          bearer=self._bearer_token())
             return
         # 旧形态（EMBED_HUB_AUTH=0 排障用）：桥自己出口令表单
         token = self._cookie_token()
@@ -1333,10 +1401,11 @@ class EmbedProxy:
             await self._login(reader, writer, header, token)
             return
         if token and _cookie_has(header, self._cookie_name(), token):
-            await _handle(reader, writer, self.upstream, self.extra,
+            await _handle(reader, writer, await self._resolve_upstream(), self.extra,
                           pre_header=header, auth=self._auth_header(),
                           rewrite_authority=self.rewrite_authority,
-                          cookie=self._upstream_cookie())
+                          cookie=self._upstream_cookie(),
+                          bearer=self._bearer_token())
             return
         # 未登录：文档请求给表单；其余（XHR/静态资源）一律 401，别把半截页面喂给前端。
         # 文档判据与 _is_document 同向（GET + .html 或 Accept 含 text/html），另加「无扩展名
@@ -1396,8 +1465,10 @@ class EmbedProxy:
         except OSError as e:
             log.warning("[%s] 注入代理监听 %s:%s 失败：%s —— 嵌入视图将回落直连", self.name, *self.listen, e)
             return False
+        up = self._upstream()
+        dyn = "（动态端口，现读状态文件）" if self.upstream_state_file else ""
         log.info(f"[Agent Hub] {self.name} 外框注入代理：{self.listen[0]}:{self.listen[1]} → "
-                 f"{self.upstream[0]}:{self.upstream[1]}")
+                 f"{up[0]}:{up[1]}{dyn}")
         return True
 
     async def stop(self) -> None:

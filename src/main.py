@@ -2253,6 +2253,8 @@ async def startup():
                     basic_user=str(t.get("basic_user") or "hub"),
                     session_cookie=str(t.get("session_cookie") or ""),
                     upstream_cookie_file=str(t.get("upstream_cookie_file") or ""),
+                    bearer_state_file=str(t.get("bearer_state_file") or ""),
+                    upstream_state_file=str(t.get("upstream_state_file") or ""),
                     title=str(t.get("name") or t["id"]),
                     rewrite_authority=bool(t.get("rewrite_host")),
                     hub_auth=_embed_hub_auth,

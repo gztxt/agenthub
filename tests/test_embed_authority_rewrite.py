@@ -379,9 +379,11 @@ class TestUpstreamCookie(unittest.TestCase):
 
 class TestTargets(unittest.TestCase):
     def test_only_host_fenced_upstreams_ask_for_rewrite(self):
-        """只有「按 Host 判来源」的上游才要求改写，目前是 dsh / ccr。
+        """只有「按 Host 判来源」的上游才要求改写：dsh / freehand / ccr。
 
         - dsh：/api 围栏只认 loopback / 绑定地址 / --trusted-host（2026-11-04）。
+        - freehand web：校验 Host 必须等于上游绑定地址，否则 403 `Not this server's host.`
+          （2026-12-22 实测；动态端口由桥现读后同步改写 authority）。
         - ccr：本体只认 127.0.0.1:3458，其它 Host 一律 403（2026-11-12 实测
           `Host: 192.168.5.102:3200` / `100.117.232.62:3200` → 403；原来靠
           ccr-web-lan socat → 13458 的 Host 改写反代才能打开）。面板种子地址
@@ -390,11 +392,14 @@ class TestTargets(unittest.TestCase):
         """
         flags = {t["id"]: t.get("rewrite_host") for t in profiles.embed_proxy_targets()}
         self.assertTrue(flags.get("dsh"), "dsh 的 /api 围栏依赖 bind 地址，必须改写")
+        if "freehand" in flags:
+            self.assertTrue(flags["freehand"], "freehand web 校验 Host，必须改写")
         # CCR 已于 2026-11-17 下线（不进 PROFILES ⇒ 也不在 embed targets 里）。
         # 卡在册时才要求改写；不在册不造一个空断言。
         if "ccr" in flags:
             self.assertTrue(flags["ccr"], "ccr 本体只认 127.0.0.1:3458，必须改写")
-        others = [k for k, v in flags.items() if k not in ("dsh", "ccr") and v]
+        others = [k for k, v in flags.items()
+                  if k not in ("dsh", "ccr", "freehand") and v]
         self.assertEqual(others, [], "别家按 Host 拼绝对地址，不能被默认改写")
 
 

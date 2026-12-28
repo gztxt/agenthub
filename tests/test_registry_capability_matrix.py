@@ -247,9 +247,12 @@ class TestAcpAdapterState(unittest.TestCase):
         self.assertEqual(state, "acp_adapter")
         self.assertIn("ACP", note)
 
-    def test_state_of_freehand_is_tui_only(self):
+    def test_state_of_freehand_is_ok_with_web_recipe(self):
+        # 2026-12-22 改判：freehand 0.1.5 自带 `freehand web` 原生浏览器界面
+        # （/ 返 200 text/html + Bearer token），旧「无 Web 界面」判据作废。
         state, _ = capabilities.state_of({"id": "freehand", "kind": "agent"})
-        self.assertEqual(state, "tui_only")
+        self.assertEqual(state, "ok")
+        self.assertTrue(capabilities.start_for("freehand"))
 
     def test_probe_web_acp_binary_wins_over_port_hint(self):
         import tempfile

@@ -40,6 +40,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Dict, List, Optional, Tuple
 
 #: 原生界面配方：一条记录同时回答「界面在哪」「怎么起」「探活打哪」。
@@ -166,9 +167,24 @@ UI_RECIPES: Dict[str, dict] = {
     "kimi": {"url": "http://127.0.0.1:58627", "port": 58627,
              "start": {"cmd": ["kimi", "web", "--port", "58627", "--no-open"],
                        "cwd": "/fs/1000/ftp/技术文档", "port": 58627},
-             "url_token_re": r"#token=([A-Za-z0-9_\-]{8,})",
+             "url_token_re": r"#token=([A-Za-z0-9_\\-]{8,})",
              "url_token_log": "ui-start/kimi.log",
              "label": "Kimi Web"},
+    # freehand（2026-12-22 复核推翻旧判「无 Web 界面」）：0.1.6 自带 `freehand web`
+    # 浏览器界面（/ 返 200 text/html）。`--background/--json` 由 daemon 起独立服务并把
+    # 带进程级 token 的 URL 原子写进 $FREEHAND_HOME/web.json（0600）；ui-start 脚本
+    # 把该 URL 打到 ui-start/freehand.log，url_for 现捞 token 后交由 embed_proxy 的
+    # Bearer 注入完成嵌页（上游 CSP frame-ancestors 'none' 由桥剥除）。
+    # 端口由内核随机分配 ⇒ 用 web.json 现读，不写死。
+    "freehand": {"url": "http://127.0.0.1:8199", "port": 8199,
+                 "start": {"cmd": ["/bin/bash",
+                                   "/fs/1000/ftp/技术文档/agenthub/scripts/freehand-ui-start.sh"],
+                           "cwd": "/fs/1000/ftp/技术文档", "port": 8199,
+                           "bind": "127.0.0.1", "dynamic_port_file":
+                           "/fs/1000/ftp/技术文档/tools/freehand/home/web.json"},
+                 "url_token_re": r"\?token=([A-Za-z0-9_\-]{8,})",
+                 "url_token_log": "ui-start/freehand.log",
+                 "label": "Freehand Web"},
 }
 
 #: 探测说「疑似有界面」，但**人工判定过后不是可浏览 Web UI** 的，写在这里（带理由）。
@@ -189,8 +205,6 @@ UI_TUI_ONLY = {
     # 模型经本机 magpie :3425（magpie agy 接线，无需 Google 登录）。
     "agy",
     "claude", "omp", "jcode", "codex", "grok", "cursor",
-    # freehand（极简 harness：全部交互在终端内完成，无 Web 界面；签名见 agent_signatures.json）
-    "freehand",
     # hermes / kimi 曾在此（判「无 Web 界面」），2026-12-14 复核推翻：
     # hermes 有 `dashboard` Web 界面、kimi 有 `kimi web`，均已进 UI_RECIPES。
 }
@@ -242,6 +256,16 @@ def url_for(agent_id: str) -> Optional[str]:
     if not r:
         return None
     url = r.get("url")
+    dyn = r.get("start") or {}
+    state_file = dyn.get("dynamic_port_file")
+    if state_file:
+        try:
+            st = json.loads(Path(state_file).read_text(encoding="utf-8"))
+            live = str(st.get("url") or "")
+            if live:
+                url = live
+        except Exception:  # noqa: BLE001  读不到就回落静态地址
+            pass
     rex = r.get("url_token_re")
     if not url or not rex:
         return url
@@ -352,7 +376,17 @@ def annotate(p: dict) -> dict:
         u = url_for(pid)
         if u:
             p["ui"] = u
-            if r.get("port") and not p.get("port"):
+            dyn = r.get("start") or {}
+            sf = dyn.get("dynamic_port_file")
+            if sf:
+                try:
+                    st = json.loads(Path(sf).read_text(encoding="utf-8"))
+                    pt = int(urlsplit(str(st.get("url") or u)).port or 0)
+                    if pt:
+                        p["port"] = pt
+                except Exception:  # noqa: BLE001
+                    pass
+            elif r.get("port") and not p.get("port"):
                 p["port"] = r["port"]
     if r and r.get("probe"):
         # 探活地址**总是**取配方：画像里那条 ui 可能是 hub 注入代理（qwenpaw :3103），

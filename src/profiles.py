@@ -72,7 +72,9 @@ def embed_proxy_targets() -> List[Dict[str, object]]:
     """
     from urllib.parse import urlsplit
     out: List[Dict[str, object]] = []
-    for p in PROFILES:
+    # 必须遍历 all_profiles()（含注册表动态卡如 freehand）：旧版只走 PROFILES
+    # ⇒ 扫描登记的 agent 永远不起桥，卡片嵌页直指 127.0.0.1:<端口> 被浏览器拒连。
+    for p in all_profiles():
         if p.get("frame_deny"):
             continue
         ui = p.get("ui")
@@ -84,6 +86,18 @@ def embed_proxy_targets() -> List[Dict[str, object]]:
             url = None
         if not url and p.get("panel") and (not p.get("panel_auth") or p.get("bridge_secret")):
             url = _panel_url(p)
+        # 动态端口（freehand web --daemon 由内核随机分配）：桥的上游地址必须现读
+        # $FREEHAND_HOME/web.json，否则按配方里占位的 8199 起桥、永远连不上真后端。
+        st = (capabilities.start_for(p["id"]) or {})
+        sf = str(st.get("dynamic_port_file") or "")
+        if sf:
+            try:
+                import json as _json
+                live = str(_json.loads(Path(sf).read_text(encoding="utf-8")).get("url") or "")
+                if live:
+                    url = live
+            except Exception:  # noqa: BLE001  读不到就回落配方静态地址
+                pass
         if not url:
             continue
         sp = urlsplit(url)
@@ -104,6 +118,12 @@ def embed_proxy_targets() -> List[Dict[str, object]]:
                               or (PI_WEB_SECRET_FILE if p["id"] == "pi" else ""),
                     "basic_user": (p.get("bridge_basic_user")
                                    or ("pi" if p["id"] == "pi" else "hub")),
+                    # freehand web 的进程级 Bearer token 落在 $FREEHAND_HOME/web.json，
+                    # 桥每次现读并代补 Authorization: Bearer（见 embed_proxy.py）。
+                    "bearer_state_file": sf,
+                    # 桥上游地址同样现读该状态文件：后端动态端口随重启变化，不能只在
+                    # hub startup 固化一次（否则按占位 8199 起桥 ⇒ 502 上游不可达）。
+                    "upstream_state_file": sf,
                     # pi-web 的文档页不认 Basic（middleware 只对 /api 取 Authorization），
                     # 必须补一枚服务端算出的会话 Cookie，否则 "/" 恒跳 /login。
                     "session_cookie": "pi_web_session" if p["id"] == "pi" else "",
@@ -117,9 +137,11 @@ def embed_proxy_targets() -> List[Dict[str, object]]:
                     "browser_entry": True,
                     # 按 Host 判来源的上游：dsh 的 /api 围栏只认 loopback / 绑定地址 /
                     # --trusted-host。别的宿主用 Host 拼绝对跳转地址，跟着改写会把浏览器
-                    # 送到上游内网地址 ⇒ 只点名 dsh，不做成默认。
+                    # 送到上游内网地址 ⇒ 只点名 dsh / freehand，不做成默认。
                     # 2026-11-17：CCR 已下线，其 rewrite_host 配对一并删除。
-                    "rewrite_host": p["id"] == "dsh"})
+                    # freehand web 校验 Host 必须等于上游绑定地址，否则 403
+                    # `Not this server's host.`（2026-12-22 实测）；桥按现读端口改写 authority。
+                    "rewrite_host": p["id"] in {"dsh", "freehand"}})
     return out
 
 

@@ -1,26 +1,27 @@
-/* 26-tokenmon.js —— Token 监控（v0.13.256，2026-12-21 用户令）
-
-   系统菜单「Token 监控」子菜单的前端半程：只读桥接 Javis603/token-monitor
-   （桌面版导出文件 / 自建 Hub API），左侧数据源与概览，右侧五个视图：
-     工具 / 模型 / 每日趋势 / 限额 / 接入。
-
-   纪律（同 19-borrow，均为本仓事故换来的）：
-   ① 模块级只用 var：const/let 会被 test_tdz_order 按调用图判「声明前被读」
-      （本分片拼在 01/05 之后，go() 能沿调用链走到这里）；
-   ② 交互全走 data-tm* + 事件委托（inline onclick 会旁路委托、且吃预算）；
-   ③ 「未接入 / Hub 不可达 / 导出文件解析失败」必须上屏 —— 不许把「没数据」
-      画成「零用量」；KPI 在无来源时显示「—」而不是 0；
-   ④ 不新写 CSS：全部用既有骨架类（.sp/.sp-grid/.sp-col/.sp-card/.sp-hd/
-      .sp-tools/.sp-bd.box.tscroll/.picks/.tag/.sk-empty）。
+/* 26-tokenmon.js —— Token 监控信息看板（v0.13.262，2026-12-23 用户令）
+   主账 token-monitor（导出文件 / 自建 Hub，会话全量含 cacheRead）；
+   网关账 magpie usage --csv（逐调用 in+out，cache_read 单列），记录重叠禁止相加。
+   口径：agents / tools / models 三视图恒取主账同源拆分，份额分母恒为 totals[scope].tokens；
+   cost 取 cost_<scope>，缺值记 0 不回退累计；未接入如实空态不画零用量。
+   纪律：模块级只用 var，交互全走 data-tm* + 事件委托，不新写 CSS。
 */
 
 var tmData = null;
-var tmTab = 'tools';
+var tmTab = 'agents';
+var tmScope = 'week';
+var tmSort = 'tokens';
+var tmSortDir = 'desc';
 var tmBusy = false;
 var tmErr = '';
 
-var TM_TABS = [['tools', '工具'], ['models', '模型'], ['daily', '每日趋势'],
-               ['limits', '限额'], ['setup', '接入']];
+var TM_TABS = [['agents', 'CLI×模型'], ['tools', '工具(CLI)'], ['models', '模型'],
+               ['overview', '对账'], ['daily', '趋势'], ['limits', '限额'], ['setup', '接入']];
+var TM_SCOPES = [['today', '今日'], ['week', '近 7 天'], ['month', '本月'], ['allTime', '累计']];
+var TM_SORTS = [['tokens', '用量'], ['cost', '成本'], ['calls', '调用'], ['name', '名称']];
+var TM_HINTS = { agents: 'CLI × 模型（主账）', tools: '工具 / CLI 汇总（主账）',
+                 models: '模型汇总（主账）', overview: '时段对账与两源口径',
+                 daily: '近 30 天趋势', limits: '来自 Hub', setup: '接入说明' };
+var TM_RANK_VIEWS = { agents: 1, tools: 1, models: 1 };
 
 /* ── 小工具 ─────────────────────────────────────────────────────────── */
 function tmEsc(s) {
@@ -52,12 +53,54 @@ function tmDate(s) {
 }
 function tmBar(pct, color) {
   const w = Math.max(0, Math.min(100, Number(pct) || 0));
-  return '<span style="display:block;height:6px;border-radius:3px;background:var(--surface-2)">' +
-    '<span style="display:block;height:6px;border-radius:3px;width:' + w + '%;background:' +
+  return '<span class="tm-bar">' +
+    '<span class="tm-bar-fill" style="width:' + w + '%;background:' +
     (color || 'var(--accent-2)') + '"></span></span>';
 }
+function tmPicks(id, items, active, attr, label) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  box.innerHTML = (label ? '<span class="tm-pick-label">' + label + '</span>' : '') +
+    items.map(([k, text]) =>
+      '<button class="pick' + (active === k ? ' on' : '') + '" ' + attr + '="' + k + '">' +
+      text + '</button>').join('');
+}
+function tmScopeLabel() {
+  return (TM_SCOPES.filter(x => x[0] === tmScope)[0] || ['', tmScope])[1];
+}
+function tmVal(r, key) {
+  if (key === 'name' || key === 'agent' || key === 'model' || key === 'date' || key === 'month') {
+    return String(r[key] || r.name || '');
+  }
+  if (key === 'cost') return Number(r['cost_' + tmScope] || 0);
+  if (key === 'calls') return Number(r.calls || r.requests || 0);
+  return Number(r[tmScope] || 0);
+}
+function tmSortRows(list, key, dirStr) {
+  const key_ = key || tmSort, dir = (dirStr || tmSortDir) === 'asc' ? 1 : -1;
+  return (list || []).slice().sort((a, b) => {
+    const x = tmVal(a, key_), y = tmVal(b, key_);
+    const c = typeof x === 'string' ? x.localeCompare(y, 'zh') : (x - y);
+    return c ? (c > 0 ? dir : -dir) : String(a.name || a.agent || '').localeCompare(String(b.name || b.agent || ''), 'zh');
+  });
+}
+function tmShare(part, total) {
+  return total > 0 ? Math.round((Number(part || 0) / total) * 100) : 0;
+}
+function tmDenom(d) {
+  /* 份额分母恒用 totals[scope].tokens（全量），绝不用截断后的行求和。 */
+  return Number(((d.totals || {})[tmScope] || {}).tokens || 0);
+}
+function tmNote(text) {
+  return text ? '<div class="tm-note">' + text + '</div>' : '';
+}
+function tmCell(label, tk, cs) {
+  return '<div class="tm-kpi"><div class="hint">' + label + '</div>' +
+    '<div class="tm-kpi-num">' + (tk == null ? '—' : tmNum(tk)) + '</div>' +
+    '<div class="hint">' + (cs == null ? '—' : tmMoney(cs)) + ' · USD</div></div>';
+}
 
-/* ── 渲染：数据源 + 概览 ───────────────────────────────────────────── */
+/* ── 渲染：数据源 + KPI ─────────────────────────────────────────────── */
 function tmRenderSources() {
   const box = document.getElementById('tmSources');
   const hint = document.getElementById('tmSrcHint');
@@ -66,109 +109,177 @@ function tmRenderSources() {
   const src = d.sources || {};
   const ex = src.export || {};
   const hub = src.hub || {};
+  const m = d.magpie || {};
   const rows = [];
-  rows.push('<div class="mem-item"><b>导出文件</b> ' +
-    (ex.present
-      ? '<span class="tag" style="color:var(--ok)">已就绪</span> ' +
-        '<span class="hint">' + tmEsc(ex.dir) + ' · 生成于 ' + tmDate(ex.generated_at) +
-        ((ex.app && ex.app.version) ? ' · token-monitor ' + tmEsc(ex.app.version) : '') + '</span>'
-      : '<span class="tag" style="color:var(--muted)">未发现</span> ' +
-        '<span class="hint">目录 ' + tmEsc(ex.dir || '—') + ' 下没有 token-monitor-export.json</span>') +
-    '</div>');
   if (hub.configured) {
-    rows.push('<div class="mem-item"><b>Hub</b> ' +
+    rows.push('<div class="mem-item"><b>token-monitor Hub</b> ' +
       (hub.reachable
-        ? '<span class="tag" style="color:var(--ok)">在线</span> ' +
-          '<span class="hint">' + tmEsc(hub.role || 'hub') +
-          (hub.version != null ? ' · v' + tmEsc(String(hub.version)) : '') +
-          (d.device_count ? ' · ' + d.device_count + ' 台设备' : '') + '</span>'
-        : '<span class="tag" style="color:var(--danger)">不可达</span> ' +
+        ? '<span class="tag tm-ok">在线</span> ' +
+          '<span class="hint">' + tmEsc(hub.role || 'hub') + ' v' + tmEsc(hub.version || '—') +
+          (d.device_count ? ' · ' + d.device_count + ' 台设备' : '') +
+          (d.generated_at ? ' · ' + tmDate(d.generated_at) : '') + '</span>'
+        : '<span class="tag tm-bad">不可达</span> ' +
           '<span class="hint">' + tmEsc(hub.error || '连接失败') + '</span>') +
       '</div>');
-  } else {
-    rows.push('<div class="mem-item"><b>Hub</b> ' +
-      '<span class="tag" style="color:var(--muted)">未配置</span> ' +
-      '<span class="hint">设置 AH_TOKENMON_HUB_URL / AH_TOKENMON_HUB_SECRET 后启用多设备聚合与限额</span></div>');
   }
+  if (ex.present) {
+    rows.push('<div class="mem-item"><b>本地导出</b> ' +
+      '<span class="tag tm-ok">已就绪</span> ' +
+      '<span class="hint">' + tmEsc(ex.dir) + ' · ' + tmDate(ex.generated_at) + '</span></div>');
+  }
+  rows.push('<div class="mem-item"><b>magpie 账本</b> ' +
+    (m.available
+      ? '<span class="tag tm-ok">在线</span> ' +
+        '<span class="hint">' + tmNum(m.total_calls) + ' 次调用 · 近 ' +
+        (m.window_days || 30) + ' 天窗口</span>'
+      : '<span class="tag">未接入</span>') + '</div>');
   if ((d.warnings || []).length) {
-    rows.push('<div class="mem-item" style="color:var(--warn)"><b>提示</b> ' +
+    rows.push('<div class="mem-item tm-warn"><b>提示</b> ' +
       '<span class="hint">' + tmEsc(d.warnings.join('；')) + '</span></div>');
   }
   box.innerHTML = rows.join('');
   if (hint) {
-    hint.textContent = d.configured
-      ? '来源：' + (d.used || []).join(' + ')
-      : '未接入';
-    hint.style.color = d.configured ? '' : 'var(--warn)';
+    const used = (d.used || []).concat(m.available ? ['magpie'] : []);
+    hint.textContent = d.configured ? '来源：' + used.join(' + ') : '未接入';
   }
-  const asOf = document.getElementById('tmAsOf');
-  if (asOf) asOf.textContent = d.generated_at ? '数据时间：' + tmDate(d.generated_at) : '';
 }
 
 function tmRenderKpis() {
   const box = document.getElementById('tmKpis');
   if (!box) return;
   const d = tmData || {};
+  const cmp = d.comparison || {};
+  const t = d.totals || {};
+  const m = (d.magpie || {}).totals || {};
   if (!d.configured) {
-    box.innerHTML = '<div class="sk-empty">尚未接入 token-monitor：' +
-      '把桌面版「Data export」写到 data/token-monitor/，或配置 Hub 地址（见「接入」视图）。</div>';
+    box.innerHTML = '<div class="sk-empty">尚未接入：先看「接入」视图。</div>';
     return;
   }
-  const t = d.totals || {};
-  const cell = (label, p) => {
-    p = p || {};
-    return '<div class="sp-cell"><div class="hint">' + label + '</div>' +
-      '<div style="font-size:20px;font-weight:600">' + tmNum(p.tokens) + ' tokens</div>' +
-      '<div class="hint">' + tmMoney(p.cost) + '</div></div>';
-  };
-  box.innerHTML = '<div class="sp-grid two" style="gap:8px">' +
-    cell('今日', t.today) + cell('本月', t.month) + cell('累计', t.allTime) + '</div>';
+  const dual = !!(d.magpie || {}).available && cmp.policy !== 'single_source';
+  const srcs = (d.totals_source || {})[tmScope] || '—';
+  let html = '<div class="tm-kpi-head"><b>' + tmScopeLabel() + ' · 主账</b>' +
+    '<span class="hint">' + tmEsc(srcs) + '</span></div>';
+  if (dual) {
+    const per = (cmp.periods || {})[tmScope] || {};
+    html += '<div class="tm-kpi-grid two">' +
+      tmCell('token-monitor 会话全量（含 cacheRead）', (t[tmScope] || {}).tokens, (t[tmScope] || {}).cost) +
+      tmCell('magpie 网关逐调用（in+out）', (m[tmScope] || {}).tokens, (m[tmScope] || {}).cost) +
+      '</div><div class="tm-note">两源记录重叠，禁止相加' +
+      (per.ratio != null ? ' · 网关/主账 ' + Math.round(per.ratio * 100) + '%' : '') + '</div>';
+  } else {
+    html += '<div class="tm-kpi-grid two">' +
+      tmCell('tokens', (t[tmScope] || {}).tokens, (t[tmScope] || {}).cost) + '</div>';
+  }
+  html += '<div class="tm-note">' + tmEsc(d.scope_note || '') + '</div>';
+  box.innerHTML = html;
 }
 
-function tmRenderTabs() {
-  const box = document.getElementById('tmTabs');
-  if (!box) return;
-  box.innerHTML = TM_TABS.map(([k, label]) =>
-    '<button class="pick' + (tmTab === k ? ' on' : '') + '" data-tmtab="' + k + '">' +
-    label + '</button>').join('');
+function tmRenderControls() {
+  tmPicks('tmTabs', TM_TABS, tmTab, 'data-tmtab');
+  tmPicks('tmScopes', TM_SCOPES, tmScope, 'data-tmscope', '时段');
+  tmPicks('tmSorts', TM_SORTS, tmSort, 'data-tmsort', '排序');
+  const rank = !!TM_RANK_VIEWS[tmTab];
+  const scopeBox = document.getElementById('tmScopes');
+  const sortBox = document.getElementById('tmSorts');
+  if (scopeBox) scopeBox.style.display = (tmTab === 'setup' || tmTab === 'limits') ? 'none' : '';
+  if (sortBox) sortBox.style.display = rank ? '' : 'none';
+  const hint = document.getElementById('tmViewHint');
+  if (hint) hint.textContent = TM_HINTS[tmTab] || '';
 }
 
-/* ── 渲染：五个视图 ─────────────────────────────────────────────────── */
-function tmTable(head, rows) {
-  return '<table><thead><tr>' + head.map(h => '<th>' + h + '</th>').join('') + '</tr></thead>' +
-    '<tbody>' + rows.join('') + '</tbody></table>';
+/* ── 渲染：看板视图 ─────────────────────────────────────────────────── */
+function tmTable(head, rows, keys) {
+  const th = head.map((h, i) =>
+    '<th' + (keys && keys[i] ? ' class="tm-sortable" data-tmcol="' + keys[i] + '"' : '') + '>' +
+    h + (keys && keys[i] && keys[i] === tmSort ? (tmSortDir === 'desc' ? ' ↓' : ' ↑') : '') + '</th>').join('');
+  return '<table><thead><tr>' + th + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+}
+function tmTr(hint, text) {
+  return '<div class="tm-hint-row"><span>' + hint + '</span><span class="hint">' + text + '</span></div>';
 }
 
-function tmRowsView(list, empty) {
-  if (!list || !list.length) return '<div class="sk-empty">' + empty + '</div>';
-  const rows = list.map(r => '<tr><td>' + tmEsc(r.name) + '</td>' +
-    '<td style="text-align:right">' + tmNum(r.today) + '</td>' +
-    '<td style="text-align:right">' + tmNum(r.month) + '</td>' +
-    '<td style="text-align:right">' + tmNum(r.allTime) + '</td>' +
-    '<td style="text-align:right">' + tmMoney(r.cost_allTime) + '</td></tr>');
-  return tmTable(['名称', '今日', '本月', '累计', '累计成本'], rows);
+function tmRankRows(list, nameField, opts) {
+  const o = opts || {};
+  const sorted = tmSortRows(list);
+  const total = tmDenom(tmData);
+  const shown = sorted.reduce((s, r) => s + tmVal(r, 'tokens'), 0);
+  const max = Math.max.apply(null, sorted.map(r => tmVal(r, 'tokens')).concat([1]));
+  const rows = sorted.map(r => {
+    const tk = tmVal(r, 'tokens');
+    const label = r[nameField] || r.name || '—';
+    const sub = (nameField === 'agent' && r.model) ? '<div class="hint">' + tmEsc(r.model) + '</div>' : '';
+    return '<tr><td>' + tmEsc(label) + sub + '</td>' +
+      '<td class="tm-r">' + tmNum(tk) + '</td>' +
+      '<td class="tm-bar-cell">' + tmBar((tk / max) * 100) + '</td>' +
+      '<td class="tm-r">' + tmShare(tk, total) + '%</td>' +
+      '<td class="tm-r">' + tmMoney(tmVal(r, 'cost')) + '</td></tr>';
+  });
+  const cut = list.some(r => r && r.truncated === true);
+  const foot = tmScopeLabel() + ' · ' + (cut ? '显示前 ' : '共 ') + sorted.length + ' 项 · 合计 ' +
+    tmNum(shown) + ' tokens（占总量 ' + tmShare(shown, total) + '%）' +
+    (cut ? ' · 后端按累计截断，余项未列出' : '');
+  return tmNote(o.note || '') + tmTable(
+      [nameField === 'agent' ? 'CLI / 模型' : '名称', 'tokens', '占比', '份额', '成本'],
+      rows, [nameField === 'agent' ? 'agent' : 'name', 'tokens', null, 'tokens', 'cost']) +
+    tmNote(foot);
+}
+
+function tmOverviewView() {
+  const d = tmData || {};
+  const t = d.totals || {}, m = d.magpie || {}, mt = m.totals || {};
+  const cmp = d.comparison || {};
+  const srcs = d.totals_source || {};
+  const dual = !!(m.available && cmp.policy !== 'single_source');
+  let html = tmNote(tmEsc(d.scope_note || '') + ' tools / models / agents 为同源拆分，禁止相加。');
+  if (dual) {
+    const rows = TM_SCOPES.map(([k, label]) => {
+      const p = (cmp.periods || {})[k] || {};
+      return tmTr(label, (p.ratio != null ? '网关/主账 ' + Math.round(p.ratio * 100) + '%' : '')) +
+        '<tr><td>' + label + '</td>' +
+        '<td class="tm-r">' + tmNum((t[k] || {}).tokens) + '</td>' +
+        '<td class="tm-r">' + tmNum((mt[k] || {}).tokens) + '</td>' +
+        '<td class="tm-r">' + (p.ratio != null ? Math.round(p.ratio * 100) + '%' : '—') + '</td>' +
+        '<td class="tm-r">' + tmMoney((t[k] || {}).cost) + '</td>' +
+        '<td class="tm-r">' + tmMoney((mt[k] || {}).cost) + '</td></tr>';
+    }).join('');
+    html += tmTable(['时段', '主账 tokens', '网关 tokens', '网关/主账', '主账成本', '网关成本'], [rows]);
+    html += tmNote(tmEsc(m.scope_note || '') +
+      (m.today_stale ? ' · 网关最新数据日 ' + (m.today_date || '—') + '，非实时今日。' : ''));
+    return html;
+  }
+  const rows = TM_SCOPES.map(([k, label]) => {
+    const e = (t[k] || {}), b = (d.totals_breakdown || {})[k] || {};
+    const gap = Number(e.tokens || 0) - Number(b.models_tokens || 0);
+    return '<tr><td>' + label + '</td>' +
+      '<td class="tm-r">' + tmNum(e.tokens) + '</td>' +
+      '<td class="tm-r">' + tmMoney(e.cost) + '</td>' +
+      '<td class="tm-r">' + tmNum(b.tools_tokens) + '</td>' +
+      '<td class="tm-r">' + tmNum(b.models_tokens) + '</td>' +
+      '<td class="tm-r">' + tmNum(b.agents_tokens) + '</td>' +
+      '<td class="tm-r">' + tmNum(gap) + '</td>' +
+      '<td>' + tmEsc(srcs[k] || '—') + '</td></tr>';
+  });
+  return html + tmTable(['时段', '总量 tokens', '成本', '工具', '模型', 'CLI×模型', '截断差额', '口径来源'], rows);
 }
 
 function tmDailyView() {
   const d = tmData || {};
   let list = (d.daily || []).slice(-30);
   if (!list.length && (d.monthly || []).length) {
-    const rows = d.monthly.slice(-12).map(r => '<tr><td>' + tmEsc(r.month) + '</td>' +
-      '<td style="text-align:right">' + tmNum(r.tokens) + '</td>' +
-      '<td style="text-align:right">' + tmMoney(r.cost) + '</td></tr>');
-    return '<div class="hint" style="margin-bottom:6px">没有每日明细，展示月度汇总。</div>' +
-      tmTable(['月份', 'tokens', '成本'], rows);
+    const rows = tmSortRows(d.monthly.slice(-12), 'month', 'asc').map(r =>
+      '<tr><td>' + tmEsc(r.month) + '</td><td class="tm-r">' + tmNum(r.tokens) +
+      '</td><td class="tm-r">' + tmMoney(r.cost) + '</td></tr>');
+    return tmNote('没有每日明细，展示月度汇总（按月份升序）。') +
+      tmTable(['月份', 'tokens', '成本'], rows, ['month', 'tokens', 'cost']);
   }
   if (!list.length) return '<div class="sk-empty">导出文件里没有趋势数据（桌面版需开启 Trend history）。</div>';
   const max = Math.max.apply(null, list.map(r => r.tokens).concat([1]));
-  const rows = list.map(r => {
-    const w = Math.round((r.tokens / max) * 100);
-    return '<tr><td>' + tmEsc(r.date) + '</td>' +
-      '<td style="text-align:right">' + tmNum(r.tokens) + '</td>' +
-      '<td style="width:40%">' + tmBar(w, 'var(--accent-2)') + '</td>' +
-      '<td style="text-align:right">' + tmMoney(r.cost) + '</td></tr>';
-  });
-  return tmTable(['日期', 'tokens', '', '成本'], rows);
+  const rows = list.slice().reverse().map(r =>
+    '<tr><td>' + tmEsc(r.date) + '</td><td class="tm-r">' + tmNum(r.tokens) +
+    '</td><td class="tm-bar-cell">' + tmBar((r.tokens / max) * 100) +
+    '</td><td class="tm-r">' + tmMoney(r.cost) + '</td></tr>');
+  return tmNote('近 30 个自然日，按日期倒序（时间轴不随排序控件打乱）。') +
+    tmTable(['日期', 'tokens', '占比', '成本'], rows);
 }
 
 function tmLimitsView() {
@@ -180,51 +291,38 @@ function tmLimitsView() {
   }
   return list.map(p => {
     const ws = (p.windows || []).map(w => {
-      const rem = w.remaining_percent;
-      const color = rem <= 10 ? 'var(--danger)' : rem <= 30 ? 'var(--warn)' : 'var(--ok)';
       const used = w.used_percent;
-      return '<div style="margin:4px 0 8px">' +
-        '<div class="hint">' + tmEsc(w.kind || '窗口') + ' · 已用 ' + used + '% · 剩余 ' + rem + '%' +
-        (w.resets_at ? ' · 重置 ' + tmDate(w.resets_at) : '') + '</div>' +
-        tmBar(rem, color) + '</div>';
+      const color = used >= 90 ? 'var(--danger)' : used >= 70 ? 'var(--warn)' : 'var(--ok)';
+      return '<div class="tm-limit-win"><div class="tm-hint-row"><span>' + tmEsc(w.kind || '窗口') +
+        '</span><span class="hint">已用 ' + used + '% · 剩余 ' + w.remaining_percent + '%' +
+        (w.resets_at ? ' · 重置 ' + tmDate(w.resets_at) : '') + '</span></div>' +
+        tmBar(used, color) + '</div>';
     }).join('');
     return '<div class="mem-item"><b>' + tmEsc(p.provider) + '</b>' +
-      '<div style="margin-top:6px">' + (ws || '<div class="hint">无窗口</div>') + '</div></div>';
+      '<div class="tm-limits">' + (ws || '<div class="hint">无窗口</div>') + '</div></div>';
   }).join('');
 }
 
 function tmSetupView() {
   return '<div class="sp-list">' +
-    '<div class="mem-item"><b>① 桌面版导出（最简单）</b>' +
-    '<div class="hint">token-monitor → Settings → Collection → Data export →「Auto-export to a folder」，' +
-    '把目标目录指向本机的 <code>data/token-monitor/</code>（或任意目录并设置环境变量 ' +
-    '<code>AH_TOKENMON_EXPORT_DIR</code>）。hub 读 <code>token-monitor-export.json</code>，' +
-    '只含用量数字，不含提示词、代码与账号。</div></div>' +
+    '<div class="mem-item"><b>① token-monitor 桌面版导出</b>' +
+    '<div class="hint">Settings → Collection → Data export →「Auto-export to a folder」，' +
+    '指向 <code>data/token-monitor/</code>（或设置 <code>AH_TOKENMON_EXPORT_DIR</code>）。</div></div>' +
     '<div class="mem-item"><b>② 自建 Hub（多设备 + 限额）</b>' +
-    '<div class="hint">桌面版内建 Hub 或 <code>token-monitor-cli hub</code> 起一个 Node Hub，' +
-    '然后设置 <code>AH_TOKENMON_HUB_URL</code>（如 http://127.0.0.1:8787）与 ' +
-    '<code>AH_TOKENMON_HUB_SECRET</code>（与 Hub 的 secret 一致）。hub 只发 GET ' +
-    '/api/health、/api/stats、/api/history，Bearer 头带密钥；密钥不回显、不落库。</div></div>' +
-    '<div class="mem-item"><b>③ 只读边界</b>' +
-    '<div class="hint">本页不写 token-monitor 的任何数据，也不改它的配置；' +
-    'Hub 返回的 accountKey / 邮箱 / 设备名一律不展示，只留 provider、窗口百分比与重置时间。</div></div>' +
-    '<div class="mem-item"><b>项目与评估</b>' +
-    '<div class="hint">上游：<a href="https://github.com/Javis603/token-monitor" target="_blank" ' +
-    'rel="noopener noreferrer">Javis603/token-monitor</a>（MIT）—— 本地优先桌面应用，追踪 57+ ' +
-    'AI 编码工具的 token/成本/限额，支持多设备同步、CLI 与插件。集成取舍：hub 只做展示层，' +
-    '采集口径沿用上游，避免两套统计漂移。</div></div>' +
+    '<div class="hint">设置 <code>AH_TOKENMON_HUB_URL</code> 与 <code>AH_TOKENMON_HUB_SECRET</code>；' +
+    '只发 GET /api/health、/api/stats、/api/history，密钥不回显、不落库。</div></div>' +
+    '<div class="mem-item"><b>③ magpie 账本（可选）</b>' +
+    '<div class="hint">经 <code>magpie usage --csv</code> 读逐调用明细；只在「对账」视图与' +
+    '主账并列比较，与 token-monitor 记录重叠、禁止相加。</div></div>' +
+    '<div class="mem-item"><b>④ 只读边界</b>' +
+    '<div class="hint">不写 token-monitor / magpie 任何数据；Hub 的 accountKey / 邮箱 / 设备名一律不展示。</div></div>' +
     '</div>';
 }
 
 function tmRenderView() {
   const box = document.getElementById('tmView');
-  const hint = document.getElementById('tmViewHint');
   if (!box) return;
-  if (hint) {
-    hint.textContent = ({ tools: '按累计用量排序', models: '按累计用量排序',
-                          daily: '近 30 天', limits: '来自 Hub', setup: '接入步骤与边界' })[tmTab] || '';
-  }
-  if (tmErr) { box.innerHTML = '<div class="sk-empty" style="color:var(--danger)">' + tmEsc(tmErr) + '</div>'; return; }
+  if (tmErr) { box.innerHTML = '<div class="sk-empty tm-bad">' + tmEsc(tmErr) + '</div>'; return; }
   if (!tmData) { box.innerHTML = '<div class="sk-empty">加载中…</div>'; return; }
   const d = tmData;
   if (tmTab === 'setup') { box.innerHTML = tmSetupView(); return; }
@@ -232,8 +330,23 @@ function tmRenderView() {
     box.innerHTML = '<div class="sk-empty">未接入：先看「接入」视图，或点左侧「刷新」重试。</div>';
     return;
   }
-  if (tmTab === 'tools') box.innerHTML = tmRowsView(d.tools, '导出/Hub 里没有工具用量。');
-  else if (tmTab === 'models') box.innerHTML = tmRowsView(d.models, '没有模型明细（导出文件需含 model 历史）。');
+  const srcs = { agents: d.agents || [], tools: d.tools || [], models: d.models || [] };
+  if (TM_RANK_VIEWS[tmTab]) {
+    const src = srcs[tmTab];
+    let note = '主账 token-monitor（' + (d.used || []).join(' + ') +
+      '）· 与「工具(CLI)」「模型」同源拆分，禁止相加。';
+    if (tmTab === 'agents' && d.agents_week_scope === 'cli_only' && tmScope === 'week') {
+      note += ' · 近 7 天无 CLI×模型交叉明细，可切「工具(CLI)」看 CLI 汇总。';
+    }
+    if (!src.length) {
+      box.innerHTML = tmNote(note) +
+        '<div class="sk-empty">当前范围没有明细，请换时段或切「工具(CLI)」视图。</div>';
+      return;
+    }
+    box.innerHTML = tmRankRows(src, tmTab === 'agents' ? 'agent' : 'name', { note: note });
+    return;
+  }
+  if (tmTab === 'overview') box.innerHTML = tmOverviewView();
   else if (tmTab === 'daily') box.innerHTML = tmDailyView();
   else if (tmTab === 'limits') box.innerHTML = tmLimitsView();
 }
@@ -254,14 +367,11 @@ async function tmLoad(force) {
   } finally {
     tmBusy = false;
   }
-  tmRenderTabs();
-  tmRenderSources();
-  tmRenderKpis();
-  tmRenderView();
+  tmRender();
 }
 
 function tmRender() {
-  tmRenderTabs();
+  tmRenderControls();
   tmRenderSources();
   tmRenderKpis();
   tmRenderView();
@@ -274,9 +384,16 @@ function tmRender() {
     if (!page || page.__tmBound) return;
     page.__tmBound = true;
     page.addEventListener('click', e => {
-      const el = e.target.closest('[data-tmact],[data-tmtab]');
+      const el = e.target.closest('[data-tmact],[data-tmtab],[data-tmscope],[data-tmsort],[data-tmcol]');
       if (!el || !page.contains(el)) return;
-      if (el.dataset.tmtab) { tmTab = el.dataset.tmtab; tmRenderTabs(); tmRenderView(); return; }
+      if (el.dataset.tmtab) { tmTab = el.dataset.tmtab; tmRenderControls(); tmRenderView(); return; }
+      if (el.dataset.tmscope) { tmScope = el.dataset.tmscope; tmRenderControls(); tmRenderSources(); tmRenderKpis(); tmRenderView(); return; }
+      if (el.dataset.tmsort) { tmSort = el.dataset.tmsort; tmSortDir = 'desc'; tmRenderControls(); tmRenderView(); return; }
+      if (el.dataset.tmcol) {
+        if (tmSort === el.dataset.tmcol) tmSortDir = tmSortDir === 'desc' ? 'asc' : 'desc';
+        else { tmSort = el.dataset.tmcol; tmSortDir = 'desc'; }
+        tmRenderControls(); tmRenderView(); return;
+      }
       if (el.dataset.tmact === 'refresh') tmLoad(true);
     });
   };

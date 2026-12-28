@@ -514,7 +514,6 @@
                display: flex; flex-direction: column; overflow: hidden; }
         section.page { display: none; }
         section.page.on { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
-        /* 设置页等 sys 页面在激活时需要可滚动（内容可能超出视口），.page.on 的 overflow:hidden 会覆盖 .page.sys 的 overflow-y:auto，故此处显式恢复 */
         section.page.sys.on { overflow-y: auto; }
         .hint { color: var(--muted); font-size: var(--fs-base); line-height: var(--lh-base); }
 
@@ -1138,6 +1137,27 @@
         .sk-budget > i { display: block; height: 100%; width: 0; border-radius: 3px;
                          background: var(--accent-2); transition: width .18s ease; }
         .sk-budget.over > i { background: var(--danger, #c66); }
+/* v0.13.262 Token 监控看板排版：仅作用于 #page-tokenmon，统一表列/KPI/条形语义 */
+#page-tokenmon .sp-grid { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+#page-tokenmon .tm-kpi-head, #page-tokenmon .tm-hint-row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+#page-tokenmon .tm-kpi-head { margin-bottom: 8px; }
+#page-tokenmon .tm-kpi-grid { display: grid; gap: 8px; }
+#page-tokenmon .tm-kpi-grid.two { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+#page-tokenmon .tm-kpi { border: 1px solid var(--divider); border-radius: 8px; padding: 8px 10px; }
+#page-tokenmon .tm-kpi-num { font-size: 18px; font-weight: 600; line-height: 1.35; }
+#page-tokenmon .tm-pick-label, #page-tokenmon .tm-note { color: var(--muted); font-size: var(--fs-xs); }
+#page-tokenmon .tm-pick-label { margin-right: 2px; }
+#page-tokenmon .tm-note { margin: 6px 0; line-height: 1.5; }
+#page-tokenmon .tm-bar { display: block; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+#page-tokenmon .tm-bar-fill { display: block; height: 6px; border-radius: 3px; }
+#page-tokenmon .tm-r { text-align: right; white-space: nowrap; }
+#page-tokenmon .tm-bar-cell { width: 22%; }
+#page-tokenmon .tm-sortable { cursor: pointer; }
+#page-tokenmon .tm-ok { color: var(--ok); }
+#page-tokenmon .tm-bad { color: var(--danger); }
+#page-tokenmon .tm-warn { color: var(--warn); }
+#page-tokenmon .tm-limit-win { margin: 4px 0 8px; }
+#page-tokenmon .tm-limits { margin-top: 6px; }
         /* 未挂芯片壳时（无 JS / 挂载前）原生多选也必须被限高，不许把卡片顶穿 */
         .sp-row select[multiple] { max-height: 132px; overflow: auto; padding: 4px; }
         /* 列表行：主文本可换行、右侧动作列不参与拉伸（.mem-item 原 align-items 是
@@ -3092,10 +3112,10 @@
         </section>
 
 
-        <!-- v0.13.256 Token 监控（用户令 2026-12-21）：系统菜单新增子菜单，
-             只读桥接 Javis603/token-monitor（桌面版导出文件 / 自建 Hub API）。
-             页内五个视图（工具/模型/每日趋势/限额/接入）由 26-tokenmon.js 渲染；
-             未接入时如实显示空态 —— 不把「没数据」画成「零用量」。 -->
+        <!-- v0.13.262 Token 监控信息看板（用户令 2026-12-23）：
+             主账 = Javis603/token-monitor（导出文件 / 自建 Hub，会话全量含 cacheRead）；
+             网关账 = magpie usage --csv（逐调用 in+out），仅在「对账」与 KPI 并列比较。
+             两源记录重叠、禁止相加；三张明细视图恒用主账同源拆分，未接入如实空态。 -->
         <section class="page sys" id="page-tokenmon">
             <div class="sp">
                 <div class="sp-grid">
@@ -3108,18 +3128,15 @@
                             <div class="sp-tools">
                                 <div class="toolbar">
                                     <button class="btn sm ghost" data-tmact="refresh" title="重新读取导出文件与 Hub">刷新</button>
-                                    <span class="hint" id="tmAsOf"></span>
                                 </div>
                             </div>
                             <div class="sp-bd box" id="tmSources">
                                 <div class="sk-empty">加载中…</div>
                             </div>
-                            <div class="sp-note">只读桥：hub 不写 token-monitor 的任何数据，Hub 模式仅发 GET；
-                                接入方式见右侧「接入」视图。</div>
                         </div>
                         <div class="sp-card">
                             <div class="sp-hd">
-                                <h3>用量概览</h3>
+                                <h3>用量总览</h3>
                                 <div class="sp-r"><span class="hint">tokens · 成本 USD</span></div>
                             </div>
                             <div class="sp-bd box" id="tmKpis">
@@ -3130,17 +3147,18 @@
                     <div class="sp-col">
                         <div class="sp-card">
                             <div class="sp-hd">
-                                <h3>明细</h3>
+                                <h3>Token 消耗看板</h3>
                                 <div class="sp-r"><span class="hint" id="tmViewHint"></span></div>
                             </div>
                             <div class="sp-tools">
                                 <div class="picks" id="tmTabs"></div>
+                                <div class="picks" id="tmScopes"></div>
+                                <div class="picks" id="tmSorts"></div>
                             </div>
                             <div class="sp-bd box tscroll" id="tmView">
                                 <div class="sk-empty">加载中…</div>
                             </div>
-                            <div class="sp-note">口径：Hub 在线时以多设备聚合为准（含限额），导出文件补每日趋势；
-                                两者都没接入时本页只给空态与接入说明。</div>
+                            <div class="sp-note">份额以主账总量为分母；CLI×模型 / 工具 / 模型为同源拆分，不相加。点表头可切升降序。</div>
                         </div>
                     </div>
                 </div>
@@ -4194,7 +4212,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=13ae0a16';
+      var HUB_SRC = '/static/hub.js?v=ebfbfc7c';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

@@ -27,6 +27,47 @@
 ### 未做 / 留待下次（需重启 hub，`term_sessions=1` 按活会话军规未重启）
 - `src/embed_proxy.py` 两处同链路问题已复现：① 未登录 302 的 `next=` 丢 query（`_req_line` 去 query）⇒ 登录后嵌页 `?k=` 丢失（magpie 落到 sign-in 页）；② `probeEmbed` 的 no-cors fetch 被 `doc_like` 当文档 ⇒ 每次开嵌页多 2 个 302 + 2 份 341KB 登录页下载。
 
+## v0.13.262 — Token 监控前后端口径与看板重排（2026-12-23，12-29 提交，未重启）
+
+**来源**：用户令「优化token监控功能模块的前后端代码 1.token消耗数据要尽量准确 2.agent和工具 数据相差很大 3.前端UI界面是信息看板 但是看起来非常混乱 文字排版和展示逻辑也非常混乱」。
+
+### 根因（实测 `/api/tokenmon/summary` + Hub v0.111）
+- `_agent_pairs`：`tokens` 恒 0、`cost_today/cost_week/cost_month` 恒 0（只在 allTime 写 cost）、
+  `MAX_ROWS=200` 截断 247 个 agent×model 对中的 47 对（约 128 万 tokens），
+  导致 agents 与 tools 同源总量对不上，且默认按「用量」排序失效。
+- `aggregate_magpie_overview`：month 与 allTime 都是 30 天窗求和（重复计数/冒充生涯累计），
+  `by_agent` 的 `month/cost_month` 恒 0，`by_model` 缺 `cost_today/cost_week/cost_month`。
+- `parse_export`：`totals` 漏 week、无 `snapshot` 键 ⇒ 导出单源时 `agents` 为空；`_sum_map` 未从
+  `daily.perClient` 提取 cost。
+- 前端 `26-tokenmon.js`：agents/models 在 magpie 可用时切到 magpie 网关账，tools 恒用
+  token-monitor 主账（含 cacheRead） ⇒ 默认「近 7 天」差约 19 倍；`tmVal` 缺字段回退累计
+  `r.cost` / `r.tokens`；7 tab + 3 行 picks 无层级，daily 被全局排序打乱且调用列恒 0，
+  limits 条宽画剩余%却先写已用%。
+
+### 改动
+- `src/tokenmon.py`：`MAX_ROWS` 200→400；`_agent_pairs` 补 `tokens=allTime` 与四时段
+  `cost_<scope>`；`aggregate_magpie_overview` 拆自然月 month、allTime 标窗口语义、
+  by_agent/by_model 补齐四时段 tokens/cost、加 `today_stale` / `scope_note`；
+  `parse_export` 补 week totals 与 `snapshot`；`_sum_map` 正确提取 perClient.cost；
+  `_build_summary` 补 `totals_source`（导出单源）、`scope_note`、抽 `_attach_week_rows`。
+- `static/hub/26-tokenmon.js`：三张明细视图恒取 token-monitor 同源拆分；magpie 只在 KPI 与「对账」
+  并列比较并标口径/窗口；`tmVal` 不回退累计；按视图显隐 scope/sort 控件；daily 固定日期倒序；
+  limits 条宽与标签统一为「已用%」；表格列与 inline style 收敛。
+- `templates/index.html`：新增 `#page-tokenmon` 作用域排版规则（KPI/条形/表列/排序箭头），
+  去掉三行 picks 的内联 margin。提交时（12-29）核验判定整块 CSS 去缩进为错误取舍，
+  已还原正常缩进，`MAX_INLINE_STYLE`/`MAX_INDEX` 相应上调并注明理由（外提 CSS 仍待 T3）。
+- `tests/test_tokenmon_l0.py`：更新 cost_<scope> 与 magpie 窗口断言，新增导出 agent/week 用例。
+
+### 验证
+- 实测 `_build_summary()`：`tools/models/agents` 的 today/month/allTime 三视图行和与 `totals`
+  完全相等（agents 247 行、truncated=0）；week 行和 tools/models 与总量一致且 cost_week=6.278。
+- `bash scripts/build_hubjs.sh` + `venv/bin/python scripts/frontend_lint.py`（25/25 无错）；
+  `venv/bin/python -m pytest tests/test_tokenmon_l0.py tests/test_frontend_budget.py
+  tests/test_hubjs_split.py tests/test_sys_pages_layout.py tests/test_ls_guard.py
+  tests/test_authz_fine_l0.py -q` ⇒ 87 passed, 22 subtests passed。
+- 服务未重启（`/health.term_sessions=1`，按活会话守卫不强制重启）；静态 hub.js 与模板即时生效，
+  `/api/tokenmon/summary` 的口径改动将在下次合法重启后上线。
+
 ## v0.13.261 — model_health.problems 接入自动告警（第 10 条规则）（2026-12-22）
 
 **来源**：用户令「把 model_health.problems 接进现有告警」。

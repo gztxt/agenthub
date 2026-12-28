@@ -95,3 +95,31 @@ class TestUiTargets(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFreehandDynamicBridgeTarget(unittest.TestCase):
+    """freehand 是注册表动态卡（不在 PROFILES），其 Web UI 端口由 daemon 随机分配。
+    embed_proxy_targets 只遍历 PROFILES 时桥根本不会起 ⇒ 嵌页直指 127.0.0.1:<端口>
+    被浏览器拒连（2026-12-22 实测）。"""
+
+    def test_registry_dynamic_card_gets_bridge_with_bearer_state(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import profiles
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "web.json"
+            state.write_text(json.dumps({"url": "http://127.0.0.1:45655/?token=abcdef1234567890",
+                                         "token": "abcdef1234567890"}), encoding="utf-8")
+            fake = {"id": "freehand", "name": "Freehand", "kind": "agent",
+                    "ui": "http://127.0.0.1:45655/?token=abcdef1234567890",
+                    "terminal": {"cmd": "freehand", "cwd": "/tmp"}}
+            with mock.patch.object(profiles, "all_profiles", return_value=[fake]), \
+                 mock.patch.object(profiles.capabilities, "start_for",
+                                   return_value={"dynamic_port_file": str(state)}):
+                ts = [t for t in profiles.embed_proxy_targets() if t["id"] == "freehand"]
+            self.assertEqual(len(ts), 1)
+            self.assertEqual(ts[0]["port"], 45655)
+            self.assertEqual(ts[0]["bearer_state_file"], str(state))
+            self.assertEqual(ts[0]["upstream_state_file"], str(state))
+            self.assertTrue(ts[0]["rewrite_host"], "freehand web 校验 Host，必须改写为上游 authority")

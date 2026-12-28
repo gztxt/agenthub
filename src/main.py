@@ -146,7 +146,14 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.261"
+VERSION = "0.13.262"
+# ── v0.13.262（2026-12-23/29）Token 监控口径与看板重排 ──
+# 来源：用户令优化 token 监控前后端（数据准确、agent/工具对账、看板排版）。
+# 改动：tokenmon 口径修复（agents/tools/models 同源总量对齐、magpie 网关账仅并列对账
+#   禁止相加）、26-tokenmon.js 三视图同源拆分 + scope/sort、index.html 看板排版规则；
+#   提交时还原 <style> 整块去缩进并上调前端体积预算（理由见 test_frontend_budget）。
+# 验证：test_tokenmon_l0/frontend_budget/hubjs_split 等定向用例；L0 全量零跳过。
+#   服务未重启（term_sessions 守卫），口径改动待下次合法重启上线。
 # ── v0.13.261（2026-12-22）model_health.problems 接入自动告警（第 10 条规则） ──
 # 来源：用户令「把 model_health.problems 接进现有告警」。
 # 根因：模型健康三层（watch/canary/L4）只在 /health.model_health.problems 里可见，要人主动去看；

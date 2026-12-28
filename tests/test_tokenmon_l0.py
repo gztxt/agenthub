@@ -105,6 +105,9 @@ class ParseExportTest(unittest.TestCase):
         self.assertEqual(codex["today"], 100.0)
         self.assertEqual([r["name"] for r in d["models"]], ["gpt-5"])
         self.assertEqual(d["app"]["version"], "0.19.0")
+        self.assertEqual(d["totals"]["week"]["tokens"], 15.0,
+                         "export totals 也要含 week，与四时段 rows 对齐")
+        self.assertIn("week", d["snapshot"], "export 单源时 agent_periods 才能取到 week")
 
     def test_bad_rows_skipped_and_sorted(self):
         d = tokenmon.parse_export(EXPORT_DOC)
@@ -117,6 +120,26 @@ class ParseExportTest(unittest.TestCase):
         self.assertEqual(d["totals"]["today"], {"tokens": 0.0, "cost": 0.0})
         self.assertEqual(d["tools"], [])
         self.assertEqual(d["daily"], [])
+
+    def test_export_agent_pairs_and_week_breakdown(self):
+        """导出文件带 clientModels 时 agents 非空；week 明细与周总量同源。"""
+        doc = json.loads(json.dumps(EXPORT_DOC))
+        doc["snapshot"]["allTime"]["clientModels"] = {"codex": {"gpt-5": 80000}}
+        doc["daily"] = [
+            {"date": "2026-12-20", "tokens": 10, "cost": 0.1,
+             "perClient": {"codex": {"tokens": 10, "cost": 0.1}},
+             "perModel": {"gpt-5": {"tokens": 10, "cost": 0.1}}},
+            {"date": "2026-12-19", "tokens": 5, "cost": 0.05,
+             "perClient": {"codex": {"tokens": 5, "cost": 0.05}},
+             "perModel": {"gpt-5": {"tokens": 5, "cost": 0.05}}},
+        ]
+        d = tokenmon.parse_export(doc)
+        self.assertEqual(len(d["agents"]), 1)
+        self.assertEqual((d["agents"][0]["agent"], d["agents"][0]["model"]), ("codex", "gpt-5"))
+        self.assertEqual(d["agents"][0]["tokens"], 80000.0)
+        codex = [r for r in d["tools"] if r["name"] == "codex"][0]
+        self.assertEqual(codex["week"], 15.0)
+        self.assertEqual(codex["cost_week"], 0.15, "week_from_daily 已从 perClient 提取 cost")
 
     def test_bad_numbers_zeroed(self):
         d = tokenmon.parse_export({"snapshot": {"today": {"totalTokens": "abc", "costUsd": None}}})
@@ -175,6 +198,138 @@ class HistoryTest(unittest.TestCase):
             {"month": "2026-12", "tokens": 10, "cost": 1},
             {"month": "2026-11", "tokens": 5, "cost": 0.5}]})
         self.assertEqual([r["month"] for r in rows], ["2026-11", "2026-12"])
+
+
+class DashboardComparisonTest(unittest.TestCase):
+    """2026-12-22 看板重排：周维度 / 两源对比去重口径（L0 纯函数，无 IO）。"""
+
+    def test_week_from_daily_aggregates_per_client_model(self):
+        daily = [
+            {"date": "2026-12-16", "tokens": 10, "cost": 1.0,
+             "perClient": {"claude": {"tokens": 10, "cost": 1.0}},
+             "perModel": {"gpt": {"tokens": 10, "cost": 1.0}}},
+            {"date": "2026-12-22", "tokens": 20, "cost": 2.0,
+             "perClient": {"claude": {"tokens": 15, "cost": 1.5}, "codex": {"tokens": 5, "cost": 0.5}},
+             "perModel": {"gpt": {"tokens": 20, "cost": 2.0}}},
+            {"date": "2026-12-01", "tokens": 999, "cost": 9.0,
+             "perClient": {"claude": {"tokens": 999, "cost": 9.0}}},
+        ]
+        w = tokenmon.week_from_daily(daily)
+        self.assertEqual(w["days"], 2, "12-01 超出最后一天往前 7 个自然日")
+        self.assertEqual(w["tokens"], 30.0)
+        self.assertEqual(w["cost"], 3.0)
+        self.assertEqual(w["clients"], {"claude": 25, "codex": 5})
+        self.assertEqual(w["models"], {"gpt": 30})
+
+    def test_magpie_overview_dedupes_dates_and_splits_windows(self):
+        ov = {"source": "magpie_usage", "rows_ok": True, "total_calls": 4, "total_errors": 1,
+              "rows": [
+                  {"date": "2026-12-15", "agent_name": "Pi Agent", "model": "gpt",
+                   "total_tokens": 50, "cost_usd": 5, "requests": 1},
+                  {"date": "2026-12-22", "agent_name": "Pi Agent", "model": "gpt",
+                   "total_tokens": 10, "cost_usd": 1, "requests": 1},
+                  {"date": "2026-12-22", "agent_name": "Claude Code", "model": "gpt",
+                   "total_tokens": 20, "cost_usd": 2, "requests": 2},
+              ]}
+        m = tokenmon.aggregate_magpie_overview(ov, days=7)
+        self.assertEqual(m["totals"]["week"]["tokens"], 30.0, "12-15 超出近 7 个自然日")
+        self.assertEqual(m["totals"]["allTime"]["tokens"], 80.0, "allTime 明确是窗口内合计")
+        self.assertEqual(m["scope_note"].count("非生涯累计"), 1)
+        # 测试数据里最新日期是 2026-12-22，而真实今天已过 ⇒ today/month 按窗口末日标注，
+        # 不能把不含真实今日的窗口当成「今日/本月」实时值。
+        self.assertTrue(m["today_stale"])
+        self.assertEqual(m["totals"]["month"]["tokens"], 80.0, "陈旧窗口 month=窗口内自然月")
+        m1 = tokenmon.aggregate_magpie_overview(ov, days=1)
+        self.assertEqual(m1["totals"]["today"]["tokens"], 30.0)
+        self.assertEqual(m1["totals"]["allTime"]["tokens"], 30.0, "窗口外的旧行不许混入总量")
+        agent = [r for r in m1["agents"] if r["name"] == "Pi Agent"][0]
+        self.assertEqual(agent["today"], 10.0)
+        self.assertEqual(agent["week"], 10.0)
+        self.assertEqual(agent["allTime"], 10.0, "agent 行不得重复累加")
+        self.assertEqual((agent["month"], agent["cost_today"], agent["cost_month"]),
+                         (10.0, 1.0, 1.0), "by_agent 各时段 tokens/cost 必须同口径")
+        mod = [r for r in m1["models"] if r["name"] == "gpt"][0]
+        self.assertEqual((mod["today"], mod["week"], mod["month"], mod["allTime"]),
+                         (30.0, 30.0, 30.0, 30.0))
+        self.assertEqual((mod["cost_today"], mod["cost_week"], mod["cost_month"], mod["cost_allTime"]),
+                         (3.0, 3.0, 3.0, 3.0), "by_model 缺 cost_<scope> 会让前端显示 $0")
+
+    def test_magpie_month_excludes_prior_month_and_today_is_latest_date(self):
+        """magpie 30 天窗跨月时 month 只算自然月，today 取最新数据日并标 stale。"""
+        ov = {"source": "magpie_usage", "rows_ok": True, "rows": [
+            {"date": "2026-11-25", "agent_name": "Pi Agent", "model": "gpt",
+             "total_tokens": 900, "cost_usd": 9, "requests": 1},
+            {"date": "2026-12-01", "agent_name": "Pi Agent", "model": "gpt",
+             "total_tokens": 100, "cost_usd": 1, "requests": 1},
+        ]}
+        m = tokenmon.aggregate_magpie_overview(ov, days=30)
+        self.assertEqual(m["totals"]["today"]["tokens"], 100.0)
+        self.assertEqual(m["totals"]["month"]["tokens"], 100.0, "month 只算自然月 2026-12")
+        self.assertEqual(m["totals"]["allTime"]["tokens"], 1000.0, "allTime 是 30 天窗内合计")
+        self.assertEqual(m["month_key"], "2026-12")
+        self.assertEqual(m["today_date"], "2026-12-01")
+        self.assertTrue(m["today_stale"], "最新数据日不是真实今日 ⇒ 标注 stale，不冒充实时今日")
+
+    def test_comparison_declares_no_double_count(self):
+        """两源记录重叠 ⇒ 对比结论必须显式禁止相加，不造假的合并总数。"""
+        src = _REPO / "src" / "tokenmon.py"
+        body = src.read_text(encoding="utf-8")
+        self.assertIn('"policy": "no_double_count"', body)
+        self.assertIn('"deduped": False', body)
+        self.assertIn('禁止相加', body)
+
+    def test_agent_pairs_single_pass_no_double_count(self):
+        """clientModels 按四时段单遍累加：allTime 不翻倍、cost 来自 clientModelCosts。"""
+        periods = {
+            "today": {"clientModels": {"claude": {"gpt-5": 10}},
+                      "clientModelCosts": {"claude": {"gpt-5": 0.1}}},
+            "month": {"clientModels": {"claude": {"gpt-5": 40}},
+                      "clientModelCosts": {"claude": {"gpt-5": 0.4}}},
+            "allTime": {"clientModels": {"claude": {"gpt-5": 100}},
+                        "clientModelCosts": {"claude": {"gpt-5": 1.0}}},
+        }
+        rows = tokenmon._agent_pairs(periods)
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["agent"], r["model"]), ("claude", "gpt-5"))
+        self.assertEqual((r["today"], r["month"], r["allTime"]), (10.0, 40.0, 100.0),
+                         "顶层 clientModels 与 periods.allTime 同源，严禁叠加")
+        self.assertEqual((r["cost_allTime"], r["cost"]), (1.0, 1.0))
+        self.assertEqual((r["cost_today"], r["cost_month"]), (0.1, 0.4),
+                         "各时段成本取各自 clientModelCosts，不回退累计")
+        self.assertEqual(r["tokens"], 100.0, "默认排序列 tokens 与累计口径一致，不能恒 0")
+
+    def test_agent_pairs_ignores_daily_injected_period(self):
+        """历史 daily 不是时段，perClient 字段名的汇总值不得被当成模型名累加。"""
+        periods = {
+            "allTime": {"clientModels": {"claude": {"gpt-5": 100}}},
+            "_daily": {"clientModels": {"claude": {"tokens": 100, "cost": 1.0, "messages": 5}}},
+        }
+        self.assertEqual([k for k, _ in tokenmon._period_maps(periods)], ["allTime"])
+        rows = tokenmon._agent_pairs(periods)
+        self.assertEqual([r["model"] for r in rows], ["gpt-5"])
+        self.assertEqual(rows[0]["allTime"], 100.0)
+
+    def test_aggregate_hub_stats_allows_doc_daily_without_crash(self):
+        """/api/history.daily 若被注入 periods._daily，不能把汇总对象当模型解析并双计。"""
+        stats = json.loads(json.dumps(HUB_STATS))
+        stats["daily"] = [{"date": "2026-12-22", "tokens": 10,
+                           "perClient": {"codex": {"tokens": 10, "cost": 0.1}}}]
+        d = tokenmon.aggregate_hub_stats(stats)
+        self.assertEqual(d["totals"]["allTime"]["tokens"], 1100.0)
+        self.assertEqual([m["name"] for m in d["models"]], ["gpt-5"])
+
+    def test_agent_pairs_truncation_marked(self):
+        old = tokenmon.MAX_ROWS
+        try:
+            tokenmon.MAX_ROWS = 2
+            models = {"m%d" % i: i + 1 for i in range(5)}
+            rows = tokenmon._agent_pairs({"allTime": {"clientModels": {"c": models}}})
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(r.get("truncated") for r in rows))
+            self.assertEqual(rows[0]["model"], "m4", "截断前先按累计降序")
+        finally:
+            tokenmon.MAX_ROWS = old
 
 
 class ConfigAndGuardTest(unittest.TestCase):

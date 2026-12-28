@@ -27,7 +27,10 @@
 """
 from __future__ import annotations
 
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -36,6 +39,54 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
 import release  # noqa: E402
+
+#: L0 必须 hermetic：原先用 `config.Config().db_path` 读的是生产 `data/agents.db`，
+#: 与在役 agenthub 的 WAL 写者抢锁（`init_db` 还会 `wal_checkpoint(TRUNCATE)`），
+#: 实测全量闸门里撞出 9 条 `database is locked` + 1 条 degraded 假红。
+#: 本模块整段把 DATA_DIR 指到临时目录并种一份 mcp_acl 夹具，断言的语义不变。
+_FIXTURE_DIR: str = ""
+_SAVED_DATA_DIR: str | None = None
+_SAVED_CONN = None
+
+
+def setUpModule():
+    global _FIXTURE_DIR, _SAVED_DATA_DIR, _SAVED_CONN
+    import db
+    _FIXTURE_DIR = tempfile.mkdtemp(prefix="l0-release-")
+    _SAVED_DATA_DIR = os.environ.get("DATA_DIR")
+    _SAVED_CONN = db._conn
+    os.environ["DATA_DIR"] = _FIXTURE_DIR
+    db.init_db(Path(_FIXTURE_DIR) / "agents.db")
+    # mcp_acl 建表在 mcpgw.py；release 为避免 900ms 冷导入不拉整个 MCP 栈，
+    # 这里只建这一张表并种两条规则（口径与 mcpgw schema 一致）。
+    db._conn.execute("""CREATE TABLE IF NOT EXISTS mcp_acl (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id TEXT NOT NULL,
+        server_id TEXT,
+        tool_pattern TEXT NOT NULL,
+        allow INTEGER NOT NULL DEFAULT 1,
+        effect TEXT DEFAULT 'enforce')""")
+    db._conn.executemany(
+        "INSERT INTO mcp_acl (agent_id, server_id, tool_pattern, allow, effect) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [("claude", None, "*", 1, "enforce"),
+         ("*", None, "read_*", 1, "enforce")])
+    db._conn.commit()
+
+
+def tearDownModule():
+    import db
+    if db._conn is not None and db._conn is not _SAVED_CONN:
+        try:
+            db._conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    db._conn = _SAVED_CONN
+    if _SAVED_DATA_DIR is None:
+        os.environ.pop("DATA_DIR", None)
+    else:
+        os.environ["DATA_DIR"] = _SAVED_DATA_DIR
+    shutil.rmtree(_FIXTURE_DIR, ignore_errors=True)
 
 
 def _view(model="m", kind="cli", skill="", acl_effect="enforce"):
@@ -237,13 +288,18 @@ class TestEnsureDbDoesNotSteal(unittest.TestCase):
         import tempfile
         import db
         from pathlib import Path as _P
+        saved = db._conn
         with tempfile.TemporaryDirectory() as td:
             mine = _P(td) / "mine.db"
             db.init_db(mine)
             before = db.current_path()
-            release._ensure_db()
-            self.assertEqual(db.current_path(), before,
-                             "_ensure_db 抢走了别处的连接")
+            try:
+                release._ensure_db()
+                self.assertEqual(db.current_path(), before,
+                                 "_ensure_db 抢走了别处的连接")
+            finally:
+                db._conn.close()
+                db._conn = saved
 
     def test_uninitialized_db_gets_opened(self):
         import db

@@ -175,7 +175,8 @@ class TestRealTreeContract(unittest.TestCase):
       agent-dispatch（10-08 已在盘，此前未计入）、
       agent-browser 与 agent-browser-cli 是两个目录但 `name` 相同（前者 name 也是 agent-browser，
       后者 name=agent-browser，由下面两条断言守）。
-    2026-12-07 加技能体检/进化器 darwin-skill ⇒ 31→32。
+    2026-12-07 加技能体检/进化器 darwin-skill ⇒ 31→32；
+    2026-12-28 加 lightpanda ⇒ 32→33。
     这个断言是 **哨兵不是常量**：盘上变了就该红一次、催人同步，同步时只改这个数与本文档。
     """
 
@@ -183,7 +184,7 @@ class TestRealTreeContract(unittest.TestCase):
         if not reg.SKILLS_ROOT.is_dir():
             self.skipTest("本机无 技术文档/skills（运行器不在宿主机上）")
         items = reg.discover()
-        self.assertEqual(len(items), 32,
+        self.assertEqual(len(items), 33,
                          "盘上技能包数变了 ⇒ 台账与缺口注释要同步改（只改本数与本类 docstring）")
         names = {s: (f.get("name") or "") for s, _p, f in items}
         self.assertEqual(names.get("agent-browser-cli"), "agent-browser")

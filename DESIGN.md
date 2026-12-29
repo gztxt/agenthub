@@ -79,17 +79,17 @@
 
 | 层 | 技术 | 版本 |
 |----|------|------|
-| 后端 | Python FastAPI | 0.104+ |
-| 前端 | 原生 JS，**无框架无 npm 构建**；真源 `static/hub/*.js` 21 分片（2026-12-14 T-30 第二段：04 按分节拆出 21-24，17→21） → `scripts/build_hubjs.sh` 拼成产物 `static/hub.js`；终端用本地 vendor xterm **6.0.0** + 6 addon（离线，无 CDN；canvas addon 已随 6.0 移除，取证见 `static/vendor/README.md`）| - |
+| 后端 | Python FastAPI | 0.141.1（requirements 钉版，2026-12-29） |
+| 前端 | 原生 JS，**无框架无 npm 构建**；真源 `static/hub/*.js` 23 分片（2026-12-29 实测；2026-12-14 T-30 第二段：04 按分节拆出 21-24，17→21，后加 25/26） → `scripts/build_hubjs.sh` 拼成产物 `static/hub.js`；终端用本地 vendor xterm **6.0.0** + 6 addon（离线，无 CDN；canvas addon 已随 6.0 移除，取证见 `static/vendor/README.md`）| - |
 | 数据库 | SQLite | 内置 |
-| 异步 | asyncio + httpx | - |
+| 异步 | asyncio；HTTP 走 urllib（零新依赖军规，hub venv 无 httpx，2026-12-29 口径） | - |
 | 部署 | 直接运行 | :3102 |
 
 ## 目录结构
 
 ```
 ~/agent-hub/
-├── src/                          # 119 个平铺 .py（2026-11-07 实测 48875 行；旧值「43 个」已过期，仅 adapters/catalog 两子包）
+├── src/                          # 158 个平铺 .py（2026-12-29 实测；2026-11-07 为 119 个，子包现含 adapters/catalog/api/domain/infrastructure）
 │   ├── main.py                   # FastAPI 入口（VERSION 单一版本源 + 路由装配）
 │   ├── config.py                 # 配置管理（读 .env，override=True）
 │   ├── discovery.py              # Agent 自动发现
@@ -125,7 +125,7 @@
 │   │   └── 12-activity.js        # 跨 Agent 活动指示（8s 独立轮询）
 │   └── vendor/                   # xterm 6.0.0 + 6 addon（离线，见 vendor/README.md）
 ├── templates/index.html          # 唯一模板：结构 + :root 设计 token（视觉权威源）
-├── tests/                        # L0 hermetic（880 例）+ L1 host + verify_* 真渲染探针
+├── tests/                        # L0 hermetic（5645 例，2026-12-29 实测，计数以 tests/README.md 为准）+ L1 host + verify_* 真渲染探针
 ├── data/                         # 运行时数据（agents.db / logs / term 录放），不入 git
 ├── scripts/                      # build_hubjs.sh（分片→hub.js）、run_tests.sh、ctl
 ├── run_dualstack.py              # 双栈监听兜底（ExecStart）
@@ -141,7 +141,7 @@
 ## API 设计
 
 > 2026-09-30 按真实路由重录（旧表只有 9 条且含已不存在的 `/api/docs` 与不存在的
-> `POST /api/tasks`）。实际规模：**95 个 HTTP 端点 + 1 个 WebSocket**（`grep -oE
+> `POST /api/tasks`）。实际规模：**300 条路由装饰器（2026-12-29 实测；2026-09-30 口径为 95 个 HTTP 端点 + 1 个 WebSocket）**（`grep -oE
 > '@(app|router)\.(get|post|put|patch|delete|websocket)\('` 全量取证）。下表按
 > 子系统分组，只列**主干**；分组标题即 `src/` 里的模块名，便于对照源码。
 > 鉴权口径（2026-11-07 C 档后）：写端点统一走 `src/writeauth.py::decide`
@@ -246,32 +246,13 @@ GET    /telemetry/events   /telemetry/usage/summary
 POST   /telemetry/events/{source}
 ```
 
-## 实施计划
+## 实施计划（历史注记，2026-12-29 回填）
 
-### Phase 1（核心骨架）- 2小时
-- [ ] 项目结构搭建
-- [ ] Agent Discovery 模块
-- [ ] SQLite Registry
-- [ ] 基础 API（/api/agents, /health）
-- [ ] 简单 Web UI（HTML + JS）
-
-### Phase 2（适配器层）- 3小时
-- [ ] Claude/magpie Adapter
-- [ ] pi Adapter
-- [ ] jcode Adapter
-- [ ] 统一对话接口
-
-### Phase 3（记忆中心）- 2小时
-- [ ] 本地记忆存储
-- [ ] TDAI 同步
-- [ ] 语义搜索（可选）
-
-### Phase 4（Dashboard）- 2小时
-- [ ] 教室视图 UI
-- [ ] 实时状态刷新
-- [ ] 日志查看器
-
-总计：约 9 小时
+立项时（2026 年初）的 9 小时四阶段计划——核心骨架、适配器层、记忆中心、
+Dashboard——已全部落地并远超原计划（现 v0.13.264、路由装饰器实测 300 条、
+L0 hermetic 5645+ 例）。其中 pi/jcode 未按原计划做独立 Adapter 类，
+而是走 profiles 画像 + embed 桥，功能等价且更深。功能现状以本文核心模块/
+API 节与 README 为准，本节仅保留立项语境，不再维护勾选状态。
 
 ## 视觉系统（2026-09-26 补：hallmark 审计 M1）
 

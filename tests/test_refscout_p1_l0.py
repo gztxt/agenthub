@@ -729,5 +729,30 @@ class TestIdentifierLimit(unittest.TestCase):
         self.assertIn("identifiers[:2]", inspect.getsource(refscout.collect))
 
 
+class TestRecoverStaleJobs(unittest.TestCase):
+    """2026-12-29：启动回收 queued/running 残留标 failed，终态不动。"""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        db.init_db(self.tmp / "agents.db")
+        refscout.ensure_schema()
+        for jid, st in [("j-run", "running"), ("j-queue", "queued"),
+                        ("j-done", "done"), ("j-fail", "failed")]:
+            db.execute(
+                "INSERT INTO ref_jobs(id,module,payload,status,created_at) "
+                "VALUES(?,?,?,?,?)", (jid, "m", "{}", st, "2026-12-01T00:00:00+00:00"))
+
+    def test_recover_marks_only_inflight(self):
+        n = refscout_base.recover_stale_jobs()
+        self.assertEqual(n, 2)
+        rows = {r["id"]: r["status"] for r in db.query("SELECT id,status FROM ref_jobs")}
+        self.assertEqual(rows, {"j-run": "failed", "j-queue": "failed",
+                                "j-done": "done", "j-fail": "failed"})
+        err = db.query("SELECT error FROM ref_jobs WHERE id='j-run'")[0]["error"]
+        self.assertIn("启动回收", err)
+        # 幂等：再跑无残留
+        self.assertEqual(refscout_base.recover_stale_jobs(), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

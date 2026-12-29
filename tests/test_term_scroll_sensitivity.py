@@ -240,7 +240,7 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     }
     #: v0.13.160：本轮改的是「记忆存储并入记忆中心」，不是终端滚动；版本钉的职责是
     #: 逼 bump 的人写清根因，所以照常跟版本号走。关键词取版本注释里实际写下的字句。
-    CURRENT_VERSION = "0.13.263"   # 2026-12-29 跟上 main.py（embed 桥回跳保留 query）
+    CURRENT_VERSION = "0.13.264"   # 2026-12-29 跟上 main.py（ref_jobs 启动回收）
     #: v0.13.259：本轮改的是「工作流快捷条从侧栏迁到总览页」，不是终端滚动；
     #: 关键词取 main.py 版本注释里实际写下的字句。
     #: v0.13.260：本轮改的是「watch 配置驱动 + 逐模型 canary + model_health 合成」，不是终端滚动；
@@ -251,6 +251,11 @@ class TestScrollSensitivityPinned(unittest.TestCase):
     #: 关键词取 main.py 版本注释里实际写下的字句。
     #: v0.13.263：本轮改的是「embed 桥未登录回跳保留 query + 探活不当文档」，不是终端滚动；
     #: 关键词取 main.py 版本注释里实际写下的字句。
+    #: v0.13.264：本轮改的是「ref_jobs 启动回收 + DESIGN 历史注记」，不是终端滚动；
+    #: 关键词取 main.py 版本注释里实际写下的字句。
+    VERSION_ROOT_CAUSES["0.13.264"] = (
+        "recover_stale_jobs", "ref_jobs", "启动回收", "DESIGN", "历史注记",
+    )
     VERSION_ROOT_CAUSES["0.13.263"] = (
         "embed_proxy", "_req_target", "next=", "探活", "doc_like",
     )

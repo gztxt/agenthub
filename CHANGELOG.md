@@ -1,3 +1,17 @@
+## v0.13.264 — ref_jobs 启动回收 + DESIGN 历史注记（2026-12-29）
+
+**来源**：合并 master 后非阻塞项逐项分析、用户交互确认推荐口径。
+
+### 改动
+- `src/refscout_base.py`：新增 `recover_stale_jobs()`，hub 启动（ensure_schema）
+  时把 queued/running 残留批量标 failed 并注明原因；存量 12 条陈旧 running
+  随本次重启收口，防再积累。
+- `DESIGN.md`：Phase 1-4 计划表改历史注记（全部已落地，pi/jcode 形态变化
+  已标注）；路由数/分片数/src 规模/L0 例数/FastAPI 版本/httpx 口径加
+  2026-12-29 实测日期标注。
+- 新增 `tests/test_design_no_unchecked_l0.py` 结构闸门：DESIGN 不得含
+  未勾选 checkbox（防假未完成信号复发；数字类不锁死，只要求日期口径）。
+
 ## v0.13.263 — embed 桥未登录回跳保留 query + 探活不当文档（2026-12-29）
 
 **来源**：合并 master 前全仓代码+会话记录审计，唯一确认的代码级遗留为 2026-12-25

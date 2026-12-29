@@ -76,8 +76,18 @@ def _now() -> str:
 def _plus_days(days: int) -> str:
     return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec='seconds')
 
+def recover_stale_jobs() -> int:
+    """启动回收：上次进程被杀/重启时在途的 queued/running 任务永远不会再跑，
+    批量标 failed 收口（2026-12-29 清理 12 条陈旧 running 时加的治本项）。
+    只在 ensure_schema（hub 启动）调用，此时线程池尚无本进程任务，安全。"""
+    return db.execute(
+        "UPDATE ref_jobs SET status='failed', stage='error', finished_at=?, "
+        "error='stale: hub 重启遗留，无在途进程（启动回收）' "
+        "WHERE status IN ('queued','running')", (_now(),))
+
 def ensure_schema() -> None:
     db.execute_script(SCHEMA)
+    recover_stale_jobs()
     # 2026-10-31：长期知识库（ref_repo_kb）同批建表 —— 检索垫池用它，缺表等于白跑一轮
     import refscout_kb
     refscout_kb.ensure_schema()

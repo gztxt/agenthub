@@ -146,7 +146,13 @@ from api_system import router as system_router   # 系统级：前端「需重�
 log.info(f"[agenthub] 配置: PORT={config.port}, HOST={config.host}")
 
 # 单一版本源：/health、FastAPI 元数据、启动横幅与页脚都取这里
-VERSION = "0.13.263"
+VERSION = "0.13.264"
+# ── v0.13.264（2026-12-29）ref_jobs 启动回收 + DESIGN 历史注记 ──
+# 来源：合并后非阻塞项逐项确认（用户拍板推荐口径）。
+# 改动：refscout_base.recover_stale_jobs 启动时把 queued/running 残留标 failed
+#   （治本防陈旧 running 再积累，存量 12 条随本次重启收口）；DESIGN Phase 表
+#   改历史注记、漂移数字加日期口径，新增无未勾选项结构闸门测试。
+# 验证：新增 ref 回收与 DESIGN 闸门用例；L0 全量零跳过。
 # ── v0.13.263（2026-12-29）embed 桥未登录回跳保留 query + 探活不当文档 ──
 # 来源：合并 master 前全仓审计，CHANGELOG 2026-12-25「未做/留待下次」两项同链路问题。
 # 改动：embed_proxy 新增 _req_target（path+query 只用于 302 的 next= 回跳，日志仍去

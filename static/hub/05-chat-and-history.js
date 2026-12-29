@@ -489,13 +489,17 @@ const NAV_SUB_KINDS = [['gateway', '网关'], ['service', '服务'], ['tool', '�
    本机知识库（turbovec + TDAI）magpie 没有，保留。 */
 /* 2026-11-20 用户令：'magpie 统一' 从系统组删除（网关 magpie 卡的 panel 已等价，同页两份）。 */
 const SYS_PAGES = [['ports', '端口', 'share'],
-                   ['kb', '知识库', 'book'], ['jobs', '定时', 'clock'], ['tasks', '协同', 'flow'],
+                   ['kb', '知识库', 'book'],
+                   /* 2026-12-29 用户令：技能中心/MCP 服务器此前只有 Ctrl+K 入口，
+                      与知识库同属「Agent 能力与工具」归系统组。图标 star/wrench
+                      sprite 已有且系统组内未占用。 */
+                   ['skills', '技能中心', 'star'], ['mcp', 'MCP 服务器', 'wrench'],
+                   ['jobs', '定时', 'clock'], ['tasks', '协同', 'flow'],
                    /* 2026-11-25：应用（CLI Apps）页 —— vendored nanobot 应用模块的管理面。
                       图标 layers：sprite 里已有且未被其它系统项占用（test_sprite_refs 会核）。 */
                    ['apps', '应用', 'layers'],
                    /* 2026-12-13 借鉴台（v0.13.247）：跨项目解构/对标/落地方案。
-                      图标 radar 与「设置·模型计量」同 id，但分属不同手风琴组、不同时可见，
-                      不构成收起态误读（test_nav_icons 只硬判收起态那 8 项）。 */
+                      图标 radar，系统组内未占用。 */
                    ['borrow', '借鉴台', 'radar'],
                    /* v0.13.256 Token 监控（用户令 2026-12-21）：token-monitor 只读桥。
                       图标 zap（用量/消耗语义）：sprite 已有；不用 cpu —— test_nav_icons 钉住 cpu 全表零使用。 */
@@ -508,13 +512,16 @@ const MODE_LABEL = { embed: '嵌入', term: '终端', chat: '对话', detail: '�
 const SET_PAGES = [['settings-github', 'GitHub', 'globe'],
                    ['settings-logs', '日志', 'activity'],
                    ['settings-users', '用户授权', 'eye'],
+                   /* 2026-12-29 用户令：模型计量此前只有 Ctrl+K 入口，归设置组。
+                      图标 message（模型调用语义），全表未占用不撞车。 */
+                   ['settings-modelcalls', '模型计量', 'message'],
                    ['settings-restart', '重启', 'refresh'],
                    ['settings-shutdown', '关机', 'power']];
 /* 2026-10-25：「设置 · 记忆存储」并入「系统 · 记忆中心」（同一份本机记忆的读写入口
    不该分居两个菜单，设置组也不该为 4 条便签单占一个一级项）。 */
 const PAGE_LABELS = { classroom: '总览', chat: '统一对话', tasks: '协同', jobs: '定时',
                       memory: '记忆中心', skills: '技能中心', apps: '应用',
-                      kb: '知识库', mcp: 'MCP服务器', ports: '端口',
+                      kb: '知识库', mcp: 'MCP 服务器', ports: '端口',
                       borrow: '借鉴台', tokenmon: 'Token 监控',
                       localprojects: '本机项目', github: 'GitHub 项目', resources: '资源监控',
                       'settings-github': '设置 · GitHub',

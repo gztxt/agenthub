@@ -33,6 +33,7 @@ import chain_judge             # noqa: E402
 import db                      # noqa: E402
 import tasks                   # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
+import tasks_dispatch as dispatch_mod  # noqa: E402  拆分阶段5 patch 点
 import tasks_runner as runner  # noqa: E402
 import verifier                # noqa: E402
 
@@ -64,7 +65,7 @@ class _Base(unittest.TestCase):
             "retrieval": tiers.TASK_RETRIEVAL,
             "skill_inject": tiers.TASK_SKILL_INJECT,
             "start_runner": runner._start_runner,
-            "resolve": runner._resolve_exec_target,
+            "resolve": dispatch_mod._resolve_exec_target,
             "schedule": tiers._schedule_exec_retry,
             "cls": chain_judge.classify_output,
             "shadow": chain_judge.SHADOW,
@@ -76,7 +77,7 @@ class _Base(unittest.TestCase):
         tiers.TASK_RETRIEVAL = False
         tiers.TASK_SKILL_INJECT = False
         runner._start_runner = lambda rid: None
-        runner._resolve_exec_target = (
+        dispatch_mod._resolve_exec_target = (
             lambda run_id, row, attempts_done: (row.get("agent_id") or "claude",
                                                 "stub-model"))
         chain_judge.classify_output = lambda task, out, **kw: dict(_COMPLETED)
@@ -91,7 +92,7 @@ class _Base(unittest.TestCase):
         tiers.TASK_RETRIEVAL = self._saved["retrieval"]
         tiers.TASK_SKILL_INJECT = self._saved["skill_inject"]
         runner._start_runner = self._saved["start_runner"]
-        runner._resolve_exec_target = self._saved["resolve"]
+        dispatch_mod._resolve_exec_target = self._saved["resolve"]
         tiers._schedule_exec_retry = self._saved["schedule"]
         chain_judge.classify_output = self._saved["cls"]
         chain_judge.SHADOW = self._saved["shadow"]

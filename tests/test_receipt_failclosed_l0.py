@@ -24,6 +24,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 
 import db               # noqa: E402
 import tasks            # noqa: E402
+import tasks_dispatch as dispatch_mod  # noqa: E402  拆分阶段5 patch 点
 import tasks_runner as runner  # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
 
@@ -147,7 +148,7 @@ class TestCallerSkipsDispatch(_Base):
         db.execute("DROP TABLE command_receipts")
         with mock.patch.object(tiers, "TASK_RETRIEVAL", False), \
              mock.patch.object(tiers, "TASK_SKILL_INJECT", False), \
-             mock.patch.object(runner, "_resolve_exec_target", new=resolve):
+             mock.patch.object(dispatch_mod, "_resolve_exec_target", new=resolve):
             asyncio.run(runner._run_task("r1", self._row("t1")))
         self.assertEqual(0, counter["n"], "degraded 时绝不派发外部动作")
         row = self._row("t1")

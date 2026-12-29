@@ -62,13 +62,24 @@ class TestNoUndefinedGlobals(unittest.TestCase):
     """A1 的根因是「引用未定义变量 + 异常被吞」。静态扫描防止同类再犯。"""
 
     def test_runner_has_no_undefined_module_names(self):
-        tree = ast.parse((_REPO / "src" / "tasks_runner.py").read_text(encoding="utf-8"))
+        # 拆分阶段5：派发簇迁 tasks_dispatch，同防线扩扫新文件
+        for fname in ("tasks_runner.py", "tasks_dispatch.py"):
+            with self.subTest(file=fname):
+                self._assert_no_undefined(fname)
+
+    def _assert_no_undefined(self, fname):
+        tree = ast.parse((_REPO / "src" / fname).read_text(encoding="utf-8"))
         stores, imports = set(), set()
         for n in ast.walk(tree):
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
                 stores.add(n.id)
             if isinstance(n, ast.arg):
                 stores.add(n.arg)
+            if isinstance(n, ast.ExceptHandler) and n.name:
+                # except ... as e 的绑定名是字符串不是 Name 节点；
+                # 阶段5 dispatch 里 e 只来自 except，旧扫描靠门面别处
+                # 的 e 赋值掩盖，扩扫后须正确计入绑定（非未定义）。
+                stores.add(n.name)
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 stores.add(n.name)
             if isinstance(n, (ast.Import, ast.ImportFrom)):

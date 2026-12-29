@@ -23,6 +23,7 @@ sys.path.insert(0, str(_REPO / "src"))
 
 import db  # noqa: E402
 import tasks  # noqa: E402
+import tasks_dispatch as disp  # noqa: E402  拆分阶段5 patch 点
 import tasks_gate as gate
 import tasks_runner as r  # noqa: E402
 import tasks_state as state  # noqa: E402
@@ -172,7 +173,7 @@ class TestResolveExecTargetDowngrade(unittest.TestCase):
         # exec_model 不在目录时先换模型并写 model_planned，抢在本用例要验的降档 SQL 之前。
         # 本用例只验降档，故让预检不介入。
         calls, events = [], []
-        with mock.patch.object(r, "db") as m, \
+        with mock.patch.object(disp, "db") as m, \
                 mock.patch.object(r._tiers, "_catalog_snapshot",
                                   return_value=(("m1", "alibaba/qwen3.8-max"), True)), \
                 mock.patch.object(r._tiers, "escalate_target",
@@ -189,7 +190,7 @@ class TestResolveExecTargetDowngrade(unittest.TestCase):
         self.assertEqual(events[0][0][2], "downgrade")
 
     def test_timeout_at_bottom_falls_through_to_escalate(self):
-        with mock.patch.object(r, "db") as m, \
+        with mock.patch.object(disp, "db") as m, \
                 mock.patch.object(r._tiers, "_catalog_snapshot", return_value=({"m1"}, True)), \
                 mock.patch.object(r._tiers, "_known_agent_ids", return_value={"codex", "claude-code"}), \
                 mock.patch.object(r._tiers, "escalate_target",
@@ -203,7 +204,7 @@ class TestResolveExecTargetDowngrade(unittest.TestCase):
         self.assertEqual(agent, "claude-code")     # 触底无档可降 ⇒ 仍走升档
 
     def test_non_timeout_uses_escalate(self):
-        with mock.patch.object(r, "db") as m, \
+        with mock.patch.object(disp, "db") as m, \
                 mock.patch.object(r._tiers, "_catalog_snapshot",
                                   return_value=(("m1", "alibaba/qwen3.8-max"), True)), \
                 mock.patch.object(r._tiers, "_known_agent_ids", return_value={"codex"}), \
@@ -363,7 +364,7 @@ class TestTimeoutMarkerRealDB(_TmpDB):
 
         # 下一次决议：读标记 ⇒ 降一档并写 escalated_from_model
         calls = []
-        with mock.patch.object(r, "db") as m, \
+        with mock.patch.object(disp, "db") as m, \
                 mock.patch.object(r._tiers, "_catalog_snapshot", return_value=(set(), False)):
             m.execute.side_effect = lambda sql, params=None: calls.append((sql, params))
             m.log_profile_event.side_effect = lambda *a, **k: None
@@ -399,7 +400,7 @@ class TestTiercfgMissingFallback(_TmpDB):
         # 决议退回原升档路径，不因降档函数缺失而卡死
         calls = []
         with self._without("prev_tier"), \
-                mock.patch.object(r, "db") as m, \
+                mock.patch.object(disp, "db") as m, \
                 mock.patch.object(r._tiers, "_catalog_snapshot",
                                   return_value=(("m1", "m3"), True)), \
                 mock.patch.object(r._tiers, "_known_agent_ids", return_value={"codex"}), \

@@ -214,14 +214,16 @@ class TestCallSiteWired(unittest.TestCase):
         # 片3 文件级拆分：截断可能出现在 tasks/runner/tiers 任一处 ⇒ 四文件全扫
         live = "\n".join(_code_without_docstrings(_REPO / "src" / n)
                          for n in ("tasks.py", "tasks_runner.py",
+                                   "tasks_dispatch.py",
                                    "tasks_dag.py", "tasks_replan.py"))
         self.assertNotRegex(live, r"\[:\s*UPSTREAM_TRIM\s*\]")
 
     def test_call_site_uses_format_upstream(self):
-        # 调用点随片3 搬到了 tasks_runner（_prepare_prompt）；2026-12-17（A3）起
+        # 调用点随片3 搬到 tasks_runner、拆分阶段5 随 _prepare_prompt 迁
+        # tasks_dispatch；2026-12-17（A3）起
         # upstream 的值从「纯文本」改成整行（要带 status/deliverable），
         # 断言只钉「仍走 format_upstream」这个契约，不钉行内变量名。
-        src = (_REPO / "src" / "tasks_runner.py").read_text(encoding="utf-8")
+        src = (_REPO / "src" / "tasks_dispatch.py").read_text(encoding="utf-8")
         self.assertIn("format_upstream(d,", src)
 
 

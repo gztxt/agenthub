@@ -72,6 +72,7 @@ class TestExecFailureRetry(unittest.TestCase):
         # 片3 文件级拆分后调用点散在 tiers/runner：只扫 tasks.py 会漏（假绿）
         src = "".join((_REPO / "src" / n).read_text(encoding="utf-8")
                       for n in ("tasks.py", "tasks_tiers.py", "tasks_runner.py",
+                                "tasks_dispatch.py",
                                 "tasks_dag.py", "tasks_replan.py"))
         calls, i = [], 0
         while True:

@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import local_judge
-import profiles
+import profiles_registry
 
 # ── 开关与阈值（env 可覆写，默认对现有部署零影响）────────────────
 #: 语义判定开关：本地模型（local_judge → Ollama qwen2.5:1.5b）。0 = 只用硬规则。
@@ -194,9 +194,9 @@ def launch_env() -> Dict[str, str]:
     否则会把「hub 其实起不来的 CLI」判成可用（服务进程 PATH 不含 ~/.local/bin 等）；
     反过来也会把「其实能跑」的判成坏卡（2026-11-27：omp 19.2.1 改成 `#!/usr/bin/env bun`
     的软链，本函数漏了 ~/.bun/bin ⇒ --version rc=127 ⇒ verdict=not_installed ⇒ 整张卡被摘）。
-    唯一口径改用 profiles.cli_env()：它前置 nvm/bun/kimi 目录，与终端、原生界面、派发适配器
+    唯一口径改用 profiles_registry.cli_env()：它前置 nvm/bun/kimi 目录，与终端、原生界面、派发适配器
     同一份 PATH，避免这里再抄一份、漏一个目录就静默摘卡。"""
-    return profiles.cli_env()
+    return profiles_registry.cli_env()
 
 
 def port_open(port: int, host: str = "127.0.0.1") -> bool:
@@ -525,7 +525,7 @@ def collect(prof: dict, do_roundtrip: bool = False) -> dict:
         # 真名优先逐个 which（ordered_candidates 为唯一定序口径）
         cands = ordered_candidates(name, prof.get("aliases"))
         for n in cands:
-            p2 = profiles.which(n)
+            p2 = profiles_registry.which(n)
             if p2:
                 name, path = n, p2
                 break
@@ -873,7 +873,7 @@ class Vitals:
             ev = (rec or {}).get("evidence", {}) or {}
             cands = ordered_candidates(p.get("cli") or (p.get("terminal") or {}).get("cmd"),
                                        p.get("aliases"))
-            hit = next((n for n in cands if profiles.which(n)), None)
+            hit = next((n for n in cands if profiles_registry.which(n)), None)
             stale = (rec is None) or (old == "not_installed") or (hit and ev.get("resolved_name") != hit)
             if not stale and ev.get("resolved_path") and not os.path.exists(ev["resolved_path"]):
                 stale = True                      # 记录里那个可执行文件已被删/换位

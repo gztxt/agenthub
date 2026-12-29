@@ -23,7 +23,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import profiles                                       # noqa: E402
+import profiles
+import profiles_registry                                       # noqa: E402
 import term                                           # noqa: E402
 import vitals                                         # noqa: E402
 
@@ -34,16 +35,16 @@ class TestChildEnvPrependsNvm(unittest.TestCase):
         self.fake = ["/home/someone/.nvm/versions/node/v24.18.0/bin",
                      "/home/someone/.nvm/versions/node/v22.9.0/bin"]
         self.fake_bun = Path("/home/someone/.bun/bin")
-        self.patcher = mock.patch.object(profiles, "_nvm_bins",
+        self.patcher = mock.patch.object(profiles_registry, "_nvm_bins",
                                          return_value=[Path(p) for p in self.fake])
         self.patcher.start()
         # 2026-10-24：bun 目录与 nvm 同构 patch 掉 —— 否则真机上有/没有 ~/.bun/bin
         # 会让本文件在不同机器上跑出不同结果（L0 hermetic 要求可复现）。
-        self.bun_patcher = mock.patch.object(profiles, "_bun_bin",
+        self.bun_patcher = mock.patch.object(profiles_registry, "_bun_bin",
                                              return_value=self.fake_bun)
         self.bun_patcher.start()
         # 2026-11-04：kimi-code 同构补进，L0 hermetic 不依赖真盘
-        self.kimi_patcher = mock.patch.object(profiles, "_kimi_code_bin",
+        self.kimi_patcher = mock.patch.object(profiles_registry, "_kimi_code_bin",
                                               return_value=None)
         self.kimi_patcher.start()
         self._saved_path = os.environ["PATH"]
@@ -91,9 +92,9 @@ class TestChildEnvPrependsNvm(unittest.TestCase):
         self.patcher.stop()
         self.bun_patcher.stop()
         try:
-            with mock.patch.object(profiles, "_nvm_bins", return_value=[]), \
-                 mock.patch.object(profiles, "_bun_bin", return_value=None), \
-                 mock.patch.object(profiles, "_kimi_code_bin", return_value=None):
+            with mock.patch.object(profiles_registry, "_nvm_bins", return_value=[]), \
+                 mock.patch.object(profiles_registry, "_bun_bin", return_value=None), \
+                 mock.patch.object(profiles_registry, "_kimi_code_bin", return_value=None):
                 env = term.child_env()
             self.assertEqual(env["PATH"], os.environ["PATH"])
             self.assertEqual(env["PATH"].split(os.pathsep)[0], "/usr/local/sbin")
@@ -105,8 +106,8 @@ class TestChildEnvPrependsNvm(unittest.TestCase):
         """无 nvm 有 bun：只前置 bun（不造空串段）—— 反过来钉上条的边界"""
         self.patcher.stop()
         try:
-            with mock.patch.object(profiles, "_nvm_bins", return_value=[]), \
-                 mock.patch.object(profiles, "_kimi_code_bin", return_value=None):
+            with mock.patch.object(profiles_registry, "_nvm_bins", return_value=[]), \
+                 mock.patch.object(profiles_registry, "_kimi_code_bin", return_value=None):
                 env = term.child_env()
             self.assertEqual(env["PATH"].split(os.pathsep)[0], str(self.fake_bun))
             self.assertIn("/usr/bin", env["PATH"])
@@ -129,9 +130,9 @@ class TestVitalsLaunchEnvMatchesCli(unittest.TestCase):
         profiles._which_cache_clear()   # PT-20261128-02：which() 带 2s TTL，patch 后须从净态起
         self.fake_bun = Path("/home/someone/.bun/bin")
         self.patchers = [
-            mock.patch.object(profiles, "_nvm_bins", return_value=[]),
-            mock.patch.object(profiles, "_bun_bin", return_value=self.fake_bun),
-            mock.patch.object(profiles, "_kimi_code_bin", return_value=None),
+            mock.patch.object(profiles_registry, "_nvm_bins", return_value=[]),
+            mock.patch.object(profiles_registry, "_bun_bin", return_value=self.fake_bun),
+            mock.patch.object(profiles_registry, "_kimi_code_bin", return_value=None),
         ]
         for p in self.patchers:
             p.start()

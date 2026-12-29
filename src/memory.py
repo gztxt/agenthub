@@ -35,10 +35,10 @@ import writeauth
 
 router = APIRouter()
 
-# docs/CONTRACTS.md §2：M1 短期工作记录 / M2 长期知识经验 / M3 稳定用户与环境画像。
-# 这里是层标签的单一真源；存量数据没有标签时读出来为 unknown，不回填、不编造。
-MEMORY_LAYERS = {"M1": "短期工作记录", "M2": "长期知识经验", "M3": "稳定用户与环境画像"}
-MEMORY_LAYER_UNKNOWN = "unknown"
+# 层标签单一真源在 memory_consts（断环 D）；门面 re-export 同一对象。
+from memory_consts import MEMORY_LAYERS, MEMORY_LAYER_UNKNOWN  # noqa: F401,E402
+# sweep_expired_m1 已迁 memory_archive（保留清扫同域）；门面 re-export 同一函数。
+sweep_expired_m1 = memory_archive.sweep_expired_m1
 
 CATEGORIES = {"fact", "decision", "constraint", "preference"}
 
@@ -1273,30 +1273,3 @@ async def memory_vitals():
     # 超过 2 个周期（20 分钟）没更新 ⇒ 标记 stale，但不改 verdict（改判定会掩盖真状态）
     data["stale"] = bool(age is None or age > (20.0 / 60.0))
     return data
-
-
-def sweep_expired_m1(retention_days: int = 30) -> int:
-    """清理过期 M1 短期工作记忆，并走既有资产审计留痕。"""
-    if not db.is_open():
-        return 0
-    if retention_days <= 0:
-        return 0
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
-    rows = db.query(
-        "SELECT id FROM memories WHERE status='active' AND layer='L1' "
-        "AND datetime(created_at) < datetime(?) ORDER BY id", (cutoff,))
-    ids = [int(row["id"]) for row in rows]
-    if not ids:
-        return 0
-    placeholders = ",".join("?" for _ in ids)
-    updated_at = _now()
-    db.execute(
-        "UPDATE memories SET status='deleted', updated_at=?, "
-        "version=COALESCE(version,0)+1 "
-        f"WHERE id IN ({placeholders}) AND status='active'",
-        tuple([updated_at] + ids))
-    db.log_asset_event("memory_l1", "expired", "delete", "system:retention",
-                       {"ids": ids, "count": len(ids),
-                        "reason": "m1_retention_expired",
-                        "retention_days": retention_days})
-    return len(ids)

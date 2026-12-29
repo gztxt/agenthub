@@ -410,11 +410,24 @@ def annotate(p: dict) -> dict:
     return p
 
 
+_all_profiles_provider = None
+
+
+def register_all_profiles(fn) -> None:
+    """profiles 门面注入 all_profiles（断环 C：本模块不再反向 import profiles）。"""
+    global _all_profiles_provider
+    _all_profiles_provider = fn
+
+
 def matrix() -> List[dict]:
-    """全量能力矩阵（诊断/闸门用）：每个 agent 一行。"""
-    import profiles
+    """全量能力矩阵（诊断/闸门用）：每个 agent 一行。
+
+    画像来源由 profiles 门面启动时注入；未注入（只 import capabilities）
+    明确报错，不静默回空矩阵冒充「没有 agent」。"""
+    if _all_profiles_provider is None:
+        raise RuntimeError("capabilities.matrix: all_profiles 未注入（先 import profiles）")
     rows = []
-    for p in profiles.all_profiles(include_blocked=True):
+    for p in _all_profiles_provider(include_blocked=True):
         if p.get("kind") != "agent":
             continue
         state, note = state_of(p)

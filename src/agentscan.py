@@ -1,7 +1,7 @@
 """安装态扫描：从文件系统枚举「刚装上的编码 Agent」，登记成可出卡片的条目。
 
 **为什么存在**（2026-10-25 用户令「装了新 agent 不许再手动补」）：
-既有链路两端都是白名单 —— 菜单侧 `profiles.CLI_ALIASES` 手写十几条，扫描侧
+既有链路两端都是白名单 —— 菜单侧 `profiles_data.CLI_ALIASES` 手写十几条，扫描侧
 `scanner._watchlist()` 直接返回同一张表。不在表里的 CLI 装得再好也永远不出现，
 表现为「装完发现没有，再回代码里加一行」（判例 `agent-knowledge/41`）。
 本模块补的正是「枚举安装态」这一层。
@@ -29,6 +29,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+import profiles_data
+import profiles_registry
 
 SIGNATURE_PATH = Path(__file__).resolve().parent / "agent_signatures.json"
 _SIG_CACHE: Dict[str, object] = {"mtime": None, "items": []}
@@ -140,8 +143,7 @@ def scan_dirs() -> List[Path]:
             Path.home() / "bin", Path.home() / ".bun/bin",
             Path.home() / ".kimi-code" / "bin"]
     try:
-        import profiles
-        raw += [Path(d) for d in profiles.extra_path_dirs()]
+        raw += [Path(d) for d in profiles_registry.extra_path_dirs()]
     except Exception:  # noqa: BLE001  画像层异常不能把扫描搞瘫
         pass
     for base in Path("/vol1").glob("*/npm-global/bin"):
@@ -166,14 +168,13 @@ def _covered() -> Tuple[set, set]:
     ids: set = set()
     names: set = set()
     try:
-        import profiles
-        for p in profiles.PROFILES:
+        for p in profiles_data.PROFILES:
             if p.get("id"):
                 ids.add(str(p["id"]).lower())
             if p.get("cli"):
                 names.add(str(p["cli"]).lower())
-        ids |= {str(i).lower() for i in profiles.CLI_ALIASES}
-        names |= {str(n).lower() for n in profiles.CLI_WATCHLIST}
+        ids |= {str(i).lower() for i in profiles_data.CLI_ALIASES}
+        names |= {str(n).lower() for n in profiles_data.CLI_WATCHLIST}
     except Exception:  # noqa: BLE001
         pass
     return ids, names

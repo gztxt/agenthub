@@ -26,10 +26,11 @@ import hashlib
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple, Union
 
 import db
-import memory
+import memory_consts
 import tdai_client
 
 try:
@@ -74,7 +75,7 @@ def _ensure_citation_ref_column() -> None:
 _ensure_citation_ref_column()
 
 if _register_memory_sweep is not None:
-    _register_memory_sweep(lambda: memory.sweep_expired_m1(30))
+    _register_memory_sweep(lambda: sweep_expired_m1(30))
 
 #: agent → 其既有记忆源（memfed.REGISTRY 的 id）。看板矩阵用。
 #: 这是**登记知识**不是派生计算：源 id 与 agent id 的对应关系写在各自的 desc 里
@@ -397,7 +398,7 @@ def list_rows(agent: str = "", category: str = "", q: str = "",
     rows = db.query("SELECT * " + where + " ORDER BY id DESC LIMIT ?",
                     tuple(params + [min(max(limit, 1), 200)]))
     for row in rows:
-        row["memory_layer"] = memory.MEMORY_LAYERS["M3"]
+        row["memory_layer"] = memory_consts.MEMORY_LAYERS["M3"]
         row["memory_layer_code"] = "M3"
     return {"memories": rows, "count": len(rows), "total": int(total or 0),
             "total_unfiltered": int(total_unfiltered or 0),
@@ -433,3 +434,30 @@ def stats() -> Dict:
     return {"by_kind": by, "active": active, "superseded": superseded,
             "dedup_ratio": round(superseded / max(active + superseded, 1), 4),
             "per_agent_cap": PER_AGENT_CAP, "simhash_max_dist": SIMHASH_MAX_DIST}
+
+
+def sweep_expired_m1(retention_days: int = 30) -> int:
+    """清理过期 M1 短期工作记忆，并走既有资产审计留痕。"""
+    if not db.is_open():
+        return 0
+    if retention_days <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    rows = db.query(
+        "SELECT id FROM memories WHERE status='active' AND layer='L1' "
+        "AND datetime(created_at) < datetime(?) ORDER BY id", (cutoff,))
+    ids = [int(row["id"]) for row in rows]
+    if not ids:
+        return 0
+    placeholders = ",".join("?" for _ in ids)
+    updated_at = _now()
+    db.execute(
+        "UPDATE memories SET status='deleted', updated_at=?, "
+        "version=COALESCE(version,0)+1 "
+        f"WHERE id IN ({placeholders}) AND status='active'",
+        tuple([updated_at] + ids))
+    db.log_asset_event("memory_l1", "expired", "delete", "system:retention",
+                       {"ids": ids, "count": len(ids),
+                        "reason": "m1_retention_expired",
+                        "retention_days": retention_days})
+    return len(ids)

@@ -65,7 +65,8 @@ class TestNoUndefinedGlobals(unittest.TestCase):
         # 拆分阶段5/6：派发/恢复/孤儿簇迁出，同防线扩扫新文件
         for fname in ("tasks_runner.py", "tasks_dispatch.py",
                       "tasks_recovery.py", "tasks_orphan.py",
-                      "tasks_status.py"):  # 断环阶段B 新地基同防线
+                      "tasks_status.py", "profiles_data.py",
+                      "profiles_registry.py", "memory_consts.py"):  # 断环 B/C/D 新地基同防线
             with self.subTest(file=fname):
                 self._assert_no_undefined(fname)
 

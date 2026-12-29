@@ -330,7 +330,7 @@ class TestFrontendSurface(unittest.TestCase):
         cloudcli 宿主 ui ⇒ 终端页纯终端、原生界面独立子菜单。
         用 AST 精确切出各画像 dict 卡（不靠正则猜换行）。"""
         import ast
-        src = (_REPO / "src" / "profiles.py").read_text(encoding="utf-8")
+        src = (_REPO / "src" / "profiles_data.py").read_text(encoding="utf-8")  # 断环C: PROFILES 迁 profiles_data
         tree = ast.parse(src)
         cards = {}
         for node in ast.walk(tree):

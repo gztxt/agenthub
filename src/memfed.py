@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import memindex
+import memory_archive
 import sessions_store
 import tdai_client
 
@@ -499,11 +500,8 @@ def _arch_sort(rows: List[dict]) -> List[dict]:
 
     两级排序用「先按时间倒序、再按 manual 稳定排序」实现——Python sort 稳定，
     一次 reverse 排序加一次稳定排序即可得「组间 manual 优先、组内时间倒序」。
-    ⚠ import 必须在**本函数内**：它被 _search_archive/_recent_archive 调用，而
-    memory_archive 不在本模块顶层导入名单里（memfed 的既有惯例是重依赖函数内
-    导入，保持启动顺序不变）。漏了它就是 NameError——冒烟实测抓到过。
+    memory_archive 已升顶层 import（断环 D 后 archive 不再反向依赖 memory）。
     """
-    import memory_archive
     rows = sorted(rows, key=lambda r: str(r.get("updated_at") or ""), reverse=True)
     rows.sort(key=lambda r: 0 if r.get("source") == memory_archive.MANUAL_SOURCE else 1)
     return rows
@@ -513,7 +511,6 @@ def _search_archive(q: str, limit: int, timeout: float) -> Dict:
     """归档关键词检索（LIKE + ESCAPE 转义，与 list_l1 同口径——通配符必须转义）。"""
     t0 = time.monotonic()
     try:
-        import memory_archive
         d = memory_archive.list_rows(q=q, limit=min(limit, RG_ITEM_CAP))
         items = [_arch_item(r) for r in _arch_sort(d["memories"])]
         return {"ok": True, "count": len(items), "items": items,
@@ -529,7 +526,6 @@ def _recent_archive(limit: int, timeout: float) -> Dict:
     """最新归档（RECENT_Q 哨兵：会话开局无查询词时，给「各 agent 刚记下什么」）。"""
     t0 = time.monotonic()
     try:
-        import memory_archive
         d = memory_archive.list_rows(limit=min(limit, RG_ITEM_CAP))
         items = [_arch_item(r) for r in _arch_sort(d["memories"])]
         return {"ok": True, "count": len(items), "items": items,
@@ -706,7 +702,6 @@ def _probe_one(source_id: str) -> Dict:
                     "ms": round((time.monotonic() - t0) * 1000, 1)}
     if source_id == "unified_archive":
         try:
-            import memory_archive
             d = memory_archive.list_rows(limit=1)
             total = d.get("total") or 0
             return {"ok": True, "count": int(total),

@@ -24,6 +24,7 @@ sys.path.insert(0, __file__.rsplit("/tests/", 1)[0] + "/src")
 import agentscan      # noqa: E402
 import capabilities   # noqa: E402
 import profiles       # noqa: E402
+import profiles_registry  # noqa: E402
 
 
 def _static_agents():
@@ -193,9 +194,9 @@ class TestSpawnEnv(unittest.TestCase):
         import api_agents
         import profiles
         fake = [Path("/opt/zz-l0-nvm/bin"), Path("/opt/zz-l0-bun/bin")]
-        with mock.patch.object(profiles, "_nvm_bins", return_value=[fake[0]]), \
-             mock.patch.object(profiles, "_bun_bin", return_value=fake[1]), \
-             mock.patch.object(profiles, "_kimi_code_bin", return_value=None):
+        with mock.patch.object(profiles_registry, "_nvm_bins", return_value=[fake[0]]), \
+             mock.patch.object(profiles_registry, "_bun_bin", return_value=fake[1]), \
+             mock.patch.object(profiles_registry, "_kimi_code_bin", return_value=None):
             extra = profiles.extra_path_dirs()
             env = api_agents._ui_spawn_env()
         self.assertEqual(extra, [str(p) for p in fake],

@@ -38,7 +38,7 @@ def _loopback_request(host: str = "127.0.0.1") -> Request:
 
 class TestMagpieWebSecurity(unittest.TestCase):
     def test_no_hardcoded_key_in_source(self):
-        for rel in ("src/api_magpie.py", "src/profiles.py"):
+        for rel in ("src/api_magpie.py", "src/profiles.py", "src/profiles_data.py"):  # 断环C 画像数据迁出同扫
             body = (_REPO / rel).read_text(encoding="utf-8")
             self.assertNotIn("magpie_hub_embed_key_20261117", body,
                              "%s 仍硬编码 MAGPIE_WEB_KEY" % rel)

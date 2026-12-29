@@ -1,6 +1,6 @@
 """记忆层口径漂移闸门（T5-01，2026-12-20）。
 
-判据：`src/memory.py::MEMORY_LAYERS` 是层标签的单一真源，`docs/CONTRACTS.md` §2
+判据：`src/memory_consts.py::MEMORY_LAYERS` 是层标签的单一真源，`docs/CONTRACTS.md` §2
 的表格必须与它逐项一致；两边都要保留「外部 Wiki 仍是权威，不建第二 Wiki」。
 只读源码文本 / AST，不 import `src.memory`（L0 hermetic）。
 """
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-MEMORY_PY = _REPO / "src" / "memory.py"
+MEMORY_PY = _REPO / "src" / "memory_consts.py"
 CONTRACTS_MD = _REPO / "docs" / "CONTRACTS.md"
 
 
@@ -21,7 +21,7 @@ def _memory_layers_from_source():
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "MEMORY_LAYERS":
                     return ast.literal_eval(node.value)
-    raise AssertionError("src/memory.py 里找不到 MEMORY_LAYERS 字面量")
+    raise AssertionError("src/memory_consts.py 里找不到 MEMORY_LAYERS 字面量")
 
 
 def _contracts_section2():
@@ -47,7 +47,7 @@ class MemoryLayerContractDrift(unittest.TestCase):
         doc = _contracts_layers()
         self.assertEqual(doc, code,
                          "docs/CONTRACTS.md §2 的 M1/M2/M3 名字与 "
-                         "src/memory.py::MEMORY_LAYERS 不一致（文档漂移）")
+                         "src/memory_consts.py::MEMORY_LAYERS 不一致（文档漂移）")
 
     def test_layer_names_are_canonical_long_terms(self):
         self.assertEqual(_memory_layers_from_source(), {
@@ -58,8 +58,8 @@ class MemoryLayerContractDrift(unittest.TestCase):
 
     def test_wiki_authority_statement_present_on_both_sides(self):
         section = _contracts_section2()
-        memory_doc = ast.get_docstring(
-            ast.parse(MEMORY_PY.read_text(encoding="utf-8"))) or ""
+        memory_doc = ast.get_docstring(ast.parse(
+            (_REPO / "src" / "memory.py").read_text(encoding="utf-8"))) or ""
         for label, text in (("docs/CONTRACTS.md §2", section),
                             ("src/memory.py docstring", memory_doc)):
             self.assertIn("外部 Wiki 仍是权威", text, f"{label} 缺 Wiki 权威声明")

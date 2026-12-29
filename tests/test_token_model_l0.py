@@ -23,6 +23,7 @@ sys.path.insert(0, str(_REPO / "src"))
 
 import db  # noqa: E402
 import tasks  # noqa: E402
+import tasks_gate as gate
 import tasks_runner as r  # noqa: E402
 import tasks_state as state  # noqa: E402
 import tasks_tiers as tiers  # noqa: E402
@@ -117,7 +118,7 @@ class TestPrevTier(unittest.TestCase):
 class TestFixRetryColumns(unittest.TestCase):
     def test_writes_observed_columns(self):
         calls = []
-        with mock.patch.object(r, "db") as m:
+        with mock.patch.object(gate, "db") as m:
             m.execute.side_effect = lambda sql, params=None: calls.append((sql, params))
             r._fix_retry_columns("run1", "t1", "alibaba/qwen3.8-max",
                                  "openrouter/some-vl:free", 1, "timeout")
@@ -134,7 +135,7 @@ class TestFixRetryColumns(unittest.TestCase):
         # 回归（集成裁决）：本函数**不许**写 `model` 列 —— 那是既有契约（回包观测值）。
         # 实发值只能进 `model_sent`。
         calls = []
-        with mock.patch.object(r, "db") as m:
+        with mock.patch.object(gate, "db") as m:
             m.execute.side_effect = lambda sql, params=None: calls.append((sql, params))
             r._fix_retry_columns("run1", "t1", "alibaba/qwen3.8-max", "reported-x", 0, "timeout")
         sql, params = calls[0]
@@ -143,7 +144,7 @@ class TestFixRetryColumns(unittest.TestCase):
 
     def test_last_fail_kind_optional(self):
         calls = []
-        with mock.patch.object(r, "db") as m:
+        with mock.patch.object(gate, "db") as m:
             m.execute.side_effect = lambda sql, params=None: calls.append((sql, params))
             r._fix_retry_columns("run1", "t1", "m", None)
         sql, _params = calls[0]
@@ -151,7 +152,7 @@ class TestFixRetryColumns(unittest.TestCase):
 
     def test_db_error_swallowed(self):
         # 观测列写不进去不得带倒任务
-        with mock.patch.object(r, "db") as m:
+        with mock.patch.object(gate, "db") as m:
             m.execute.side_effect = RuntimeError("no such column")
             r._fix_retry_columns("run1", "t1", "m", "r", 0, "timeout")
 
@@ -348,7 +349,7 @@ class TestTimeoutMarkerRealDB(_TmpDB):
         async def slow(*a, **k):
             await asyncio.sleep(5)
         tasks.set_context(chat_fn=slow)
-        with mock.patch.object(r, "_exec_timeout_s", return_value=0.05), \
+        with mock.patch.object(gate, "_exec_timeout_s", return_value=0.05), \
                 mock.patch.object(r._tiers, "_catalog_snapshot",
                                   return_value=(("m3",), True)), \
                 mock.patch.object(tiercfg.timeout_for_tier, "__call__", create=True):
@@ -379,7 +380,7 @@ class TestTiercfgMissingFallback(_TmpDB):
         """把 tiercfg 上的若干函数临时删掉（用空模块顶替，等价于「函数不存在」）。"""
         stub = types.SimpleNamespace(**{k: v for k, v in vars(tiercfg).items()
                                         if k not in names})
-        return mock.patch.object(r, "_tiercfg_mod", return_value=stub)
+        return mock.patch.object(gate, "_tiercfg_mod", return_value=stub)
 
     def test_timeout_falls_back_to_global(self):
         with self._without("timeout_for_tier"):
@@ -388,7 +389,7 @@ class TestTiercfgMissingFallback(_TmpDB):
             self.assertEqual(r._timeout_s_for(None), tiers.TASK_TIMEOUT_S)
 
     def test_timeout_falls_back_when_module_missing(self):
-        with mock.patch.object(r, "_tiercfg_mod", return_value=None):
+        with mock.patch.object(gate, "_tiercfg_mod", return_value=None):
             self.assertEqual(r._timeout_s_for("t3"), tiers.TASK_TIMEOUT_S)
             self.assertIsNone(r._prev_tier_of("t3"))
 
@@ -416,7 +417,7 @@ class TestTiercfgMissingFallback(_TmpDB):
 
     def test_timeout_for_tier_raising_is_swallowed(self):
         boom = types.SimpleNamespace(timeout_for_tier=lambda t: 1 / 0, prev_tier=lambda t: 1 / 0)
-        with mock.patch.object(r, "_tiercfg_mod", return_value=boom):
+        with mock.patch.object(gate, "_tiercfg_mod", return_value=boom):
             self.assertEqual(r._timeout_s_for("t3"), tiers.TASK_TIMEOUT_S)
             self.assertIsNone(r._prev_tier_of("t3"))
 

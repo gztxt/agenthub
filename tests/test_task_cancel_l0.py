@@ -34,6 +34,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db          # noqa: E402
 import tasks       # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
+import tasks_gate as gate  # noqa: E402
 import tasks_runner as runner  # noqa: E402
 import tasks_lease as lease  # noqa: E402
 import adapters.cli_agent as cli  # noqa: E402
@@ -108,7 +109,7 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         runner._start_runner = lambda rid: self.started.append(rid)
         runner._runners.clear()
         runner._ACTIVE_TASKS.clear()
-        runner._agent_gates.clear()
+        gate._agent_gates.clear()
         cli._LIVE.clear()
         tasks.set_context(chat_fn=None)
         self._procs = []
@@ -125,7 +126,7 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         runner._ACTIVE_TASKS.clear()
         runner._ACTIVE_TASKS.update(self._saved["active"])
         runner._start_runner = self._saved["start"]
-        runner._agent_gates.clear()
+        gate._agent_gates.clear()
         tiers.MAX_CONCURRENCY = self._saved["conc"]
         tiers.LOOP_SLEEP_S = self._saved["sleep"]
         if self._saved["lease"] is not None:

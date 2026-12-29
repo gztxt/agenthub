@@ -32,6 +32,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db                       # noqa: E402
 import dispatch_artifacts as dart  # noqa: E402
 import tasks                    # noqa: E402
+import tasks_gate as gate
 import tasks_runner as runner   # noqa: E402
 import tasks_tiers as tiers     # noqa: E402
 
@@ -93,7 +94,7 @@ class TestTimeoutRetryBranch(_Base):
         tiers.set_context(chat_fn=chat)
         with mock.patch.object(tiers, "_schedule_exec_retry",
                                side_effect=self._retry_pending), \
-             mock.patch.object(runner, "_exec_timeout_s", return_value=7):
+             mock.patch.object(gate, "_exec_timeout_s", return_value=7):
             asyncio.run(runner._run_task("r1", row0))
         return cmd0
 

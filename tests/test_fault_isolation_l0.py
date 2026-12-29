@@ -36,6 +36,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import llm                    # noqa: E402
 import resilience             # noqa: E402
 import task_scheduler as sched  # noqa: E402
+import tasks_gate as gate_mod
 import tasks_runner as runner   # noqa: E402
 
 
@@ -361,8 +362,8 @@ class TestRunnerHooks(unittest.TestCase):
         for k in self._ENV:
             os.environ.pop(k, None)
         self._saved_iso = resilience.isolation
-        self._saved_tiercfg_mod = runner._tiercfg_mod
-        runner._agent_gates.clear()
+        self._saved_tiercfg_mod = gate_mod._tiercfg_mod
+        gate_mod._agent_gates.clear()
 
     def tearDown(self):
         for k, v in self._saved_env.items():
@@ -371,8 +372,8 @@ class TestRunnerHooks(unittest.TestCase):
             else:
                 os.environ[k] = v
         resilience.isolation = self._saved_iso
-        runner._tiercfg_mod = self._saved_tiercfg_mod
-        runner._agent_gates.clear()
+        gate_mod._tiercfg_mod = self._saved_tiercfg_mod
+        gate_mod._agent_gates.clear()
 
     def test_iso_record_disabled_by_default(self):
         iso = _iso()
@@ -419,7 +420,7 @@ class TestRunnerHooks(unittest.TestCase):
         iso = _iso()
         iso.set_agent_cap("a1", 2)
         resilience.isolation = iso
-        runner._tiercfg_mod = lambda: None
+        gate_mod._tiercfg_mod = lambda: None
 
         async def _call():
             return runner._agent_gate("a1")
@@ -434,7 +435,7 @@ class TestRunnerHooks(unittest.TestCase):
         iso = _iso()
         iso.set_agent_cap("a1", 2)
         resilience.isolation = iso
-        runner._tiercfg_mod = lambda: types.SimpleNamespace(
+        gate_mod._tiercfg_mod = lambda: types.SimpleNamespace(
             agent_concurrency_cap=lambda: (5, ""))
 
         async def _call():
@@ -446,7 +447,7 @@ class TestRunnerHooks(unittest.TestCase):
         self.assertEqual("", err)
 
     def test_agent_gate_disabled_no_tiercfg_returns_none(self):
-        runner._tiercfg_mod = lambda: types.SimpleNamespace()
+        gate_mod._tiercfg_mod = lambda: types.SimpleNamespace()
 
         async def _call():
             return runner._agent_gate("a1")
@@ -460,7 +461,7 @@ class TestRunnerHooks(unittest.TestCase):
                                         provider_rate_limit_s=30)
         self.assertEqual(0.05, iso.mark_provider_rate_limited("provA", retry_after_s=0.05))
         resilience.isolation = iso
-        runner._tiercfg_mod = lambda: types.SimpleNamespace(blocked_providers=lambda: {})
+        gate_mod._tiercfg_mod = lambda: types.SimpleNamespace(blocked_providers=lambda: {})
         row = {"task_id": "t1", "trace_id": "tr1", "model_planned": "provA/m1"}
         with mock.patch.object(runner.db, "log_profile_event") as log:
             started = time.monotonic()
@@ -483,7 +484,7 @@ class TestRunnerHooks(unittest.TestCase):
                                         provider_rate_limit_s=30)
         iso.mark_provider_rate_limited("provA", retry_after_s=5)
         resilience.isolation = iso
-        runner._tiercfg_mod = lambda: types.SimpleNamespace(blocked_providers=lambda: {})
+        gate_mod._tiercfg_mod = lambda: types.SimpleNamespace(blocked_providers=lambda: {})
         row = {"task_id": "t1", "model_planned": "provA/m1"}
         with mock.patch.object(runner.db, "log_profile_event") as log:
             started = time.monotonic()
@@ -501,7 +502,7 @@ class TestRunnerHooks(unittest.TestCase):
         iso = resilience.FaultIsolation(clock=time.monotonic)
         iso.mark_provider_rate_limited("provA", retry_after_s=5)
         resilience.isolation = iso
-        runner._tiercfg_mod = lambda: types.SimpleNamespace(blocked_providers=lambda: {})
+        gate_mod._tiercfg_mod = lambda: types.SimpleNamespace(blocked_providers=lambda: {})
         row = {"task_id": "t1", "model_planned": "provA/m1"}
         with mock.patch.object(runner.db, "log_profile_event") as log:
             asyncio.run(runner._wait_provider_clear("run1", row, "agentA"))

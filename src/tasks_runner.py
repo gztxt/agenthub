@@ -77,6 +77,23 @@ from tasks_state import (  # noqa: F401
     _set_desired, ensure_run_columns, ensure_task_columns,
     recover_task_status, set_task_status,
 )
+# ── 拆分阶段3：探针/配额抽出（只搬运不改行为）──────────────────────
+# 心跳→tasks_heartbeat、配额/provider/档位超时→tasks_gate；核心调用走
+# 模块属性（_hb.X / _gate.X）钉唯一 patch 点；下列 re-export 保外部/测试
+# tasks_runner.X 兼容。值常量 HEARTBEAT_STALL_S/TOKENS_PER_CHAR 随迁，
+# 赋值 patch 须改指新模块（门面赋值不传导）；_agent_gates 为同一 dict
+# 对象 re-export，禁止 rebinding（原地 clear 才互通）。
+import tasks_gate as _gate
+import tasks_heartbeat as _hb
+from tasks_gate import (  # noqa: F401
+    TOKENS_PER_CHAR, _agent_gate, _agent_gates, _estimate_tokens,
+    _exec_timeout_s, _first_usable_of, _fix_retry_columns, _iso_provider_remaining,
+    _iso_record, _model_provider, _prev_tier_of, _provider_wait_budget_s,
+    _tiercfg_mod, _timeout_s_for, _wait_provider_clear,
+)
+from tasks_heartbeat import (  # noqa: F401
+    HEARTBEAT_STALL_S, _proc_cpu_ticks, _proc_io_bytes, heartbeat_is_stalled,
+)
 _runners: Dict[str, asyncio.Task] = {}
 
 #: T2-06：在跑的单任务句柄 `(run_id, task_id) -> asyncio.Task`。
@@ -118,342 +135,6 @@ async def cancel_active_task(run_id: str, task_id: str, reason: str = "",
         pass
     _unregister_active(run_id, task_id, t)
     return True
-
-#: 无 `usage` 时的 token 估算粒度（字符/token）。见 `_estimate_tokens`。
-TOKENS_PER_CHAR = 4
-
-# 心跳判据：连续这么多秒 CPU ticks 无增长即判挂住（区别于总时长 TASK_TIMEOUT_S）。
-HEARTBEAT_STALL_S = int(os.getenv("TASK_HEARTBEAT_STALL_S", "120"))
-
-
-def _proc_cpu_ticks(pid: int):
-    """读子进程累计 CPU ticks（utime+stime）。进程已消失/字段异常 ⇒ None。
-
-    判据是**增量**不是绝对值：本轮 ticks − 上轮 ticks > 0 才算有心跳。这把
-    「CPU 低但真在跑」（等网络 I/O）与「CPU 零增长且已停」（挂住）区分开。
-    """
-    try:
-        with open("/proc/%d/stat" % int(pid), "r") as fh:
-            # comm 字段可能含空格/括号 ⇒ 从最后一个 ')' 后切，后面依次是
-            # state(0) ppid(1) pgrp(2) … utime(11) stime(12)。
-            fields = fh.read().rsplit(")", 1)[1].split()
-        return int(fields[11]) + int(fields[12])
-    except Exception:  # noqa: BLE001 — 进程消失是常态，不是错误
-        return None
-
-
-def _proc_io_bytes(pid: int):
-    """读子进程累计 IO 字节（read_bytes+write_bytes）。读不到 ⇒ None。
-
-    T-10 第二信号：长 IO 任务（写大文件 / 大量网络/磁盘交互）CPU ticks 可能
-    长时间不动，但字节数在涨——只看 ticks 就会误杀。判据同样是**增量**。
-
-    为什么用 `read_bytes+write_bytes` 而不是 `rchar/wchar`：后者含 page cache
-    命中与管道，几乎总是增长，会变成「永不判死」的假信号；前者只算真正落到
-    块层的 IO，与「在干活」相关度高得多。
-    """
-    try:
-        out = {}
-        with open("/proc/%d/io" % int(pid), "r") as fh:
-            for line in fh:
-                k, _, v = line.partition(":")
-                if k in ("read_bytes", "write_bytes"):
-                    out[k] = int(v.strip())
-        if not out:
-            return None
-        return int(out.get("read_bytes", 0)) + int(out.get("write_bytes", 0))
-    except Exception:  # noqa: BLE001 — 内核未开 taskstats/进程消失都算「读不到」
-        return None
-
-
-#: 心跳双信号判定（纯函数，便于 L0 用假时钟钉方向）。
-#:
-#: 返回 True 表示「判定挂住」。两个条件必须**同时**成立：
-#:   ① 距 last_progress_at 已超 stall_s（时间维度）；
-#:   ② 本轮 ticks 与 IO 字节都没增长（信号维度，任一增长就算有动静）。
-#: 单调条件 ⇒ 长 IO（ticks 静默但 IO 涨）不误杀；忙循环（ticks 涨）不误杀；
-#: 真挂住（两者都静默）才杀。
-#: 信号为 None（采不到）时**不据此判死** —— 不知道不等于有问题。
-def heartbeat_is_stalled(silent_s: float, stall_s: float,
-                         ticks_grew, io_grew) -> bool:
-    if silent_s < stall_s:
-        return False
-    if ticks_grew is True or io_grew is True:
-        return False
-    if ticks_grew is None or io_grew is None:
-        # 任一信号采不到 ⇒ 不据此判死。与旧实现同口径（旧代码 `ticks is None: continue`）：
-        # 「不知道」不等于「有问题」，宁可漏杀不可误杀（误杀会打断还在干活的长任务）。
-        return False
-    return True
-
-
-def _tiercfg_mod():
-    """取 `tiercfg` 模块；取不到（并行开发未落地 / import 失败）⇒ None，调用方回落老行为。"""
-    try:
-        import tiercfg
-    except Exception:  # noqa: BLE001
-        return None
-    return tiercfg
-
-
-# ── T-13 进程级并发配额（per-agent + provider 联动）────────────────────────
-#: agent_id -> (事件循环, Semaphore, cap)。`asyncio.Semaphore` 绑定创建它的事件循环，
-#: 跨 loop 复用会抛 "bound to a different event loop"，所以换 loop / 换帽值都重建。
-_agent_gates: Dict[str, tuple] = {}
-
-
-def _agent_gate(agent_id: str):
-    """取该 agent 的进程级信号量：返回 `(gate|None, cap, err)`。
-
-    进程级 = 跨 run 共享，补 `MAX_CONCURRENCY` 只管单条 run 的缺口（N 条 run 同扇出
-    到同一 agent 会叠加成 N×MAX_CONCURRENCY）。cap<=0（显式关闭 / 帽值非法读不到）
-    ⇒ `(None, cap, err)`，调用方照旧直跑 —— 「不挡但记错」与 `blocked_providers()`
-    的「读不到额度不挡」同口径。
-    """
-    iso_cap = 0
-    try:
-        iso = getattr(resilience, "isolation", None) if resilience.isolation_enabled() else None
-        if iso is not None:
-            iso_cap = int(iso.agent_cap(agent_id) or 0)
-    except Exception:  # noqa: BLE001 —— 覆盖帽值读失败按未配置处理
-        iso_cap = 0
-    mod = _tiercfg_mod()
-    fn = getattr(mod, "agent_concurrency_cap", None) if mod is not None else None
-    if callable(fn):
-        try:
-            cap, err = fn()
-        except Exception as e:  # noqa: BLE001 —— 帽值是增强，读失败不挡
-            if iso_cap <= 0:
-                return None, 0, "cap:%s" % type(e).__name__
-            cap, err = iso_cap, ""
-        try:
-            cap = int(cap)
-        except (TypeError, ValueError):
-            if iso_cap <= 0:
-                return None, 0, "cap:%r" % (cap,)
-            cap, err = iso_cap, ""
-    elif iso_cap > 0:
-        cap, err = iso_cap, ""
-    else:
-        return None, 0, ""          # 旧版 tiercfg（并行开发未落地）⇒ 行为不变
-    if iso_cap > 0:
-        cap, err = iso_cap, ""
-    if cap <= 0:
-        return None, cap, err
-    loop = asyncio.get_running_loop()
-    got = _agent_gates.get(agent_id)
-    if got is not None and got[0] is loop and got[2] == cap:
-        return got[1], cap, ""
-    gate = asyncio.Semaphore(cap)
-    _agent_gates[agent_id] = (loop, gate, cap)
-    return gate, cap, ""
-
-
-def _model_provider(row) -> str:
-    """任务实际模型的 provider（`vendor/model` 的前缀）；无模型 ⇒ 空串。
-
-    与 `tasks_tiers._provider_ok()` 同一口径（`split("/", 1)[0]`），不另造 provider 表。
-    """
-    mid = str(row.get("model_planned") or row.get("model_choice") or "")
-    return mid.split("/", 1)[0].strip() if "/" in mid else ""
-
-
-def _provider_wait_budget_s() -> float:
-    """blocked provider 的排队预算（秒）；每次派发现读，便于运维/测试调。"""
-    try:
-        return max(0.0, float(os.getenv("TASK_PROVIDER_WAIT_S") or 60.0))
-    except (TypeError, ValueError):
-        return 60.0
-
-
-def _iso_record(agent_id: str, ok: bool, exc=None, *, rate_limited: bool = False) -> None:
-    """T3-05：把单次派发结果记进 per-agent 隔离层；记账失败不得带倒任务。"""
-    try:
-        if not resilience.isolation_enabled():
-            return
-        iso = getattr(resilience, "isolation", None)
-        if iso is None:
-            return
-        if ok:
-            iso.record_success(agent_id)
-            return
-        limited = bool(rate_limited or
-                       (exc is not None and resilience.is_rate_limited(exc)))
-        iso.record_failure(agent_id, exc, rate_limited=limited)
-    except Exception as e:  # noqa: BLE001 —— 记账是增强，失败只告警
-        log.warning("[isolation] record failed: %s: %s", type(e).__name__, e)
-
-
-def _iso_provider_remaining(provider: str) -> float:
-    """T3-05：provider 限流窗剩余秒；未启用/读失败按 0（不挡）。"""
-    try:
-        if not resilience.isolation_enabled():
-            return 0.0
-        iso = getattr(resilience, "isolation", None)
-        if iso is None:
-            return 0.0
-        return max(0.0, float(iso.provider_remaining_s(provider)))
-    except Exception:  # noqa: BLE001
-        return 0.0
-
-
-async def _wait_provider_clear(run_id: str, row, agent_id: str) -> None:
-    """已知 429/额度挡住的 provider 窗口内，先排队等它解除再派发。
-
-    来源是 `tiercfg.blocked_providers()` 的现口径（闸门关 / 读不到 ⇒ `{}` ⇒ 直接过）。
-    预算（`TASK_PROVIDER_WAIT_S`，默认 60s）耗尽 ⇒ 落 `provider_blocked_timeout` 事件后
-    **照常派发**：排队是优化，不允许把 run 永久卡死（真正的止损在额度侧）。预算 <=0
-    ⇒ 不等待、直接过。事件复用 `task_exec/parked`（execsem 已登记），靠 `detail.reason`
-    区分 `provider_blocked_wait` / `provider_blocked_timeout`。
-    """
-    provider = _model_provider(row)
-    if not provider:
-        return
-    mod = _tiercfg_mod()
-    fn = getattr(mod, "blocked_providers", None) if mod is not None else None
-    fn = fn if callable(fn) else None
-    # T3-05：resilience.isolation 的 provider 限流窗与 tiercfg 闸门同口径排队；
-    # 两者都不可用（旧版 tiercfg 且未启用隔离）⇒ 直接过，行为与改动前一致。
-    if fn is None and _iso_provider_remaining(provider) <= 0:
-        return
-    budget = _provider_wait_budget_s()
-    if budget <= 0:
-        return
-    deadline = time.monotonic() + budget
-    poll = min(5.0, budget)
-    waited = False
-    while True:
-        blocked = {}
-        if fn is not None:
-            try:
-                blocked = fn() or {}
-            except Exception:  # noqa: BLE001 —— 闸门故障不挡
-                if _iso_provider_remaining(provider) <= 0:
-                    return
-        iso_rem = _iso_provider_remaining(provider)
-        if provider not in blocked and iso_rem <= 0:
-            return
-        if time.monotonic() >= deadline:
-            db.log_profile_event("task_exec", agent_id or "-", "parked", 0,
-                                 trace_id=row.get("trace_id"),
-                                 detail={"task": row["task_id"],
-                                         "reason": "provider_blocked_timeout",
-                                         "provider": provider})
-            return
-        if not waited:
-            waited = True
-            db.log_profile_event("task_exec", agent_id or "-", "parked", 0,
-                                 trace_id=row.get("trace_id"),
-                                 detail={"task": row["task_id"],
-                                         "reason": "provider_blocked_wait",
-                                         "provider": provider})
-        wait_s = min(poll, max(0.0, deadline - time.monotonic()))
-        if iso_rem > 0:
-            wait_s = min(wait_s, iso_rem)
-        await asyncio.sleep(max(0.001, wait_s))
-
-
-def _timeout_s_for(tier) -> int:
-    """该档位的超时秒数。优先 `tiercfg.timeout_for_tier`，取不到 ⇒ 全局 `TASK_TIMEOUT_S`。
-
-    **绝不因函数缺失/抛异常而阻塞**：A 的改动没落地时，行为与改动前完全一致。
-    """
-    mod = _tiercfg_mod()
-    fn = getattr(mod, "timeout_for_tier", None) if mod is not None else None
-    if callable(fn):
-        try:
-            val = int(fn(tier))
-        except Exception:  # noqa: BLE001
-            return _tiers.TASK_TIMEOUT_S
-        if val > 0:
-            return val
-    return _tiers.TASK_TIMEOUT_S
-
-
-def _exec_timeout_s(tier, max_minutes) -> int:
-    """派发墙钟超时（纯函数，便于 L0 钉死方向）。
-
-    · 显式 `max_minutes` ⇒ **收紧**到它（尊重计划里的预算）；
-    · 无预算（0/None）⇒ 档位超时只当下限，兜底到 `TASK_HARD_TIMEOUT_S`。
-      旧实现把档位超时当硬墙（t2=600s）⇒ 还在干活的长任务被拦腰砍断：
-      2026-11-30 实测 run acfcc06995 的 t1 在 kill 前 4s 心跳 ticks 仍在增长。
-      真正的止损仍是心跳判据（CPU ticks 不增长才杀），墙钟只是防野跑的兜底。
-    """
-    t = _timeout_s_for(tier)
-    try:
-        mm = int(max_minutes or 0)
-    except (TypeError, ValueError):
-        mm = 0
-    if mm > 0:
-        return min(t, mm * 60)
-    return max(t, _tiers.TASK_HARD_TIMEOUT_S)
-
-
-def _prev_tier_of(tier) -> Optional[str]:
-    """降一档。`tiercfg.prev_tier` 缺失/抛异常/已触底 ⇒ None（调用方保持原档）。"""
-    mod = _tiercfg_mod()
-    fn = getattr(mod, "prev_tier", None) if mod is not None else None
-    if not callable(fn):
-        return None
-    try:
-        return fn(tier) or None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _first_usable_of(tier, catalog, checked) -> Optional[str]:
-    """该档位下第一个在清单里的模型；清单取不到 ⇒ None（调用方保留原模型，只降档号）。"""
-    mod = _tiercfg_mod()
-    fn = getattr(mod, "first_usable", None) if mod is not None else None
-    if not callable(fn):
-        return None
-    try:
-        tiers_cfg = mod.parse_tiers()
-        model, _why = fn(tier, tiers_cfg, catalog, checked)
-    except Exception:  # noqa: BLE001
-        return None
-    return model or None
-
-
-def _estimate_tokens(prompt, response) -> int:
-    """无 `usage` 时的 token 估算（可解释规则，不调用分词器）。
-
-    规则：CJK 字符按 1 字符 = 1 token（保守下界），非 CJK 字符按
-    `TOKENS_PER_CHAR`（4 字符/token）；两者相加，最小 1。
-    旧版把中文也按 4 字符/token ⇒ 中文任务低估约 4 倍（实测 36 任务里 14 个数
-    由估算而来，成本统计因此严重偏小）。仍是**下界**（不含工具调用/系统提示）。
-    """
-    text = "%s%s" % (prompt or "", response or "")
-    cjk = sum(1 for ch in text if "\u3400" <= ch <= "\u9fff")
-    return max(1, cjk + (len(text) - cjk) // TOKENS_PER_CHAR)
-
-
-def _fix_retry_columns(run_id: str, task_id: str, exec_model, used_model,
-                       tokens_estimated: int = 0, last_fail_kind=None,
-                       tokens_source: Optional[str] = None) -> None:
-    """补两条**新增**观测列：`model_sent`=本次实际下发值、`tokens_estimated`（+可选 `last_fail_kind`）。
-
-    ⚠ **不写 `model` 列**：那是既有契约（adapter 回包观测值）。2026-11-03 集成裁决：
-    「实发值」与「回包值」分成两列，才能同时答出「我们让谁跑」与「实际谁跑了」；
-    把 `model` 改成实发值会吃掉 P0-a 的观测面（`test_task_attribution` 会红）。
-
-    保留 `used_model` 形参只为调用点兼容（回包值仍由既有的 `model=?` UPDATE 写入）。
-    """
-    sets = ["model_sent=?", "tokens_estimated=?"]
-    params: list = [exec_model, int(tokens_estimated)]
-    if last_fail_kind is not None:
-        sets.append("last_fail_kind=?")
-        params.append(last_fail_kind)
-    src = tokens_source or ("estimated" if tokens_estimated else "exact")
-    sets.append("tokens_source=?")
-    params.append(src)
-    params += [run_id, task_id]
-    try:
-        db.execute("UPDATE tasks SET " + ",".join(sets) + " WHERE run_id=? AND task_id=?",
-                   tuple(params))
-    except Exception:  # noqa: BLE001 — 观测列写不进去不影响任务本身
-        pass
-
 
 def resume_expired_waits(now: Optional[str] = None) -> int:
     """§7-② **自愈**：把过期的等待态推到下一步。返回被处理的行数。
@@ -702,7 +383,7 @@ async def _call_chat(chat_fn, agent_id: str, prompt: str, tag: str,
         # 的 900+30 先杀，外层 1800 永远不触发 ⇒ v0.13.226 的「墙钟兜底」是死代码。
         # 余量 60s：adapter 必须晚于外层 `wait_for`，这样归因落在「超时熔断 Ns」而不是
         # 「adapter 超时」——后者会被误读成执行者的错。
-        base = exec_timeout_s if (exec_timeout_s or 0) > 0 else _timeout_s_for(tier)
+        base = exec_timeout_s if (exec_timeout_s or 0) > 0 else _gate._timeout_s_for(tier)
         margin = 60 if exec_timeout_s else 30
         kw["timeout_s"] = base + margin
     third = _third_param_name(chat_fn)
@@ -866,9 +547,9 @@ def _resolve_exec_target(run_id: str, row: dict, attempts_done: int) -> Tuple[st
     #  两轮共 20 分钟零产出）。此处只对 `last_fail_kind='timeout'` 生效；其它失败仍走
     # `escalate_target` 的升档逻辑，逐字不变。
     if str(row.get("last_fail_kind") or "") == "timeout":
-        nxt = _prev_tier_of(row.get("tier"))
+        nxt = _gate._prev_tier_of(row.get("tier"))
         if nxt:
-            new_model = _first_usable_of(nxt, cat, cat_ok) or exec_model
+            new_model = _gate._first_usable_of(nxt, cat, cat_ok) or exec_model
             db.execute("UPDATE tasks SET tier=?,tier_reason=?,model_planned=?,"
                        "escalated_from_model=?,updated_at=? WHERE run_id=? AND task_id=?",
                        (nxt, "downgrade:timeout", new_model, exec_model, _tiers._now(),
@@ -1545,7 +1226,7 @@ async def _run_task(run_id: str, row: dict):
     exec_agent, exec_model = _resolve_exec_target(run_id, row, attempts_done)
     prompt = await _attach_retrieval(run_id, row, prompt, exec_agent)
     # 缺陷1：本任务的超时按**它自己的档位**取（A 未落地时回落 TASK_TIMEOUT_S）。
-    _tout = _exec_timeout_s(row.get("tier"), row.get("max_minutes"))
+    _tout = _gate._exec_timeout_s(row.get("tier"), row.get("max_minutes"))
     # ── P1 命令幂等闸（借鉴 t3code 重放回执，只借逻辑不抄代码；实现见文件末尾
     #    「命令幂等回执」段）──
     # 全链路唯一对外派发点是下面的 `_call_chat`：它调 chat_fn，而 chat_fn 才是
@@ -1614,17 +1295,17 @@ async def _run_task(run_id: str, row: dict):
         # T3-05：回包即该 agent 的一次健康样本（parked 也是健康应答；自称失败记失败）。
         # 记账走总闸，默认关；异常已在 _iso_record 内吞掉，不影响任务结算。
         if bool(result.get("success")) or result.get("waiting") in _tiers.PARKED_STATUSES:
-            _iso_record(exec_agent, True)
+            _gate._iso_record(exec_agent, True)
         else:
             _iso_err = str(result.get("error") or "")
-            _iso_record(exec_agent, False,
+            _gate._iso_record(exec_agent, False,
                         RuntimeError(_iso_err) if _iso_err else None)
         spent_tokens = int(((result.get("usage") or {}).get("total_tokens")) or 0)
         # 缺陷3：回包不带 usage（claude-code 就是这样）⇒ 按字数估算，并与真值分开记账。
         # 记 0 会把「未知」与「真的没花」写成同一个值，成本统计单边失真（实测 570s 的任务记 0）。
         tokens_estimated = 0
         if spent_tokens <= 0:
-            spent_tokens = _estimate_tokens(prompt, result.get("response") or "")
+            spent_tokens = _gate._estimate_tokens(prompt, result.get("response") or "")
             tokens_estimated = 1
         # 缺陷4（集成裁决 2026-11-03）：`model` 保持**既有契约** = adapter 回包观测值
         # （P0-a 的理由：记请求值会把「我们以为用了谁」当成「实际用了谁」；
@@ -1633,7 +1314,7 @@ async def _run_task(run_id: str, row: dict):
         # 「哪个组合失败、失败时我们让谁跑」。实测 t3 钉 `alibaba/qwen3.8-max`、
         # 回包却是 `openrouter/nvidia/nemotron-3.5-super-vl:free`。
         used_model = result.get("model") or None
-        _fix_retry_columns(run_id, row["task_id"], exec_model, used_model,
+        _gate._fix_retry_columns(run_id, row["task_id"], exec_model, used_model,
                            tokens_estimated, None)
         # 派发产物落点守卫（PT-20261127-02 / v0.13.223）：动作清单来自 adapter 的事后扫描。
         # `moved` = 已搬到 work/artifacts（**真删掉 /tmp 副本**）；`flagged` = 无法确认归属，
@@ -1720,7 +1401,7 @@ async def _run_task(run_id: str, row: dict):
         _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="cancelled")
         raise
     except asyncio.TimeoutError:
-        _iso_record(exec_agent, False)
+        _gate._iso_record(exec_agent, False)
         # 2026-10-15 P0-a 取证时发现既存缺陷（非本次引入）：原句把 `'超时熔断 %ds'`
         # 写成字面量却按 5 个参数传（SQL 只有 4 个占位符）⇒ sqlite3.ProgrammingError
         # 在**超时这个异常处理器内部**抛出，任务永远停在 running，且异常冒泡进
@@ -1734,7 +1415,7 @@ async def _run_task(run_id: str, row: dict):
         if _tiers._schedule_exec_retry(run_id, row, _err, _err, int(row.get("attempts") or 0),
                                 row.get("agent_id") or "", exec_model,
                                 dur=_tout * 1000, used_model=exec_model):
-            _fix_retry_columns(run_id, row["task_id"], exec_model, None, 0, "timeout",
+            _gate._fix_retry_columns(run_id, row["task_id"], exec_model, None, 0, "timeout",
                                tokens_source="unknown")
             _attempt_finish(attempt_id, "retry", error=_err, retry_reason="run_task:timeout",
                             artifact_refs=_attempt_refs(snap_ctx))
@@ -1755,7 +1436,7 @@ async def _run_task(run_id: str, row: dict):
                         artifact_refs=_attempt_refs(snap_ctx))
         _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
     except Exception as e:  # noqa: BLE001
-        _iso_record(exec_agent, False, e)
+        _gate._iso_record(exec_agent, False, e)
         _err = repr(e)[:500]
         _rcpt._receipt_best_effort(_cmd_id, "unknown", why="run_task:exception",
                              detail={"error": _err})
@@ -1934,12 +1615,12 @@ async def _execute_run(run_id: str):
                                 return
                             # provider 窗口等待放在 run 级 sem **之外**：等的是外部额度，
                             # 不该占着本 run 的执行槽把其他任务堵在后面。
-                            await _wait_provider_clear(run_id, row,
+                            await _gate._wait_provider_clear(run_id, row,
                                                        row.get("agent_id") or "")
                             async with sem:
                                 # T-13：进程级 per-agent 帽在**派发前** acquire，`async with`
                                 # 保证任务结束（含异常）即 release。
-                                gate, cap, cap_err = _agent_gate(row.get("agent_id") or "")
+                                gate, cap, cap_err = _gate._agent_gate(row.get("agent_id") or "")
                                 if gate is None:
                                     if cap_err:
                                         log.warning(
@@ -1998,8 +1679,8 @@ async def _execute_run(run_id: str):
                             except Exception:  # noqa: BLE001 — 续租失败不得带倒调度
                                 pass
                         pid = pid_by_task.get("task-%s-%s" % (run_id, tid))
-                        ticks = _proc_cpu_ticks(pid) if pid else None
-                        io_bytes = _proc_io_bytes(pid) if pid else None
+                        ticks = _hb._proc_cpu_ticks(pid) if pid else None
+                        io_bytes = _hb._proc_io_bytes(pid) if pid else None
                         if ticks is None and io_bytes is None:
                             # 采不到子进程（未 spawn / 在等 sem / 已退出）⇒ 不判 stall。
                             # 要不然 semaphore 排队 >120s 的任务会被误杀（它根本没跑）。
@@ -2034,7 +1715,7 @@ async def _execute_run(run_id: str):
                         except (TypeError, ValueError):
                             continue
                         silent_s = now_ts - lpa
-                        if not heartbeat_is_stalled(silent_s, HEARTBEAT_STALL_S,
+                        if not _hb.heartbeat_is_stalled(silent_s, _hb.HEARTBEAT_STALL_S,
                                                     ticks_grew, io_grew):
                             continue
                         # 挂住：取消并升级换人。_schedule_exec_retry 会 attempts+1、

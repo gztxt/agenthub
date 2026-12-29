@@ -28,6 +28,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db                      # noqa: E402
 import tasks                   # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
+import tasks_gate as gate  # noqa: E402
 import tasks_runner as runner  # noqa: E402
 import tasks_lease as lease  # noqa: E402
 
@@ -50,7 +51,7 @@ class _Base(unittest.TestCase):
         runner._start_runner = lambda rid: None
         tiers.LOOP_SLEEP_S = 0.01
         tiers.MAX_CONCURRENCY = 1
-        runner._agent_gates.clear()
+        gate._agent_gates.clear()
         self.addCleanup(self._restore)
 
     def _restore(self):
@@ -60,7 +61,7 @@ class _Base(unittest.TestCase):
         tiers.LOOP_SLEEP_S = self._saved["loop_sleep"]
         tiers.MAX_CONCURRENCY = self._saved["max_conc"]
         lease.TASK_LEASE_TTL_S = self._saved["ttl"]
-        runner._agent_gates.clear()
+        gate._agent_gates.clear()
         tiers._ctx.pop("chat_fn", None)
 
     def _insert_run(self, run_id):

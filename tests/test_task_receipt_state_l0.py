@@ -27,6 +27,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 
 import db                       # noqa: E402
 import tasks                    # noqa: E402
+import tasks_gate as gate  # noqa: E402
 import tasks_runner as runner   # noqa: E402
 import tasks_tiers as tiers     # noqa: E402
 
@@ -319,7 +320,7 @@ class TestCrashUnknownReplay(_Base):
             raise asyncio.TimeoutError()
         tiers.set_context(chat_fn=chat)
         with mock.patch.object(tiers, "_schedule_exec_retry", return_value=False), \
-             mock.patch.object(runner, "_exec_timeout_s", return_value=7):
+             mock.patch.object(gate, "_exec_timeout_s", return_value=7):
             asyncio.run(runner._run_task("r1", self._row("t1")))
         row = self._row("t1")
         cmd = runner._command_id_for("r1", row)

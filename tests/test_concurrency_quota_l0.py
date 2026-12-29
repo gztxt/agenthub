@@ -33,6 +33,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db          # noqa: E402
 import tasks       # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
+import tasks_gate as gate
 import tasks_runner as runner  # noqa: E402
 import tiercfg     # noqa: E402
 
@@ -77,7 +78,7 @@ class _Base(unittest.TestCase):
         self._saved_env = {k: os.environ.get(k) for k in _ENV_KEYS}
         for k in _ENV_KEYS:
             os.environ.pop(k, None)
-        runner._agent_gates.clear()
+        gate._agent_gates.clear()
         self.addCleanup(self._restore)
 
     def _restore(self):
@@ -86,7 +87,7 @@ class _Base(unittest.TestCase):
         tiers.LOOP_SLEEP_S = self._saved_sleep
         tiers.AUTO_ACCEPT = self._saved_auto
         runner._start_runner = self._saved_start
-        runner._agent_gates.clear()
+        gate._agent_gates.clear()
         for k, v in self._saved_env.items():
             if v is None:
                 os.environ.pop(k, None)

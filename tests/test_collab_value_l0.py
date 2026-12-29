@@ -24,6 +24,7 @@ sys.path.insert(0, str(_REPO / "src"))
 sys.path.insert(0, str(_REPO / "tests"))
 
 import tasks_dag as dag  # noqa: E402
+import tasks_gate as gate  # noqa: E402
 import tasks_runner as runner  # noqa: E402
 import tasks_tiers as tiers  # noqa: E402
 import tiercfg  # noqa: E402
@@ -152,7 +153,7 @@ class TestTokenAccounting(unittest.TestCase):
 
     def test_fix_retry_columns_sets_source(self):
         calls = []
-        with mock.patch.object(runner, "db") as m:
+        with mock.patch.object(gate, "db") as m:
             m.execute.side_effect = lambda sql, params=None: calls.append((sql, params))
             runner._fix_retry_columns("r", "t1", "m", None, 1, None)
             runner._fix_retry_columns("r", "t1", "m", None, 0, "timeout",

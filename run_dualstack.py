@@ -20,10 +20,11 @@
 """
 import os
 import socket
+from pathlib import Path
 
 import uvicorn
 
-ENV_FILE = "/fs/1000/ftp/技术文档/agenthub/.env"
+ENV_FILE = Path(__file__).resolve().parent / ".env"  # 相对脚本目录，干净安装不读错仓
 BACKLOG = 2048  # 与 uvicorn 默认一致，避免突发连接被截断
 
 

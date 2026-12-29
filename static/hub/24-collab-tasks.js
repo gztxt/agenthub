@@ -825,7 +825,7 @@ async function loadRunEvents(runId) {
           '<td>' + escapeHtml(e.status || '') + '</td>' +
           '<td style="max-width:420px">' + cell + '</td></tr>';
       }).join('') + '</tbody></table>' +
-      (evs.length >= LIMIT ? '<div class="hint" style="padding-top:6px">仅显示最近 ' + LIMIT + ' 条；更早的事件在数据层完整保留（profile_events），可供 agent 按需读取。</div>' : '');
+      (evs.length >= LIMIT ? '<div class="hint" style="padding-top:6px">仅显示最近 ' + LIMIT + ' 条；更早的事件完整保留，可供 Agent 按需读取。</div>' : '');
   } catch (e) { el.textContent = '时间线拉取失败：' + e.message; }
 }
 

@@ -688,7 +688,7 @@
                                 <option value="constraint">constraint · 约束</option>
                                 <option value="preference">preference · 偏好</option>
                             </select>
-                            <button class="btn ghost sm" onclick="memArchList()" title="重新读取归档列表">
+                            <button class="btn ghost sm" onclick="memArchList()" title="刷新归档列表">
                                 <svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
                         </div>
                         <div class="hint" id="memArchHint" style="margin:2px 0 6px">展开后加载…</div>
@@ -716,7 +716,7 @@
                                         <option value="constraint">constraint · 约束</option>
                                         <option value="preference">preference · 偏好</option>
                                     </select>
-                                    <button class="btn ghost sm" onclick="loadMemories()" title="重新读取本页列表">
+                                    <button class="btn ghost sm" onclick="loadMemories()" title="刷新本页列表">
                                         <svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
                                 </div>
                                 <div class="hint" id="memListHint" style="margin:2px 0 6px">展开后加载…</div>
@@ -2029,7 +2029,7 @@
         <div class="sk-sec">
             <div class="sp-sub">操作</div>
             <div class="sk-acts">
-                <button class="btn sm" onclick="skillReadDoc()" title="重新读取 SKILL.md 全文（脱敏）；查看不记账">查看正文</button>
+                <button class="btn sm" onclick="skillReadDoc()" title="刷新 SKILL.md 全文（脱敏）；查看不记账">查看正文</button>
                 <button class="btn sm" onclick="skillInvokeCur()" title="POST /api/skill/invoke：回指令正文并记一条调用流水（caller=web 自报）">试调用（记账）</button>
                 <button class="btn sm ghost" onclick="skillCopySnippet()" title="复制 REST / MCP 两种接入片段到剪贴板">复制接入片段</button>
             </div>
@@ -2263,7 +2263,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=966825f5';
+      var HUB_SRC = '/static/hub.js?v=09fc741b';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

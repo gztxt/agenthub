@@ -1576,7 +1576,7 @@ function renderSkillUsage() {
         '<div class="sk-inv-meta">' +
           '<span class="sk-inv-time" title="' + escapeHtml(ts) + '">最近 ' + escapeHtml(tsShort) + '</span>' +
           '<span class="sk-inv-dur">存续 ' + (it.idle_days != null ? it.idle_days + ' 天' : '—') + '</span>' +
-          '<span class="sk-inv-dur" title="可追溯到 profile_events 的具体行 id">证据 ' +
+          '<span class="sk-inv-dur" title="可追溯到操作事件的具体记录">证据 ' +
             evAll + ' 条</span>' +
         '</div>' +
       '</div>' +

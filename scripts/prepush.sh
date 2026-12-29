@@ -133,16 +133,12 @@ echo "=== ⑥ 测试闸门 ==="
 if [ "${HUB_SKIP_TESTS:-0}" = "1" ]; then
   info "HUB_SKIP_TESTS=1，跳过（此项记为未验证）"
 else
-  L0LOG=$(mktemp /tmp/.hub-gate-l0.XXXXXX); ALLLOG=$(mktemp /tmp/.hub-gate-all.XXXXXX)
-  trap 'rm -f "$SECRETS" "$L0LOG" "$ALLLOG"' EXIT
-  if bash scripts/run_tests.sh hermetic-clean >"$L0LOG" 2>&1; then
-    ok "L0 hermetic 在空 HOME 下全绿且零跳过"
-  else
-    bad "L0 闸门未过（详见 $L0LOG 末尾）"
-    tail -12 "$L0LOG" | sed 's/^/          /'
-  fi
+  # 2026-12-29 去重：all 内部已含 L0 hermetic 段（隔离 HOME+零跳过闸门），
+  # 原先先跑 hermetic-clean 再跑 all 等于 L0 跑两遍（~5min 浪费），口径不变。
+  ALLLOG=$(mktemp /tmp/.hub-gate-all.XXXXXX)
+  trap 'rm -f "$SECRETS" "$ALLLOG"' EXIT
   if bash scripts/run_tests.sh all >"$ALLLOG" 2>&1; then
-    ok "本机全量（L0+L1）绿"
+    ok "本机全量（L0 hermetic 零跳过 + L1）绿"
   else
     bad "本机全量未过（详见 $ALLLOG 末尾）"
     tail -12 "$ALLLOG" | sed 's/^/          /'

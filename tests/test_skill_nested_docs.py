@@ -27,6 +27,7 @@ sys.path.insert(0, str(_REPO))
 
 import db        # noqa: E402
 import skill     # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 
 
 def _mk(d: pathlib.Path, name: str = None, desc: str = None) -> None:
@@ -44,9 +45,9 @@ class NestedDocTest(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="l0nested-"))
         self.root = self.tmp / "t"
         self.root.mkdir()
-        self._saved = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"t": str(self.root)}
-        skill._scan_cache.clear()
+        self._saved = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"t": str(self.root)}
+        skill_scan._scan_cache.clear()
         db.init_db(self.tmp / "t.db")
         self.addCleanup(self._restore)
 
@@ -56,8 +57,8 @@ class NestedDocTest(unittest.TestCase):
         _mk(self.root / "loose" / "sub", "sub", "祖先无 SKILL.md 的普通深层技能")
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved
-        skill._scan_cache.clear()
+        skill_scan.SKILL_DIRS = self._saved
+        skill_scan._scan_cache.clear()
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001
@@ -66,17 +67,17 @@ class NestedDocTest(unittest.TestCase):
 
     # ── 判定层 ────────────────────────────────────────────────
     def test_child_of_skill_is_nested(self):
-        self.assertTrue(skill._is_nested_doc(str(self.root / "ima" / "notes"), str(self.root)))
+        self.assertTrue(skill_scan._is_nested_doc(str(self.root / "ima" / "notes"), str(self.root)))
 
     def test_top_level_is_not_nested(self):
-        self.assertFalse(skill._is_nested_doc(str(self.root / "flat-skill"), str(self.root)))
+        self.assertFalse(skill_scan._is_nested_doc(str(self.root / "flat-skill"), str(self.root)))
 
     def test_deep_dir_without_parent_skill_md_is_not_nested(self):
         """祖先链上没有 SKILL.md ⇒ 是普通技能，不能因为"在子目录里"就误伤。"""
-        self.assertFalse(skill._is_nested_doc(str(self.root / "loose" / "sub"), str(self.root)))
+        self.assertFalse(skill_scan._is_nested_doc(str(self.root / "loose" / "sub"), str(self.root)))
 
     def test_scan_sets_flag_without_dropping_item(self):
-        res = skill._scan_one("t", str(self.root))
+        res = skill_scan._scan_one("t", str(self.root))
         by_name = {i["name"]: i for i in res["items"]}
         self.assertIn("notes", by_name, "子文档必须仍在扫描结果里（不许静默消失）")
         self.assertTrue(by_name["notes"]["nested"])

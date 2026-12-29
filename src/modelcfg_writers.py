@@ -2,7 +2,8 @@
 
 这一族是**同构写手**（claude/codex/pi/grok/hermes/opencode/qoder/cursor/omp…），
 刻意留在一个文件：拆成「每 agent 一个文件」会让「改一处判据要开 20 个文件」。
-依赖：`modelcfg_shape`（常量与错误）；需要网关凭据时**惰性** import modelcfg（防循环）。
+依赖：`modelcfg_shape`（常量与错误）+ `modelcfg_core` 地基（网关口/凭据/
+清单缓存，断环阶段E 顶层 import，不再延迟回调门面）。
 """
 from __future__ import annotations
 
@@ -20,26 +21,11 @@ from typing import Dict, List, Optional, Tuple
 import jsonspan
 
 from modelcfg_shape import *  # noqa: F401,F403 —— 常量与 ModelCfgError 的形状单一真相源
-
-
-def _api_key() -> str:
-    """惰性取 CCR 凭据（定义在 modelcfg.py：它要读网关配置链，属网络侧）。"""
-    import modelcfg as _mc
-    return _mc._ccr_api_key()
-
-
-def _ccr_base() -> str:
-    """惰性取 CCR 网关口（定义在 modelcfg.py）。
-
-    为什么不在本模块直接读 env：网关口有多个来源（HUB_GATEWAY_URL / 默认 3425），
-    真源在 modelcfg.py；复制一份必然漂移。惰性 import 防循环依赖。
-    """
-    import modelcfg as _mc
-    return _mc._ccr_base()
-
-def _home() -> Path:
-    """每次调用现取：L0 用例靠改 HOME 造假盘，模块级常量会让夹具失效。"""
-    return Path(os.path.expanduser("~"))
+# 断环阶段E：网关口/凭据/HOME 真源在 modelcfg_core 地基，顶层 import 同一函数；
+# `_api_key` 为旧私有名别名（与 core._ccr_api_key 同一对象）。
+import modelcfg_core as _core
+from modelcfg_core import _ccr_base, _home  # noqa: F401
+from modelcfg_core import _ccr_api_key as _api_key  # noqa: F401
 
 
 def _now() -> str:
@@ -1390,8 +1376,7 @@ def _kimi_write(model: str):
     sec = f'models."{alias}"'
     # 上下文窗口：能拿到 CCR 的真值就用真值，拿不到才用保守的 131072。
     # 2026-11-04 同类缺陷：qwen3.8-max 的真实窗口是 983616，却按 128k 压缩。
-    import modelcfg as _mc
-    _cat = _mc._CATALOG if _mc._CATALOG.get("checked") else {}
+    _cat = _core._CATALOG if _core._CATALOG.get("checked") else {}
     _ctxs = _cat.get("contexts") or {}
     ctx = _ctxs.get(model) or _ctxs.get(bare)
     if not ctx:
@@ -1441,7 +1426,7 @@ DSH_ENTRY_LLM = "llm-deepseek"
 DSH_ENTRY_DEFAULT = "agent-default-model"
 # 2026-11-04：删掉 `DSH_DEFAULT_CONTEXT = 131072`。它是**编出来的数**，被写进每一条
 # 目录（把 1M 的 deepseek-v4.1-flash 压成 128k）。现在容量只取 CCR 元数据
-# （modelcfg._catalog_contexts），取不到就不写这行，让 dsh 用 defaultContextWindow(1M)。
+# （modelcfg_core._catalog_contexts），取不到就不写这行，让 dsh 用 defaultContextWindow(1M)。
 
 
 def _dsh_paths() -> List[Path]:
@@ -1704,8 +1689,7 @@ def _dsh_write(model: str):
     # 目录里已有该模型时顺手校正它的 contextWindow/name（CCR 有据才改）。
     # 只读**已缓存**的清单：设置页落笔不许为了元数据再发一次网络请求（缓存冷时
     # 留空，10 分钟一轮的目录同步会补上）。
-    import modelcfg as _mc
-    cat = _mc._CATALOG if _mc._CATALOG.get("checked") else {}
+    cat = _core._CATALOG if _core._CATALOG.get("checked") else {}
     names = {model: cat["names"][model]} if model in (cat.get("names") or {}) else {}
     contexts = {model: cat["contexts"][model]} if model in (cat.get("contexts") or {}) else {}
     out = []
@@ -1723,7 +1707,7 @@ def _dsh_sync_models(ids, names=None, contexts=None) -> dict:
     只增删/校正目录，不碰 `agent-default-model`：默认模型是用户的选择，
     清单变化不该悄悄换掉它。由 modelcfg.sync_dsh_catalog 定时调用。
 
-    `names`/`contexts` 来自 CCR 元数据（`modelcfg.catalog_ids()`）；只有里面**确有**
+    `names`/`contexts` 来自 CCR 元数据（`modelcfg_core.catalog_ids()`）；只有里面**确有**
     的条目才会被改写 —— 缺的直接保持原值，宁缺不猜。"""
     want = {str(x) for x in (ids or []) if str(x)}
     res = {"ok": True, "changed": 0, "files": [], "added": [], "removed": [],

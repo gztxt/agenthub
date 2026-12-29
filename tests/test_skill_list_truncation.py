@@ -32,6 +32,7 @@ sys.path.insert(0, str(_REPO))
 
 import db        # noqa: E402
 import skill     # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 
 from fastapi import FastAPI          # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -56,11 +57,11 @@ class _ListCase(unittest.TestCase):
         self.b = self.tmp / "b"
         for p in (self.a, self.b):
             p.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
         # 扫描缓存是进程级共享状态：每轮 tmp 都是新目录，不清会读到上一轮的
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         db.init_db(self.tmp / "t.db")
         _app = FastAPI()
         _app.include_router(skill.router)
@@ -68,9 +69,9 @@ class _ListCase(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved_dirs
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan.SKILL_DIRS = self._saved_dirs
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001

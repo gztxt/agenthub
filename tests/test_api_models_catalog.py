@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 import modelcfg  # noqa: E402
+import modelcfg_core  # noqa: E402  # 断环阶段E：清单定义处，patch 打这里
 
 
 def _resp(ids):
@@ -27,7 +28,7 @@ class FetchCatalogUnion(unittest.TestCase):
 
     def test_incomplete_gateway_does_not_merge_sqlite(self):
         sqlite = {"alibaba/a", "alibaba/b", "alibaba/c", "alibaba/d"}
-        with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
+        with mock.patch.object(modelcfg_core, "_fetch_catalog_from_sqlite",
                                return_value=(sqlite, "")), \
              mock.patch("urllib.request.urlopen", return_value=_resp(["商汤/x"])):
             ids, names, contexts, err = modelcfg._fetch_catalog_ids()
@@ -35,7 +36,7 @@ class FetchCatalogUnion(unittest.TestCase):
         self.assertEqual(err, "")
 
     def test_empty_gateway_reports_empty_not_sqlite(self):
-        with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
+        with mock.patch.object(modelcfg_core, "_fetch_catalog_from_sqlite",
                                return_value=({"alibaba/a"}, "")), \
              mock.patch("urllib.request.urlopen", return_value=_resp([])):
             ids, names, contexts, err = modelcfg._fetch_catalog_ids()
@@ -43,7 +44,7 @@ class FetchCatalogUnion(unittest.TestCase):
         self.assertIn("gateway returned empty", err)
 
     def test_gateway_down_reports_error_not_sqlite(self):
-        with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
+        with mock.patch.object(modelcfg_core, "_fetch_catalog_from_sqlite",
                                return_value=({"alibaba/a"}, "")), \
              mock.patch("urllib.request.urlopen", side_effect=OSError("down")):
             ids, names, contexts, err = modelcfg._fetch_catalog_ids()
@@ -52,7 +53,7 @@ class FetchCatalogUnion(unittest.TestCase):
 
     def test_complete_gateway_returns_api_ids_untouched(self):
         sqlite = {"alibaba/a", "alibaba/b"}
-        with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
+        with mock.patch.object(modelcfg_core, "_fetch_catalog_from_sqlite",
                                return_value=(sqlite, "")), \
              mock.patch("urllib.request.urlopen",
                         return_value=_resp(["alibaba/a", "alibaba/b", "商汤/x"])):
@@ -94,14 +95,14 @@ class CatalogContexts(unittest.TestCase):
             {"id": "alibaba/deepseek-v4-pro-0813", "limits": {"contextTokens": 1000000}},
             {"id": "商汤/none", "limits": {}},
         ]}), encoding="utf-8")
-        self._old = (modelcfg._CCR_CONFIG_DB, modelcfg._CCR_MODELS_CACHE,
+        self._old = (modelcfg_core._CCR_CONFIG_DB, modelcfg_core._CCR_MODELS_CACHE,
                      dict(modelcfg._CTX_CACHE))
-        modelcfg._CCR_CONFIG_DB = self.db
-        modelcfg._CCR_MODELS_CACHE = self.cache
+        modelcfg_core._CCR_CONFIG_DB = self.db
+        modelcfg_core._CCR_MODELS_CACHE = self.cache
         modelcfg._CTX_CACHE.update({"key": None, "map": {}})
 
     def tearDown(self):
-        (modelcfg._CCR_CONFIG_DB, modelcfg._CCR_MODELS_CACHE, _old) = self._old
+        (modelcfg_core._CCR_CONFIG_DB, modelcfg_core._CCR_MODELS_CACHE, _old) = self._old
         modelcfg._CTX_CACHE.update(_old)
         self._tmp.cleanup()
 

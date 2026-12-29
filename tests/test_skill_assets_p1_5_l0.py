@@ -25,6 +25,8 @@ import unittest
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
+
 import db             # noqa: E402
 import skill_assets as sa  # noqa: E402
 
@@ -174,10 +176,10 @@ class TestStore(_Base):
         sa.transition("d4", "reviewed", by="t")
         rec = sa.transition("d4", "published", path=str(pkg), by="t")
         import skill
-        self.assertEqual(sa.effective_status(rec, skill.package_digest(str(pkg))["digest"]),
+        self.assertEqual(sa.effective_status(rec, skill_scan.package_digest(str(pkg))["digest"]),
                          "published")
         (pkg / "SKILL.md").write_text("# v2", encoding="utf-8")
-        cur = skill.package_digest(str(pkg))["digest"]
+        cur = skill_scan.package_digest(str(pkg))["digest"]
         self.assertEqual(sa.effective_status(rec, cur), "stale",
                          "改了包而不重新评审 ⇒ 不得继续以 published 被依赖")
 

@@ -28,6 +28,7 @@ sys.path.insert(0, str(_REPO))
 
 import db              # noqa: E402
 import skill           # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import skill_store     # noqa: E402
 import writeauth       # noqa: E402
 
@@ -96,10 +97,10 @@ class _StoreCase(unittest.TestCase):
         self.b = self.tmp / "b"
         for p in (self.a, self.b):
             p.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         self._saved_cli = skill_store.CLI
         self.cli = self.tmp / "skillhub"
         self.cli.write_text(FAKE, encoding="utf-8")
@@ -127,7 +128,7 @@ class _StoreCase(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         skill_store.CLI = self._saved_cli
         skill_store.API_SEARCH = self._saved_api
         skill_store._sec_cache.clear()
@@ -138,8 +139,8 @@ class _StoreCase(unittest.TestCase):
             os.environ.pop("TERM_TOKEN", None)
         else:
             os.environ["TERM_TOKEN"] = self._saved_token
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001
@@ -248,8 +249,8 @@ class TestAcquire(_StoreCase):
         (d / "SKILL.md").write_text(
             "---\nname: %s\ndescription: %s\n---\n%s\n" % (name, desc, body),
             encoding="utf-8")
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         return d
 
     def _post(self, body):

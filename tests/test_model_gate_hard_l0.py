@@ -23,6 +23,7 @@ _REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
 import modelcfg  # noqa: E402
+import modelcfg_core  # noqa: E402  # 断环阶段E
 import modelgate  # noqa: E402
 
 ALIVE_CATALOG = {"checked": True, "ids": {"alibaba/qwen3.8-max"},
@@ -147,9 +148,9 @@ class TestFallbackDoesNotResurrectDead(unittest.TestCase):
             return r
 
         sqlite = {"alibaba/a", "alibaba/b", "agnes/agnes-2.5-flash"}
-        with mock.patch.object(modelcfg, "_fetch_catalog_from_sqlite",
+        with mock.patch.object(modelcfg_core, "_fetch_catalog_from_sqlite",
                                return_value=(sqlite, "")), \
-                mock.patch.object(modelcfg, "_catalog_contexts", return_value={}), \
+                mock.patch.object(modelcfg_core, "_catalog_contexts", return_value={}), \
                 mock.patch("urllib.request.urlopen", return_value=_resp(["alibaba/a"])):
             ids, _names, _ctx, err = modelcfg._fetch_catalog_ids()
         self.assertEqual(ids, {"alibaba/a"}, "sqlite 旧清单一律不并，已下线模型也不得复活")

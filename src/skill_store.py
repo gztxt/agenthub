@@ -2,7 +2,7 @@
 
 【与 skill.py 的分工】`skill.py` 的 docstring 立了「只读、不写、不缓存副本」的契约，
 本模块**故意独立**：它是唯一会往发现点目录写文件的入口。写侧目标只允许
-`skill.SKILL_DIRS` 里的路（`tdai` 无目录、`local` 是只读发现面），且每次请求现算，
+`skill_scan.SKILL_DIRS` 里的路（`tdai` 无目录、`local` 是只读发现面），且每次请求现算，
 不接受客户端传来的路径——路径来自请求体就是把 shell 写权限交给调用方。
 
 【为什么不 `curl | bash` / 不 shell=True】安装器只认本机已装好的
@@ -34,7 +34,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 import db
 import runlog
-import skill
+import skill_scan
 import skill_relevance
 import tdai_client
 
@@ -117,14 +117,14 @@ def status() -> Dict[str, Any]:
 
 
 def _targets() -> List[Dict[str, Any]]:
-    """可写安装目标：只从 `skill.SKILL_DIRS` 现算。
+    """可写安装目标：只从 `skill_scan.SKILL_DIRS` 现算。
 
     `local` 路（项目本地根）**不在** SKILL_DIRS 里 ⇒ 天然排除：那是只读发现面，
-    往别人的项目里写技能等于绕过软链铺设流程（见 skill.disk_routes docstring）。
+    往别人的项目里写技能等于绕过软链铺设流程（见 skill_scan.disk_routes docstring）。
     """
     out: List[Dict[str, Any]] = []
-    for route in skill.SKILL_DIRS:
-        roots = [r for r in skill.route_roots(route) if os.path.isdir(r)]
+    for route in skill_scan.SKILL_DIRS:
+        roots = [r for r in skill_scan.route_roots(route) if os.path.isdir(r)]
         if not roots:
             continue
         root = roots[0]
@@ -205,8 +205,8 @@ def install(slug: str, route: str) -> Dict[str, Any]:
         raise StoreError("安装失败（rc=%d）：%s" % (rc, _clean(err or out, 300)))
     # 扫描缓存必须失效：否则新技能要等 TTL 才出现在目录里，用户会以为没装上。
     try:
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
     except Exception:  # noqa: BLE001
         pass
     return {
@@ -305,12 +305,12 @@ async def _local_rank(query: str, n: int = 3) -> Tuple[Dict[str, Any], int]:
     2026-10-22 批 C5：`n` 内部放大后按技能名折叠，再截到 `n` ——
     同名多副本（实测 380 行只有 276 名）否则会把 top-3 变成「2 个技能 + 1 个副本」。
     """
-    routes = skill.disk_routes()
-    scans = await asyncio.gather(*[skill._scan_async(r, skill.route_roots(r)) for r in routes])
+    routes = skill_scan.disk_routes()
+    scans = await asyncio.gather(*[skill_scan._scan_async(r, skill_scan.route_roots(r)) for r in routes])
     items: List[Dict[str, Any]] = []
     for s in scans:
         items.extend(s.get("items") or [])
-    unique, _aliases = skill._dedup(items)
+    unique, _aliases = skill_scan._dedup(items)
     res = skill_relevance.rank(query, unique, n=max(n, min(20, n * 5)))
     res["items"] = skill_relevance.collapse_by_name(res.get("items") or [], keep=1)[:max(n, 1)]
     try:
@@ -878,7 +878,7 @@ def auto_policy() -> Dict[str, Any]:
 async def _find_installed(route: str, slug_dir: str) -> Optional[Dict[str, Any]]:
     """在目标发现点里找刚装下的那条技能（按目录前缀认，不靠名字猜）。"""
     want = os.path.realpath(slug_dir)
-    scan = await skill._scan_async(route, skill.route_roots(route))
+    scan = await skill_scan._scan_async(route, skill_scan.route_roots(route))
     for it in scan.get("items") or []:
         p = os.path.realpath(str(it.get("path") or ""))
         if p == want or p.startswith(want + os.sep):
@@ -967,7 +967,7 @@ async def acquire(query: str, caller: str = "", task: str = "",
     }
     if accepted and top:
         it = top.get("item") or {}
-        got = await skill._resolve_skill(str(it.get("name") or ""), it.get("route"), True)
+        got = await skill_scan._resolve_skill(str(it.get("name") or ""), it.get("route"), True)
         out.update({
             "ok": True, "source": "local", "trust": "workspace",
             "name": got.get("name"), "route": got.get("route"),
@@ -1116,7 +1116,7 @@ async def acquire(query: str, caller: str = "", task: str = "",
     if item is None:
         raise StoreError("已安装但扫描不到 SKILL.md：%s（商店包可能不含技能文件）" % dest,
                          status=502)
-    got = await skill._resolve_skill(str(item.get("name") or ""), tgt["route"], True)
+    got = await skill_scan._resolve_skill(str(item.get("name") or ""), tgt["route"], True)
     store["ok"] = True        # 装成功时 store 块也要翻绿：只翻顶层会让「store.ok=false」
     #                          与「真的装好了」同时出现在一个响应里（实测 2026-10-20）
     out.update({

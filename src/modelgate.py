@@ -54,6 +54,8 @@ import os
 import re
 from typing import Dict, Iterable, List, Optional
 
+import modelcfg_core as _core  # 断环阶段E：清单地基，顶层 import（零兄弟依赖）
+
 #: 允许的 provider 前缀（剥 `ccr/` 之后的形态）。CCR 清单当前只有 `alibaba/*`；
 #: 其余前缀留在表里是为了未来接回时不用改代码，不代表它们现在可用。
 _KNOWN_PREFIXES = ("alibaba/", "deepseek/", "openrouter/", "agnes/", "qwen")
@@ -246,7 +248,7 @@ def check(catalog: Optional[Iterable[str]] = None,
           configured: Optional[Dict[str, str]] = None) -> dict:
     """闸门主体。
 
-    `catalog` 传 None 时自己去 `modelcfg.catalog_ids()` 拉（带 TTL 缓存）。
+    `catalog` 传 None 时自己去 `modelcfg_core.catalog_ids()` 拉（带 TTL 缓存）。
     `/health` 应把 `gwprobe.status()` 已取到的 `models` 传进来 —— 那是后台线程取的，
     免掉 /health 再阻塞一次网络（本仓反复踩过的「自证端点自己卡住」）。
 
@@ -264,8 +266,7 @@ def check(catalog: Optional[Iterable[str]] = None,
     err = ""
     if catalog is None:
         try:
-            import modelcfg
-            cat = modelcfg.catalog_ids()
+            cat = _core.catalog_ids()
             checked = bool(cat.get("checked"))
             ids = {normalize(i) for i in (cat.get("ids") or set())}
             err = str(cat.get("error") or "")

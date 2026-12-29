@@ -25,6 +25,7 @@ sys.path.insert(0, str(_REPO))
 import db                     # noqa: E402
 import magpie_client as mc    # noqa: E402
 import skill                  # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import writeauth              # noqa: E402
 
 from fastapi import FastAPI   # noqa: E402
@@ -48,8 +49,8 @@ class TestMagpieDelegate(unittest.TestCase):
         self.src_root.mkdir()
         self.claude_root.mkdir()
         self.codex_root.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"techdocs": str(self.src_root),
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"techdocs": str(self.src_root),
                             "claude": str(self.claude_root),
                             "codex": str(self.codex_root)}
         db.init_db(self.tmp / "t.db")
@@ -63,7 +64,7 @@ class TestMagpieDelegate(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         os.environ.pop("TERM_TOKEN", None)
         try:
             db._conn.close()

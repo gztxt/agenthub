@@ -33,6 +33,7 @@ sys.path.insert(0, str(_REPO))
 import db                     # noqa: E402
 import runlog                 # noqa: E402
 import skill                  # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import skill_usage            # noqa: E402
 import writeauth              # noqa: E402
 
@@ -59,11 +60,11 @@ class _InvokeCase(unittest.TestCase):
         self.b = self.tmp / "b"          # 第二路（造 409 用）
         for p in (self.a, self.b):
             p.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
         # 扫描缓存是进程级共享状态：猴补的目录每轮都是新 tmp，不清缓存会读到上一轮的
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         db.init_db(self.tmp / "t.db")
         _app = FastAPI()
         _app.include_router(skill.router)
@@ -75,11 +76,11 @@ class _InvokeCase(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         os.environ.pop("TERM_TOKEN", None)
         os.environ.pop("SKILL_LOCAL_ROOTS_JSON", None)
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001
@@ -212,13 +213,13 @@ class TestInvokeFailStates(_InvokeCase):
         self.assertEqual(ev[0]["subject"], "skill.invoke")
 
     def test_truncation_is_explicit_not_silent(self):
-        big = "x" * (skill.READ_MAX_BYTES + 1000)
+        big = "x" * (skill_scan.READ_MAX_BYTES + 1000)
         _mk_skill(self.a, "huge", "大技能", body=big)
         r = self._invoke(name="huge")
         self.assertEqual(r.status_code, 200, r.text)
         b = r.json()
         self.assertTrue(b["truncated"])
-        self.assertGreater(b["bytes_total"], skill.READ_MAX_BYTES)
+        self.assertGreater(b["bytes_total"], skill_scan.READ_MAX_BYTES)
         self.assertIn("已截断", b["note"])
 
 
@@ -384,11 +385,11 @@ class TestLocalRoots(_InvokeCase):
             "---\nname: repo-skill\ndescription: 仓内自研\n---\n仓内指令\n", encoding="utf-8")
         os.environ["SKILL_LOCAL_ROOTS_BASE"] = str(self.base)
         os.environ.pop("SKILL_LOCAL_ROOTS_JSON", None)
-        skill._scan_cache.clear()
+        skill_scan._scan_cache.clear()
         self.addCleanup(lambda: os.environ.pop("SKILL_LOCAL_ROOTS_BASE", None))
 
     def test_local_route_appears_and_is_invokable(self):
-        self.assertIn("local", skill.disk_routes())
+        self.assertIn("local", skill_scan.disk_routes())
         r = self._invoke(name="repo-skill", caller="web")
         self.assertEqual(r.status_code, 200, r.text)
         b = r.json()
@@ -411,13 +412,13 @@ class TestLocalRoots(_InvokeCase):
 
     def test_local_roots_join_whitelist_and_block_escape(self):
         """越界闸门对 local 路同样有效：软链 SKILL.md 指到白名单外 ⇒ 拒读且如实列出。"""
-        allowed = skill._allowed_roots()
+        allowed = skill_scan._allowed_roots()
         self.assertIn(os.path.realpath(self.base / "skills"), allowed)
         outside = self.tmp / "outside"
         (outside / "evil").mkdir(parents=True)
         (outside / "evil" / "SKILL.md").write_text("---\nname: evil\n---\n坏\n", encoding="utf-8")
         (self.base / "skills" / "evil-link").symlink_to(outside / "evil")
-        r = skill._scan_one("local", skill.local_roots())
+        r = skill_scan._scan_one("local", skill_scan.local_roots())
         names = [i["name"] for i in r["items"]]
         self.assertNotIn("evil", names, "越界软链必须被拒读")
         self.assertTrue(any(s.get("dir") == "evil-link" for s in r["skipped_outside"]),
@@ -425,8 +426,8 @@ class TestLocalRoots(_InvokeCase):
 
     def test_status_marks_local_route_kind_and_opencode_note(self):
         """PT-20261002-14 验收项：每路说清全局/项目本地；opencode 证伪注记上面板。"""
-        skill.SKILL_DIRS = dict(skill.SKILL_DIRS, opencode=str(self.tmp / "no-such"))
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan.SKILL_DIRS = dict(skill_scan.SKILL_DIRS, opencode=str(self.tmp / "no-such"))
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         r = self.client.get("/api/skill/status", params={"force": True})
         self.assertEqual(r.status_code, 200, r.text)
         disk = r.json()["disk"]
@@ -441,7 +442,7 @@ class TestLocalRoots(_InvokeCase):
         判据不看具体后端名（L0 不该绑网关配置），只要求 **note 与 backend_id 同源**：
         换后端时 note 必须跟着换，旧模型名不得残留。
         """
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         r = self.client.get("/api/skill/status", params={"force": True})
         self.assertEqual(r.status_code, 200, r.text)
         j = r.json()["judge"]

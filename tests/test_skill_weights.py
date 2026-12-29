@@ -26,6 +26,7 @@ sys.path.insert(0, str(_REPO))
 
 import db                     # noqa: E402
 import skill                  # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import skill_weights          # noqa: E402
 import writeauth              # noqa: E402
 
@@ -88,10 +89,10 @@ class _WeightsCase(unittest.TestCase):
         self.b = self.tmp / "b"
         for p in (self.a, self.b):
             p.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         db.init_db(self.tmp / "t.db")
         _app = FastAPI()
         _app.include_router(skill.router)
@@ -104,14 +105,14 @@ class _WeightsCase(unittest.TestCase):
 
     def _restore(self):
         import os
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         if self._saved_token is None:
             os.environ.pop("TERM_TOKEN", None)
         else:
             os.environ["TERM_TOKEN"] = self._saved_token
         os.environ.pop("SKILL_LOCAL_ROOTS_JSON", None)
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001

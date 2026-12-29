@@ -66,7 +66,8 @@ class TestNoUndefinedGlobals(unittest.TestCase):
         for fname in ("tasks_runner.py", "tasks_dispatch.py",
                       "tasks_recovery.py", "tasks_orphan.py",
                       "tasks_status.py", "profiles_data.py",
-                      "profiles_registry.py", "memory_consts.py"):  # 断环 B/C/D 新地基同防线
+                      "profiles_registry.py", "memory_consts.py",
+                      "modelcfg_core.py", "skill_scan.py"):  # 断环 B/C/D/E/F 新地基同防线
             with self.subTest(file=fname):
                 self._assert_no_undefined(fname)
 
@@ -93,7 +94,8 @@ class TestNoUndefinedGlobals(unittest.TestCase):
             if not (isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)):
                 continue
             nm = n.id
-            if nm in stores or nm in imports or hasattr(builtins, nm):
+            # __file__ 等模块 dunder 由解释器注入（skill_scan 扩扫后首现），非未定义
+            if nm in stores or nm in imports or hasattr(builtins, nm) or nm == "__file__":
                 continue
             if nm.isupper():
                 continue

@@ -144,7 +144,7 @@ class TestWiring(unittest.TestCase):
         return (_REPO / rel).read_text(encoding="utf-8")
 
     def test_scan_exposes_fm_version_and_scope(self):
-        t = self._text("src/skill.py")
+        t = self._text("src/skill_scan.py")  # 断环F: 扫描迁 skill_scan
         self.assertIn('"fm_version"', t)
         self.assertIn('"fm_scope"', t)
 

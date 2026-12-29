@@ -19,6 +19,7 @@ _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
 import skill
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 
 #: 本组用例的**双档**约定（与 `test_skill_facade` 同因）：
 #: L0 hermetic 层的定义是「无宿主依赖」。`ARCHIVE_ROOTS` 是本机绝对路径，
@@ -26,7 +27,7 @@ import skill
 #: 开发机绿、干净 runner 靠 skipTest 赖过（L0 要求零 skip ⇒ 会红）。
 #: ⇒ 本组**先钉住归档根**再做白名单形状断言（与宿主无关，L0 恒真），
 #: 「本机 4 个归档根是否真在」属 L1，那里本就该问宿主形态。
-_ARCHIVE = dict(skill.ARCHIVE_ROOTS)
+_ARCHIVE = dict(skill_scan.ARCHIVE_ROOTS)
 
 
 class ArchiveRootsTest(unittest.TestCase):
@@ -39,11 +40,11 @@ class ArchiveRootsTest(unittest.TestCase):
         #   扫描结果取决于 L0 有没有先跑（同码两态）。实测受害例：codebuddy 路的
         #   crawl4ai 软链在 `all` 模式下被假白名单拒读报 0 条、`host` 单独跑报 1 条。
         #   修法：**先捕获原值再覆写**。
-        _saved_archive = skill.ARCHIVE_ROOTS_ACTIVE
-        skill.ARCHIVE_ROOTS_ACTIVE = {"/nonexistent-archive-root-a": "x",
+        _saved_archive = skill_scan.ARCHIVE_ROOTS_ACTIVE
+        skill_scan.ARCHIVE_ROOTS_ACTIVE = {"/nonexistent-archive-root-a": "x",
                                        "/nonexistent-archive-root-b": "y"}
-        self.addCleanup(setattr, skill, "ARCHIVE_ROOTS_ACTIVE", _saved_archive)
-        self.allowed = skill._allowed_roots()
+        self.addCleanup(setattr, skill_scan, "ARCHIVE_ROOTS_ACTIVE", _saved_archive)
+        self.allowed = skill_scan._allowed_roots()
 
     def _inside(self, rp: str, allowed=None) -> bool:
         return any(rp == a or rp.startswith(a + os.sep) for a in (allowed or self.allowed))
@@ -67,10 +68,10 @@ class ArchiveRootsTest(unittest.TestCase):
             "/fs/1000/ftp/技术文档/anthropic-skills",
         }, "归档根集合变了：新增/删除都要在本文件与 CHANGELOG 里说清理由")
         # 用 monkeypatch 把假根换成真路径，验证「进了表就会被放进白名单」
-        skill.ARCHIVE_ROOTS_ACTIVE = dict(_ARCHIVE)
+        skill_scan.ARCHIVE_ROOTS_ACTIVE = dict(_ARCHIVE)
         for root in _ARCHIVE:
             with self.subTest(root=root):
-                self.assertTrue(skill._inside(os.path.realpath(root) + "/SKILL.md", skill._allowed_roots()),
+                self.assertTrue(skill_scan._inside(os.path.realpath(root) + "/SKILL.md", skill_scan._allowed_roots()),
                                 "%s 未进白名单 ⇒ 该仓技能仍被当成软链越界拒读" % root)
 
     def test_archive_root_is_not_a_blanket_techdocs(self):
@@ -79,9 +80,9 @@ class ArchiveRootsTest(unittest.TestCase):
         `snapshots/`、`全量备份/`、`.orca-audit/`、`Hermes-backup/` 在 `EXCLUDED_DIRS`
         里都是**已定的排除结论**。一刀切放开归档根等于用一条 FAIL 换掉四条已定结论。
         """
-        skill.ARCHIVE_ROOTS_ACTIVE = dict(_ARCHIVE)
-        allowed = skill._allowed_roots()
-        self.assertFalse(skill._inside("/fs/1000/ftp/技术文档/some-other-repo/SKILL.md", allowed),
+        skill_scan.ARCHIVE_ROOTS_ACTIVE = dict(_ARCHIVE)
+        allowed = skill_scan._allowed_roots()
+        self.assertFalse(skill_scan._inside("/fs/1000/ftp/技术文档/some-other-repo/SKILL.md", allowed),
                          "整个 技术文档/ 进了白名单 ⇒ 排除结论被架空")
 
     # ── 负向：闸门没被拆（这才是本文件的主判据）──
@@ -102,8 +103,8 @@ class ArchiveRootsTest(unittest.TestCase):
 
     def test_discovery_roots_still_allowed(self):
         """发现点根照旧在白名单里——本改动是**并集**，不能把原来那份挤掉。"""
-        for route, pat in skill.SKILL_DIRS.items():
-            roots = [r for r in skill.route_roots(route) if r and os.path.isdir(r)]
+        for route, pat in skill_scan.SKILL_DIRS.items():
+            roots = [r for r in skill_scan.route_roots(route) if r and os.path.isdir(r)]
             for r in roots:
                 with self.subTest(route=route):
                     self.assertTrue(self._inside(os.path.realpath(r) + "/SKILL.md"),

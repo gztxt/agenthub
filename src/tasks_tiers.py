@@ -24,6 +24,7 @@ from tasks_status import (  # noqa: F401  —— 状态地基 re-export（同一
     transition_ok, revive_ok, explain,
 )
 import tasks_state as _state  # 断环阶段B：state 只依赖 tasks_status，可顶层 import
+import modelcfg_core as _core  # 断环阶段E：清单地基，顶层 import
 
 
 # ── 运行期配置（2026-10-31 随片3 下移到本层）────────────────────────
@@ -457,8 +458,7 @@ def _catalog_snapshot() -> tuple:
     只写单测看不出来，因为单测自己传了 catalog。
     """
     try:
-        import modelcfg
-        cat = modelcfg.catalog_ids()
+        cat = _core.catalog_ids()
         ids = {str(x) for x in (cat.get("ids") or set())}
         return ids, bool(cat.get("checked")) and bool(ids)
     except Exception:  # noqa: BLE001 — 选型是增强，不许带倒任何主流程

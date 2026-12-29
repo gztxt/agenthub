@@ -25,6 +25,7 @@ SPEC.loader.exec_module(inj)
 
 sys.path.insert(0, str(ROOT / "src"))
 import skill  # noqa: E402  —— 只为 additive 元数据的纯函数断言
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 
 BODY_TITLE = "demo 技能说明书正文"
 BODY_RULE = "必须按任务契约逐条核对后再执行"
@@ -165,20 +166,20 @@ class SkillMetaAdditive(unittest.TestCase):
     """src/skill.py 的元数据读取与相关行都是 additive，不改既有返回键语义。"""
 
     def test_inline_meta_frontmatter(self):
-        self.assertEqual(skill.inline_meta({"inline_ok": "true", "type": "task"}),
+        self.assertEqual(skill_scan.inline_meta({"inline_ok": "true", "type": "task"}),
                          {"inline_ok": True, "task_type": True})
-        self.assertEqual(skill.inline_meta({"inline_ok": "false", "kind": "reference"}),
+        self.assertEqual(skill_scan.inline_meta({"inline_ok": "false", "kind": "reference"}),
                          {"inline_ok": False, "task_type": False})
-        self.assertEqual(skill.inline_meta(None),
+        self.assertEqual(skill_scan.inline_meta(None),
                          {"inline_ok": False, "task_type": False})
 
     def test_parse_frontmatter_keeps_new_keys(self):
-        fm, body = skill.parse_frontmatter(
+        fm, body = skill_scan.parse_frontmatter(
             "---\nname: demo\ninline_ok: true\ntype: task\n---\n正文首句")
         self.assertEqual(fm.get("inline_ok"), "true")
         self.assertEqual(fm.get("type"), "task")
         self.assertEqual(body.strip(), "正文首句")
-        self.assertTrue(skill.inline_meta(fm)["inline_ok"])
+        self.assertTrue(skill_scan.inline_meta(fm)["inline_ok"])
 
     def test_rel_row_is_additive(self):
         row = skill._rel_row({

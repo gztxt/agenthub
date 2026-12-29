@@ -27,6 +27,7 @@ sys.path.insert(0, str(_REPO))
 import tiers  # noqa: E402
 
 import skill  # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 
 
 #: 22 路 = 原有 7 + D1 新增 13 + PT-20261019-01 补 1（codebuddy 只读路由）
@@ -93,12 +94,12 @@ class _Whitelist:
         self._orig = None
 
     def __enter__(self):
-        self._orig = skill._allowed_roots
-        skill._allowed_roots = lambda: list(self.dirs)
+        self._orig = skill_scan._allowed_roots
+        skill_scan._allowed_roots = lambda: list(self.dirs)
         return self
 
     def __exit__(self, *exc):
-        skill._allowed_roots = self._orig
+        skill_scan._allowed_roots = self._orig
         return False
 
 
@@ -106,10 +107,10 @@ class TestRoutesL0(unittest.TestCase):
     """L0：只读本模块的字典，不碰真盘。"""
 
     def test_22_routes_exact(self):
-        self.assertEqual(set(skill.SKILL_DIRS), EXPECTED_ROUTES)
+        self.assertEqual(set(skill_scan.SKILL_DIRS), EXPECTED_ROUTES)
 
     def test_22_routes_count(self):
-        self.assertEqual(len(skill.SKILL_DIRS), 22)
+        self.assertEqual(len(skill_scan.SKILL_DIRS), 22)
 
     def test_local_route_absent_when_no_local_roots(self):
         """v0.13.127：项目本地 `local` 路**动态出现**——本地根一个都没有时，
@@ -117,28 +118,28 @@ class TestRoutesL0(unittest.TestCase):
         """
         import unittest.mock as mock
         with mock.patch.dict(os.environ, {"SKILL_LOCAL_ROOTS_JSON": "[]"}):
-            self.assertEqual(skill.local_roots(), [])
-            self.assertNotIn("local", skill.disk_routes())
+            self.assertEqual(skill_scan.local_roots(), [])
+            self.assertNotIn("local", skill_scan.disk_routes())
         with tempfile.TemporaryDirectory() as td:
             (Path(td) / "skills").mkdir()
             with mock.patch.dict(os.environ,
                                  {"SKILL_LOCAL_ROOTS_JSON": json.dumps([td + "/skills"])}):
-                self.assertEqual(skill.local_roots(), [td + "/skills"])
-                self.assertIn("local", skill.disk_routes())
+                self.assertEqual(skill_scan.local_roots(), [td + "/skills"])
+                self.assertIn("local", skill_scan.disk_routes())
 
     def test_every_route_path_is_absolute(self):
-        for r, p in skill.SKILL_DIRS.items():
+        for r, p in skill_scan.SKILL_DIRS.items():
             self.assertIsInstance(p, str, r)
             self.assertTrue(p.startswith("/"), r)
 
     def test_no_duplicate_route_paths(self):
         """同一目录登记成两路 ⇒ 列表里同一技能出现两次（dedup 之前），属配置错误。"""
-        paths = [p for p in skill.SKILL_DIRS.values()]
+        paths = [p for p in skill_scan.SKILL_DIRS.values()]
         self.assertEqual(len(paths), len(set(paths)), "有路指向同一目录")
 
     def test_qoder_alpha_uses_glob_not_baked_hash(self):
         """哈希路径（extensions/42d23c0fa380）写死 ⇒ 升级当天变 missing。必须带 glob。"""
-        pat = skill.SKILL_DIRS["qoder-alpha"]
+        pat = skill_scan.SKILL_DIRS["qoder-alpha"]
         self.assertIn("*", pat, f"qoder-alpha 路径写死了版本哈希：{pat}")
         self.assertNotRegex(pat, r"/extensions/[0-9a-f]{8,}/")
 
@@ -147,28 +148,28 @@ class TestExcludedL0(unittest.TestCase):
     """L0：排除清单的形状。**排除项必须能被面板读到，不静默**。"""
 
     def test_excluded_has_reasons(self):
-        self.assertGreaterEqual(len(skill.EXCLUDED_DIRS), 11)
-        for path, why in skill.EXCLUDED_DIRS.items():
+        self.assertGreaterEqual(len(skill_scan.EXCLUDED_DIRS), 11)
+        for path, why in skill_scan.EXCLUDED_DIRS.items():
             self.assertTrue(path.startswith("/"), path)
             self.assertIsInstance(why, str)
             self.assertTrue(why.strip(), path)
 
     def test_excluded_disjoint_from_routes(self):
         """排除项与在册路不得重叠——重叠会让「为什么没收录」变成无法回答的问题。"""
-        for path in skill.EXCLUDED_DIRS:
-            self.assertNotIn(path, set(skill.SKILL_DIRS.values()), path)
+        for path in skill_scan.EXCLUDED_DIRS:
+            self.assertNotIn(path, set(skill_scan.SKILL_DIRS.values()), path)
 
     def test_excluded_reasons_name_the_bucket(self):
         """理由必须落在已知桶里（市场缓存/安装暂存/备份/快照/同源副本/非技能），免得写成「不重要」。"""
         buckets = ("marketplace", "安装暂存", "备份", "快照", "同源副本", "非技能", "可选仓")
-        for path, why in skill.EXCLUDED_DIRS.items():
+        for path, why in skill_scan.EXCLUDED_DIRS.items():
             self.assertTrue(any(k in why for k in buckets),
                             f"{path} 的排除理由没说清是哪一类：{why}")
 
     def test_vendor_duplicate_copies_are_excluded_with_reason(self):
         """事实②：qoderwake 的 4 份同源副本必须进排除表，否则 11 条会被报成 44 条。"""
         for frag in ("runtime-generations", "runtime-resources"):
-            hit = [p for p in skill.EXCLUDED_DIRS if frag in p]
+            hit = [p for p in skill_scan.EXCLUDED_DIRS if frag in p]
             self.assertEqual(len(hit), 1, f"{frag} 应当在排除表里恰好一条")
 
 
@@ -176,34 +177,34 @@ class TestGlobL0(unittest.TestCase):
     """L0：glob 展开。**用 tempfile 造夹具**，不拿宿主目录当断言。"""
 
     def test_non_glob_returned_as_is(self):
-        self.assertEqual(skill.expand_roots("/a/b/c"), ["/a/b/c"])
+        self.assertEqual(skill_scan.expand_roots("/a/b/c"), ["/a/b/c"])
 
     def test_missing_non_glob_still_returned(self):
         """不存在的普通路径要原样返回，state 才报得出 missing，而不是整路消失。"""
-        self.assertEqual(skill.expand_roots("/nonexistent-zzz-d1"), ["/nonexistent-zzz-d1"])
+        self.assertEqual(skill_scan.expand_roots("/nonexistent-zzz-d1"), ["/nonexistent-zzz-d1"])
 
     def test_glob_expands_sorted(self):
         with tempfile.TemporaryDirectory() as td:
             for h in ("zz9", "aa1", "mm5"):
                 os.makedirs(os.path.join(td, h, "skills"), exist_ok=True)
-            got = skill.expand_roots(os.path.join(td, "*", "skills"))
+            got = skill_scan.expand_roots(os.path.join(td, "*", "skills"))
             self.assertEqual(got, sorted(got))
             self.assertEqual(len(got), 3)
 
     def test_glob_no_match_falls_back_to_pattern(self):
         """一个都不命中时退回原 pattern —— 让 state 报 missing，而不是静默变 0 路。"""
         pat = "/nonexistent-zzz-d1/*/skills"
-        self.assertEqual(skill.expand_roots(pat), [pat])
+        self.assertEqual(skill_scan.expand_roots(pat), [pat])
 
     def test_route_roots_drops_missing_roots(self):
         with tempfile.TemporaryDirectory() as td:
             os.makedirs(os.path.join(td, "v1", "skills"), exist_ok=True)
             pat = os.path.join(td, "*", "skills")
-            skill.SKILL_DIRS["__tmp_glob_route__"] = pat
+            skill_scan.SKILL_DIRS["__tmp_glob_route__"] = pat
             try:
-                self.assertEqual(len(skill.route_roots("__tmp_glob_route__")), 1)
+                self.assertEqual(len(skill_scan.route_roots("__tmp_glob_route__")), 1)
             finally:
-                skill.SKILL_DIRS.pop("__tmp_glob_route__", None)
+                skill_scan.SKILL_DIRS.pop("__tmp_glob_route__", None)
 
 
 class TestScanManyL0(unittest.TestCase):
@@ -215,18 +216,18 @@ class TestScanManyL0(unittest.TestCase):
             os.makedirs(good)
             _write_skill(Path(good), "g1")
             with _Whitelist(td):
-                r = skill._scan_many("t", [good, os.path.join(td, "nope")])
+                r = skill_scan._scan_many("t", [good, os.path.join(td, "nope")])
             self.assertTrue(r["ok"])
             self.assertEqual(len(r["items"]), 1)
             self.assertIn("nope", str(r["error"]))
 
     def test_all_missing_is_not_ok(self):
-        r = skill._scan_many("t", ["/nonexistent-a/x", "/nonexistent-b/x"])
+        r = skill_scan._scan_many("t", ["/nonexistent-a/x", "/nonexistent-b/x"])
         self.assertFalse(r["ok"])
         self.assertEqual(r["reason"], "no_dir")
 
     def test_empty_list_is_ok_zero(self):
-        r = skill._scan_many("t", [])
+        r = skill_scan._scan_many("t", [])
         self.assertTrue(r["ok"])
         self.assertEqual(r["items"], [])
 
@@ -235,12 +236,12 @@ class TestScanReasonL0(unittest.TestCase):
     """L0：_scan_one 的 reason 三态。只用 tempfile 与不存在的路径，不读真盘。"""
 
     def test_empty_root_is_no_path(self):
-        r = skill._scan_one("x", "")
+        r = skill_scan._scan_one("x", "")
         self.assertFalse(r["ok"])
         self.assertEqual(r["reason"], "no_path")
 
     def test_nonexistent_dir_is_no_dir(self):
-        r = skill._scan_one("x", "/nonexistent-zzz-d1/skills")
+        r = skill_scan._scan_one("x", "/nonexistent-zzz-d1/skills")
         self.assertFalse(r["ok"])
         self.assertEqual(r["reason"], "no_dir")
 
@@ -248,7 +249,7 @@ class TestScanReasonL0(unittest.TestCase):
         """目录在但 0 条 ⇒ ok=True / items=[] —— 与「目录不存在」严格分开。"""
         with tempfile.TemporaryDirectory() as td:
             with _Whitelist(td):
-                r = skill._scan_one("x", td)
+                r = skill_scan._scan_one("x", td)
             self.assertTrue(r["ok"])
             self.assertEqual(r["items"], [])
             self.assertIsNone(r["reason"])
@@ -260,7 +261,7 @@ class TestScanReasonL0(unittest.TestCase):
                           ({"ok": False, "reason": "no_dir"}, "missing"),
                           ({"ok": False, "reason": "no_path"}, "error"),
                           ({"ok": False, "reason": "read_error"}, "error")):
-            self.assertEqual(skill.skill_state(raw, len(raw.get("items") or [])), want, raw)
+            self.assertEqual(skill_scan.skill_state(raw, len(raw.get("items") or [])), want, raw)
 
 
 class TestDedupMechanismL0(unittest.TestCase):
@@ -278,9 +279,9 @@ class TestDedupMechanismL0(unittest.TestCase):
             link.mkdir()
             os.symlink(real / "dup", link / "dup")
             with _Whitelist(td):
-                a = skill._scan_one("r1", str(real))["items"]
-                b = skill._scan_one("r2", str(link))["items"]
-                uniq, aliases = skill._dedup(a + b)
+                a = skill_scan._scan_one("r1", str(real))["items"]
+                b = skill_scan._scan_one("r2", str(link))["items"]
+                uniq, aliases = skill_scan._dedup(a + b)
             self.assertEqual(len(a), 1)
             self.assertEqual(len(b), 1)
             self.assertEqual(len(uniq), 1, "同 realpath 必须合成一条")
@@ -295,9 +296,9 @@ class TestDedupMechanismL0(unittest.TestCase):
             _write_skill(a, "same")
             _write_skill(b, "same")
             with _Whitelist(td):
-                uniq, aliases = skill._dedup(
-                    skill._scan_one("r1", str(a))["items"]
-                    + skill._scan_one("r2", str(b))["items"])
+                uniq, aliases = skill_scan._dedup(
+                    skill_scan._scan_one("r1", str(a))["items"]
+                    + skill_scan._scan_one("r2", str(b))["items"])
             self.assertEqual(len(uniq), 2)
             self.assertEqual(aliases, [])
 
@@ -308,14 +309,14 @@ class TestRoutesL1(unittest.TestCase):
 
     def test_every_route_dir_resolves(self):
         """每路至少要有一个真实根（glob 路也要能解析出目录，不能全落空）。"""
-        bad = [r for r, p in skill.SKILL_DIRS.items()
-               if not [x for x in skill.route_roots(r) if os.path.isdir(x)]]
+        bad = [r for r, p in skill_scan.SKILL_DIRS.items()
+               if not [x for x in skill_scan.route_roots(r) if os.path.isdir(x)]]
         self.assertEqual(bad, [], f"登记了但解析不出任何真实根：{bad}")
 
     def test_new_routes_have_entries_over_floor(self):
         for route, floor in sorted(FLOORS.items()):
             with self.subTest(route=route):
-                r = skill._scan_one(route, skill.route_roots(route))
+                r = skill_scan._scan_one(route, skill_scan.route_roots(route))
                 self.assertTrue(r["ok"], f"{route} 扫描失败：{r.get('error')}")
                 self.assertGreaterEqual(len(r["items"]), floor,
                                         f"{route} 条数 {len(r['items'])} < 下限 {floor}，"
@@ -330,10 +331,10 @@ class TestRoutesL1(unittest.TestCase):
         ② 状态报成 missing/error ⇒ 把「目录在」说成「没装」。
         另钉一条形态事实：该路内容**只经软链到达**（禁改面禁写，hub 不往里放本地副本）。
         """
-        self.assertEqual(skill.SKILL_DIRS.get("codebuddy"), "/home/gztxt/.codebuddy/skills")
-        r = skill._scan_one("codebuddy", skill.route_roots("codebuddy"))
+        self.assertEqual(skill_scan.SKILL_DIRS.get("codebuddy"), "/home/gztxt/.codebuddy/skills")
+        r = skill_scan._scan_one("codebuddy", skill_scan.route_roots("codebuddy"))
         self.assertTrue(r["ok"], r.get("error"))
-        state = skill.skill_state(r, len(r["items"]))
+        state = skill_scan.skill_state(r, len(r["items"]))
         self.assertIn(state, ("ok", "empty"), f"codebuddy 状态应是 ok/empty，实际 {state}")
         for it in r["items"]:
             self.assertTrue(it.get("via_symlink"),
@@ -341,7 +342,7 @@ class TestRoutesL1(unittest.TestCase):
 
     def test_opencode_entries_arrive_via_symlink(self):
         """事实①：opencode 全是软链指回 techdocs 自研目录 ⇒ 扫得到，但 `find`（无 -L）报 0。"""
-        r = skill._scan_one("opencode", skill.route_roots("opencode"))
+        r = skill_scan._scan_one("opencode", skill_scan.route_roots("opencode"))
         self.assertTrue(r["ok"])
         self.assertTrue(r["items"], "opencode 应有条目（3 个软链）")
         self.assertTrue(any(i.get("via_symlink") for i in r["items"]),
@@ -349,7 +350,7 @@ class TestRoutesL1(unittest.TestCase):
 
     def test_qoder_alpha_glob_hit_is_concrete_hash_dir(self):
         """哈希路 glob 必须解析出**带哈希的**真实目录，且不止一个层级猜测命中。"""
-        roots = [r for r in skill.route_roots("qoder-alpha") if os.path.isdir(r)]
+        roots = [r for r in skill_scan.route_roots("qoder-alpha") if os.path.isdir(r)]
         self.assertTrue(roots, "qoder-alpha glob 没解析出真实根")
         for r in roots:
             self.assertRegex(r, r"/extensions/[0-9a-f]{6,}/skills$", r)

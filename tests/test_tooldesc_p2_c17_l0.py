@@ -31,6 +31,8 @@ import unittest
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
+
 import tooldesc  # noqa: E402
 
 
@@ -200,12 +202,12 @@ class TestWiring(unittest.TestCase):
             with open(os.path.join(skill_dir, "SKILL.md"), "w",
                       encoding="utf-8") as f:
                 f.write("---\nname: test_skill\ndescription: 搜索文件内容。\n输入: pattern, path\n输出: 匹配行列表\n---\n# test")
-            saved = skill.SKILL_DIRS
-            skill.SKILL_DIRS = {"t": tmpdir}
+            saved = skill_scan.SKILL_DIRS
+            skill_scan.SKILL_DIRS = {"t": tmpdir}
             try:
-                result = skill._scan_one("t", skill_dir)
+                result = skill_scan._scan_one("t", skill_dir)
             finally:
-                skill.SKILL_DIRS = saved
+                skill_scan.SKILL_DIRS = saved
             items = result.get("items", [])
             self.assertGreater(len(items), 0)
             self.assertIn("description_quality", items[0])

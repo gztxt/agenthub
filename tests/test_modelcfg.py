@@ -38,6 +38,7 @@ import tiers                     # noqa: E402
 import db                        # noqa: E402
 import jsonspan                  # noqa: E402
 import modelcfg                  # noqa: E402
+import modelcfg_core  # noqa: E402  # 断环阶段E：_fetch_catalog_ids 定义处
 
 # 清单校验（v0.13.167）在本文件里默认关闭：L0 是 hermetic 环境（假 HOME + 假模型 ID），
 # 真打 :3456 会让用例依赖网关活着。清单校验本身由 M_CatalogGuard 打桩专测。
@@ -1218,12 +1219,12 @@ class _CatalogFixture(_HomeFixture):
     def setUp(self):
         super().setUp()
         self._old_env = os.environ.pop("HUB_MODEL_CATALOG", None)
-        self._old_fetch = modelcfg._fetch_catalog_ids
+        self._old_fetch = modelcfg_core._fetch_catalog_ids
         modelcfg._CATALOG.update({"ts": 0.0, "ids": set(), "names": {}, "checked": False,
                                   "size": 0, "error": ""})
 
     def tearDown(self):
-        modelcfg._fetch_catalog_ids = self._old_fetch
+        modelcfg_core._fetch_catalog_ids = self._old_fetch
         modelcfg._CATALOG.update({"ts": 0.0, "ids": set(), "names": {}, "checked": False,
                                   "size": 0, "error": ""})
         if self._old_env is not None:
@@ -1232,7 +1233,7 @@ class _CatalogFixture(_HomeFixture):
 
     def _serve(self, ids=None, err="", names=None):
         got = set(self.IDS if ids is None else ids)
-        modelcfg._fetch_catalog_ids = lambda: (got, dict(names or {}), {}, err)
+        modelcfg_core._fetch_catalog_ids = lambda: (got, dict(names or {}), {}, err)
 
 
 class MCatalogGuard(_CatalogFixture):

@@ -30,6 +30,7 @@ sys.path.insert(0, str(_REPO))
 
 import db              # noqa: E402
 import skill           # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import skill_store     # noqa: E402
 import skill_weights   # noqa: E402
 import writeauth       # noqa: E402
@@ -96,10 +97,10 @@ class _AutoCase(unittest.TestCase):
         self.b = self.tmp / "b"
         for p in (self.a, self.b):
             p.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "other": str(self.b)}
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         # 语料里放几条 filler，避免「两条语料 ⇒ IDF 退化成常数」把归一化分数做假。
         _mk_skill(self.b, "calendar", "日历与日程管理")
         _mk_skill(self.b, "email", "邮件撰写与发送")
@@ -129,7 +130,7 @@ class _AutoCase(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         skill_store.CLI = self._saved_cli
         skill_store.API_SEARCH = self._saved_api
         skill_store._sec_cache.clear()
@@ -138,8 +139,8 @@ class _AutoCase(unittest.TestCase):
          skill_store.AUTO_MAX_PER_HOUR) = self._saved_auto
         os.environ.pop("TERM_TOKEN", None)
         os.environ.pop("SKILL_LOCAL_ROOTS_JSON", None)
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001

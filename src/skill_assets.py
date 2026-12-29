@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """技能资产管理（P1-5 其余四件；手册 A9：Skill 当**软件资产**管）。
 
-五件套里的 **digest** 已由 P1-5 首片落地（`src/skill.py::package_digest`）。
+五件套里的 **digest** 已由 P1-5 首片落地（`src/skill_scan.py::package_digest`，断环F 自 skill.py 迁入）。
 本模块补其余四件 —— **owner / version / scope / 状态机** —— 并**把 digest 接进准入**。
 
 【为什么 digest 与状态机必须合起来才成立】
@@ -48,6 +48,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import db
+import skill_scan
 
 router = APIRouter()
 
@@ -223,7 +224,7 @@ def transition(slug: str, to: str, *, path: Optional[str] = None,
     """推进状态机。非法转移抛 ValueError（带逐条理由）。
 
     `to == 'published'` 时**必须能确定整包指纹**：给了 `path` 就现算
-    （`skill.package_digest`），或直接给 `digest`。两者都没有 ⇒ 拒 ——
+    （`skill_scan.package_digest`），或直接给 `digest`。两者都没有 ⇒ 拒 ——
     「发布了但不知道发布的是什么」不可接受（那是承诺不是资产）。
     """
     rec = get(slug)
@@ -238,8 +239,7 @@ def transition(slug: str, to: str, *, path: Optional[str] = None,
             if not path:
                 raise ValueError("publish 必须给 path（现算整包摘要）或 digest —— "
                                  "没有指纹的「已发布」不可追溯")
-            import skill
-            d = skill.package_digest(path)
+            d = skill_scan.package_digest(path)
             if d.get("error") or not d.get("digest"):
                 raise ValueError("整包摘要算不出来（%s），拒绝 publish"
                                  % (d.get("error") or "空摘要"))
@@ -279,8 +279,7 @@ def _current_digest(rec: Dict[str, Any], check_fresh: bool) -> Optional[str]:
     if not check_fresh or not rec.get("path"):
         return None
     try:
-        import skill
-        return skill.package_digest(rec["path"]).get("digest") or None
+        return skill_scan.package_digest(rec["path"]).get("digest") or None
     except Exception:  # noqa: BLE001
         return None
 
@@ -348,7 +347,7 @@ async def transition_skill_asset(slug: str, body: TransitionIn):
 
 
 def disk_face(items: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """把 `skill._scan_*` 的条目归一成 `{slug: {...}}`。
+    """把 `skill_scan._scan_*` 的条目归一成 `{slug: {...}}`。
 
     slug 口径与扫描层的 `name` 一致（frontmatter `name` 优先，否则目录名），
     小写去空白 —— `skill_assets.slug` 的主键就是这个形式。同名条目后者覆盖前者

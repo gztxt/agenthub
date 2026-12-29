@@ -28,6 +28,7 @@ sys.path.insert(0, str(_REPO))
 
 import db                     # noqa: E402
 import skill                  # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import writeauth              # noqa: E402
 
 from fastapi import FastAPI   # noqa: E402
@@ -52,8 +53,8 @@ class _SkillCase(unittest.TestCase):
         self.c = self.tmp / "c"          # 目标发现点 2
         for p in (self.a, self.b, self.c):
             p.mkdir()
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "dst1": str(self.b), "dst2": str(self.c)}
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "dst1": str(self.b), "dst2": str(self.c)}
         db.init_db(self.tmp / "t.db")
         _app = FastAPI()
         _app.include_router(skill.router)
@@ -67,7 +68,7 @@ class _SkillCase(unittest.TestCase):
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         os.environ.pop("TERM_TOKEN", None)
         try:
             db._conn.close()
@@ -213,7 +214,7 @@ class TestBudget(_SkillCase):
         # 造足量长名条目：6 条短名在 60 tok 里塞得下，不会触发截断
         for i in range(10):
             _mk_skill(self.a, f"long-skill-name-{i:02d}", "第 %d 号测试技能描述" % i)
-        skill._scan_cache.clear()   # 同类的更早用例可能已把 6 条的结果缓存住
+        skill_scan._scan_cache.clear()   # 同类的更早用例可能已把 6 条的结果缓存住
         r = self.client.get("/api/skill/budget", params={"max_tokens": 60})
         d = r.json()
         self.assertGreater(d["truncated"], 0)
@@ -241,13 +242,13 @@ class TestThreeNewRoutes(_SkillCase):
     def test_default_dirs_include_new_routes(self):
         """批2 扩容三路（agents/codex/workbuddy）必须在默认表里——漏一路=该 CLI 技能不可见。"""
         for k in ("agents", "codex", "workbuddy"):
-            self.assertIn(k, skill._DEFAULT_DIRS)
+            self.assertIn(k, skill_scan._DEFAULT_DIRS)
 
     def test_real_default_dirs_exist_on_host(self):
         """hermetic 例外声明：这里只做存在性断言（ls 级），不读内容不打服务。
         56 号文档实测三路都在本机存在（39/1/6 项）。"""
         for k in ("agents", "codex", "workbuddy"):
-            p = skill._DEFAULT_DIRS[k]
+            p = skill_scan._DEFAULT_DIRS[k]
             self.assertTrue(os.path.isdir(p), f"{k} → {p} 不存在？批2前提失效")
 
 

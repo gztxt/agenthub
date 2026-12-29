@@ -34,6 +34,8 @@ import unittest
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
+
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 sys.path.insert(0, str(_REPO / "tests"))
 
 import tiers                    # noqa: E402
@@ -351,8 +353,8 @@ class TestLexiconLiveness(unittest.TestCase):
         import os
         import skill
         names = set()
-        for r in skill.disk_routes():
-            scan = skill._scan_one(r, skill.route_roots(r))
+        for r in skill_scan.disk_routes():
+            scan = skill_scan._scan_one(r, skill_scan.route_roots(r))
             for it in scan.get("items") or []:
                 rp = it.get("realpath") or it.get("path")
                 if rp:

@@ -1,7 +1,8 @@
 """模型落点有效性判定 / 漂移体检 / 修复建议（2026-10-31 从 modelcfg.py 拆出，B4 片2）。
 
-只读：本模块**不写任何文件**（写盘全在 modelcfg_writers）。需要网关清单或 hub 侧
-模型时惰性 import modelcfg —— 那两件事属网络与状态侧，放这里会让依赖成环。
+只读：本模块**不写任何文件**（写盘全在 modelcfg_writers）。网关清单/hub 侧
+模型/网关口经 `modelcfg_core` 地基顶层 import（断环阶段E）；仅修复落笔
+`apply_model` 属门面编排，仍延迟 import modelcfg（残余边，见 _mf）。
 """
 from __future__ import annotations
 
@@ -17,9 +18,11 @@ from modelcfg_shape import *  # noqa: F401,F403
 from modelcfg_writers import *  # noqa: F401,F403
 from modelcfg_writers import _now  # 私有名不在 star 里
 
+import modelcfg_core as _core  # 断环阶段E：catalog/hub_model/_ccr_* 地基
+
 
 def _mf():
-    """惰性拿 modelcfg 模块（catalog_ids / hub_model / apply_model / _ccr_base / _ccr_api_key）。"""
+    """惰性拿 modelcfg 门面（仅 apply_model 落笔编排；其余已改指 modelcfg_core）。"""
     import modelcfg as _m
     return _m
 
@@ -58,10 +61,10 @@ def effective_state(agent_id: str) -> dict:
 
     只读、不落笔。判据全部可断言，页面直接渲染，不再让用户猜。
     """
-    want = _mf().hub_model(agent_id)
+    want = _core.hub_model(agent_id)
     spec = SPECS.get(agent_id)
     mode = WRITE_MODE.get(agent_id, "argv")
-    cat = _mf().catalog_ids()
+    cat = _core.catalog_ids()
     bare = bare_model_id(agent_id, want) if want else ""
     catalog = {"checked": cat["checked"], "ok": None, "size": cat["size"]}
     if cat["checked"] and want:
@@ -127,9 +130,9 @@ def _live_probe(model: str) -> dict:
     body = json.dumps({"model": model, "messages": [{"role": "user", "content": "ping"}],
                        "max_tokens": 1, "stream": False}).encode()
     req = urllib.request.Request(
-        _mf()._ccr_base() + "/v1/chat/completions", data=body, method="POST",
+        _core._ccr_base() + "/v1/chat/completions", data=body, method="POST",
         headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + _mf()._ccr_api_key()})
+                 "Authorization": "Bearer " + _core._ccr_api_key()})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             data = json.loads(r.read().decode("utf-8", "replace"))
@@ -231,7 +234,7 @@ def drift_report() -> List[dict]:
     属共享配置写入（受保护面，须用户授权），这里先把漂移摆到明面上。"""
     out: List[dict] = []
     for aid in SPECS:
-        want = _mf().hub_model(aid)
+        want = _core.hub_model(aid)
         if not want:
             continue
         if aid in DRIFT_EXEMPT:

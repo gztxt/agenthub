@@ -33,6 +33,7 @@ db.init_db(_TMP / "agents.db")          # 空库：skill 门面不依赖 db，�
 from fastapi import FastAPI, HTTPException          # noqa: E402
 from starlette.testclient import TestClient         # noqa: E402
 import skill                                        # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import hubmcp                                       # noqa: E402
 import tdai_client                                  # noqa: E402
 
@@ -73,7 +74,7 @@ def main():
         print(f"读不到 TDAI 凭据（{type(e).__name__}）⇒ 注册表那一路无法取证，本闸门需要本机 TDAI 在跑")
         return 1
 
-    _ORIG_DIRS = dict(skill.SKILL_DIRS)
+    _ORIG_DIRS = dict(skill_scan.SKILL_DIRS)
 
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G1 绿向] 真目录：信封完整、逐路表态、软链去重（TDAI 探测 1/2）")
@@ -149,7 +150,7 @@ def main():
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G3 红向] 某路挂了必须说得出是哪路、为什么，且不拖垮其余路")
     try:
-        skill.SKILL_DIRS = dict(_ORIG_DIRS, ghost="/nonexistent-skill-dir-xyz")
+        skill_scan.SKILL_DIRS = dict(_ORIG_DIRS, ghost="/nonexistent-skill-dir-xyz")
         r = C.get("/api/skill/list", params={"routes": "ghost,techdocs"})
         d3 = r.json()
         gb = next((b for b in d3["backends"] if b["name"] == "ghost"), None)
@@ -166,7 +167,7 @@ def main():
               r.status_code == 200 and "ghost" in [b["name"] for b in d3["backends"]],
               f"status={r.status_code}")
     finally:
-        skill.SKILL_DIRS = _ORIG_DIRS
+        skill_scan.SKILL_DIRS = _ORIG_DIRS
 
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G4 红向] frontmatter 容错：解析不出也不许丢条目")
@@ -179,7 +180,7 @@ def main():
     (t4 / "e-bom" / "SKILL.md").write_bytes(
         "\ufeff---\nname: e-bom\ndescription: 带BOM的技能\n---\n正文\n".encode("utf-8"))
     try:
-        skill.SKILL_DIRS = {"t": str(t4)}
+        skill_scan.SKILL_DIRS = {"t": str(t4)}
         d4 = C.get("/api/skill/list").json()
         by = {i["name"]: i for i in d4["items"]}
         check("G4a 五个技能全在（缺 frontmatter 那个没被丢）", len(by) == 5, f"names={sorted(by)}")
@@ -198,7 +199,7 @@ def main():
               and by.get("e-bom", {}).get("description") == "带BOM的技能",
               f"e-bom fm={by.get('e-bom', {}).get('fm')} desc={by.get('e-bom', {}).get('description')!r}")
     finally:
-        skill.SKILL_DIRS = _ORIG_DIRS
+        skill_scan.SKILL_DIRS = _ORIG_DIRS
 
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G5 红向] 软链越界：读之前就拒，且拒读要留痕（不许静默丢，也不许读出去）")
@@ -214,8 +215,8 @@ def main():
     except OSError:
         passwd_head = "root:"
     try:
-        skill.SKILL_DIRS = {"t": str(t5)}
-        scan = skill._scan_one("t", str(t5))
+        skill_scan.SKILL_DIRS = {"t": str(t5)}
+        scan = skill_scan._scan_one("t", str(t5))
         check("G5a 扫描期就拒读越界软链（items 里只有合法那条）",
               [i["name"] for i in scan["items"]] == ["ok"], f"items={[i['name'] for i in scan['items']]}")
         check("G5b 拒读留痕：skipped_outside 指名道姓给出 path 与 realpath",
@@ -236,23 +237,23 @@ def main():
         check("G5f /read 拿不到越界文件（4xx 且响应体不含 passwd 内容）",
               r.status_code in (400, 404) and passwd_head not in r.text, f"status={r.status_code}")
         try:
-            skill._guard_inside_whitelist("/etc/passwd")
+            skill_scan._guard_inside_whitelist("/etc/passwd")
             check("G5g _guard_inside_whitelist 对越界路径抛 400", False, "没抛，闸门形同虚设")
         except HTTPException as e:
             check("G5g _guard_inside_whitelist 对越界路径抛 400", e.status_code == 400,
                   f"status={e.status_code} detail={e.detail}")
         ok_path = str(t5 / "ok" / "SKILL.md")
         check("G5h 同一闸门对白名单内路径放行（绿向，别把合法软链也一起拒了）",
-              skill._guard_inside_whitelist(ok_path) == os.path.realpath(ok_path))
+              skill_scan._guard_inside_whitelist(ok_path) == os.path.realpath(ok_path))
         # pi→techdocs 那种「软链指向白名单内」必须合法，否则事实②会被这道闸门误杀。
         # 注意：此刻 SKILL_DIRS 还被猴补成 tmp，所以白名单要用原始目录现算，不能取 _allowed_roots()
         _allowed_orig = [os.path.realpath(x) for x in _ORIG_DIRS.values() if os.path.isdir(x)]
         check("G5i 指向白名单内的软链放行（pi→techdocs 形态不被误杀）",
-              skill._inside(os.path.realpath(os.path.join(_ORIG_DIRS.get("pi", ""),
+              skill_scan._inside(os.path.realpath(os.path.join(_ORIG_DIRS.get("pi", ""),
                                                           "agent-dispatch", "SKILL.md")),
                             _allowed_orig) is True)
     finally:
-        skill.SKILL_DIRS = _ORIG_DIRS
+        skill_scan.SKILL_DIRS = _ORIG_DIRS
 
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G6 绿向+红向] /read 全文一致，截断必须显式表态")
@@ -285,7 +286,7 @@ def main():
               bool(d6.get("content")) and d6.get("truncated") is False,
               f"len={len(d6.get('content') or '')} truncated={d6.get('truncated')}")
         try:
-            skill.READ_MAX_BYTES = 64
+            skill_scan.READ_MAX_BYTES = 64
             r = C.get("/api/skill/read", params={"name": tname})
             d6c = r.json()
             check("G6c 超上限时 truncated=true 且给出 bytes_total（不静默截断）",
@@ -296,7 +297,7 @@ def main():
                   len((d6c.get("content") or "").encode("utf-8")) <= 80,
                   f"len={len((d6c.get('content') or '').encode('utf-8'))}")
         finally:
-            skill.READ_MAX_BYTES = int(os.getenv("SKILL_READ_MAX_BYTES", str(256 * 1024)))
+            skill_scan.READ_MAX_BYTES = int(os.getenv("SKILL_READ_MAX_BYTES", str(256 * 1024)))
         r = C.get("/api/skill/read", params={"name": tname, "with_body": "false"})
         check("G6e with_body=false 时只回元信息不回正文（省 token 的路子能用）",
               r.status_code == 200 and "content" not in r.json() and r.json().get("bytes") == real_size,
@@ -321,7 +322,7 @@ def main():
                      f"export OPENAI_API_KEY={FAKE_KEY}\n"
                      f"curl -H 'Authorization: {FAKE_BEARER}' https://x\n")
     try:
-        skill.SKILL_DIRS = {"t": str(t7)}
+        skill_scan.SKILL_DIRS = {"t": str(t7)}
         r = C.get("/api/skill/read", params={"name": "leaky"})
         body = r.text
         check("G7a 正文里的 sk- 形态 key 被脱敏", FAKE_KEY not in body and "<redacted>" in body,
@@ -338,7 +339,7 @@ def main():
               FAKE_KEY not in (be.get("error") or "") and "<redacted>" in (be.get("error") or ""),
               f"error={be.get('error')!r}")
     finally:
-        skill.SKILL_DIRS = _ORIG_DIRS
+        skill_scan.SKILL_DIRS = _ORIG_DIRS
 
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G8 红向] 同名多路 → 409 报候选，不许静默挑一个")
@@ -347,7 +348,7 @@ def main():
     _mk(ta, "dup", "---\nname: dup\ndescription: A 版\n---\nAAA\n")
     _mk(tb, "dup", "---\nname: dup\ndescription: B 版\n---\nBBB\n")
     try:
-        skill.SKILL_DIRS = {"ta": str(ta), "tb": str(tb)}
+        skill_scan.SKILL_DIRS = {"ta": str(ta), "tb": str(tb)}
         r = C.get("/api/skill/read", params={"name": "dup"})
         det = r.json().get("detail")
         check("G8a 同名不同文件 → 409 且给出两个候选",
@@ -361,7 +362,7 @@ def main():
         check("G8c 同名两条在 /list 里都在（realpath 不同 ⇒ 不该被去重合并）",
               r.json()["count"] == 2, f"count={r.json().get('count')}")
     finally:
-        skill.SKILL_DIRS = _ORIG_DIRS
+        skill_scan.SKILL_DIRS = _ORIG_DIRS
 
     # ─────────────────────────────────────────────────────────────────────
     print("\n[G9 MCP 出口] 诊断必须透传；上游 4xx 的 detail 必须带出来")

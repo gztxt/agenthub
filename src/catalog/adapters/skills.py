@@ -1,6 +1,6 @@
 """skills 适配器 —— 本机技能名录（PT-20261025-12 P0）。
 
-**复用 `skill` 模块的扫描**（`disk_routes()` / `route_roots()` / `_scan_many()` /
+**复用 `skill_scan` 地基的扫描**（断环F）（`disk_routes()` / `route_roots()` / `_scan_many()` /
 `_dedup()`），**不复制第二份实现**——那份实现带着一整套安全逻辑
 （realpath 白名单防软链越界、部分根失败不算整路失败、嵌套文档识别），
 复制一遍就等于把这些判据重新实现一遍，必然漂移。
@@ -28,10 +28,10 @@ class SkillsAdapter(BaseAdapter):
 
     def probe(self) -> Dict[str, Any]:
         import os
-        import skill
+        import skill_scan
         roots = []
-        for r in skill.disk_routes():
-            roots.extend(skill.route_roots(r))
+        for r in skill_scan.disk_routes():
+            roots.extend(skill_scan.route_roots(r))
         exist = [r for r in roots if r and os.path.isdir(r)]
         if not roots:
             return {"ok": False, "reason": "no_path",
@@ -43,20 +43,20 @@ class SkillsAdapter(BaseAdapter):
 
     def collect(self, states: Dict[str, Tuple[Any, Any, Any]]
                 ) -> Dict[str, Any]:
-        import skill
+        import skill_scan
 
         items: List[Dict[str, Any]] = []
         complete = True
         notes: List[str] = []
-        for route in skill.disk_routes():
-            res = skill._scan_many(route, skill.route_roots(route))
+        for route in skill_scan.disk_routes():
+            res = skill_scan._scan_many(route, skill_scan.route_roots(route))
             items.extend(res.get("items") or [])
             if not res.get("ok"):
-                # 部分根失败不算整路失败（skill 模块自己的口径），但 complete 要降级：
+                # 部分根失败不算整路失败（skill_scan 自己的口径），但 complete 要降级：
                 # 这一路有可能漏条目 ⇒ 本轮不许做消失判定。
                 complete = False
                 notes.append("%s:%s" % (route, res.get("reason")))
-        unique, aliases = skill._dedup(items)
+        unique, aliases = skill_scan._dedup(items)
 
         records: List[Dict[str, Any]] = []
         live: List[str] = []

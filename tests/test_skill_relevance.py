@@ -24,6 +24,7 @@ sys.path.insert(0, str(_REPO / "src"))
 sys.path.insert(0, str(_REPO))
 
 import skill                                               # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import skill_relevance as sr                               # noqa: E402
 from fastapi import FastAPI                                # noqa: E402
 from fastapi.testclient import TestClient                  # noqa: E402
@@ -142,15 +143,15 @@ class TestRelevantEndpoint(unittest.TestCase):
             (d / "SKILL.md").write_text(
                 "---\nname: %s\ndescription: %s\n---\n\n正文\n" % (s["name"], s["description"]),
                 encoding="utf-8")
-        self._dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"t": str(self.tmp)}
+        self._dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"t": str(self.tmp)}
         app = FastAPI()
         app.include_router(skill.router)
         self.client = TestClient(app)
         self.addCleanup(self._restore)
 
     def _restore(self):
-        skill.SKILL_DIRS = self._dirs
+        skill_scan.SKILL_DIRS = self._dirs
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_rerank_off_returns_bm25_only_and_says_why(self):

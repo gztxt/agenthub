@@ -35,6 +35,7 @@ sys.path.insert(0, str(_REPO))
 
 import db              # noqa: E402
 import skill           # noqa: E402
+import skill_scan  # noqa: E402  断环F：扫描符号 patch 点改指地基
 import writeauth       # noqa: E402
 
 from fastapi import FastAPI           # noqa: E402
@@ -61,10 +62,10 @@ class _DeployCase(unittest.TestCase):
         self.b.mkdir()
         _mk_skill(self.a, "demo", "演示技能")
 
-        self._saved_dirs = dict(skill.SKILL_DIRS)
-        skill.SKILL_DIRS = {"src": str(self.a), "dst": str(self.b)}
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        self._saved_dirs = dict(skill_scan.SKILL_DIRS)
+        skill_scan.SKILL_DIRS = {"src": str(self.a), "dst": str(self.b)}
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
 
         db.init_db(self.tmp / "t.db")
         # 2026-11-07 起写门只认 Cookie / HTTP Basic（共享 token 面已删除）；
@@ -125,15 +126,15 @@ class _DeployCase(unittest.TestCase):
     def _restore(self):
         self.hubmcp._post = self._saved_post
         self.hubmcp._delete = self._saved_delete
-        skill.SKILL_DIRS = self._saved_dirs
+        skill_scan.SKILL_DIRS = self._saved_dirs
         for k, v in self._saved_env.items():
             if v is None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
         os.environ.pop("SKILL_LOCAL_ROOTS_JSON", None)
-        skill._scan_cache.clear()
-        skill._STATUS_CACHE.update(ts=0.0, data=None)
+        skill_scan._scan_cache.clear()
+        skill_scan._STATUS_CACHE.update(ts=0.0, data=None)
         try:
             db._conn.close()
         except Exception:  # noqa: BLE001

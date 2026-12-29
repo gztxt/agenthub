@@ -701,6 +701,8 @@ function go(page) {
     page = 'classroom';
   }
   curPage = page;
+  { const bs = document.getElementById('bootPageStyle'); if (bs) bs.remove();
+    document.documentElement.removeAttribute('data-boot-page'); }
   if (_pageAbort) _pageAbort.abort();
   _pageAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   if (window.closeUserModal) closeUserModal();   // 导航即清用户授权模态（抽屉那条只管窄屏，模态无条件清）
@@ -1419,7 +1421,7 @@ function settingsGithubStatus(note) {
   ];
   box.innerHTML = rows.map(r => '<div><span class="k">' + escapeHtml(r[0]) + '：</span>' +
     '<span class="v">' + escapeHtml(r[1]) + '</span></div>').join('') +
-    (note ? '<div style="margin-top:6px">' + escapeHtml(note) + '</div>' : '');
+    (note ? '<div class="mt6">' + escapeHtml(note) + '</div>' : '');
   box.style.display = '';
 }
 
@@ -1791,7 +1793,7 @@ function usersPanelRender(d) {
       : '';
     /* 2026-11-07 用户裁定：所有用户都能改自己的密码，超管也能改自己的/替别人改。 */
     const pw = (isAdmin || meName === name) ? btn('pw', name, '修改密码') : '';
-    return '<div class="sp-card" style="margin-bottom:10px">' +
+    return '<div class="sp-card mb10">' +
       '<div class="sp-hd"><b>' + escapeHtml(name) +
       (u.is_admin ? ' <span class="hint">（管理员）</span>' : '') + '</b>' +
       '<span class="hint">' + (u.live_tokens || 0) + ' 个有效令牌 · ' +
@@ -1814,7 +1816,7 @@ async function usersChangePw(name) {
   fields.push({ id: 'np2', label: '确认新密码', type: 'password', required: true,
     autocomplete: 'new-password' });
   const text = isSelf ? '' :
-    '<div class="hint" style="margin-bottom:10px">正在为「' + escapeHtml(name) +
+    '<div class="hint mb10">正在为「' + escapeHtml(name) +
     '」设置新密码，无需其原密码。</div>';
   openUserModal({
     title: isSelf ? '修改我的密码' : '设置 ' + name + ' 的密码',
@@ -1827,7 +1829,7 @@ async function usersChangePw(name) {
       if (isSelf) {
         openUserModal({
           title: '密码已更新',
-          text: '<div class="hint" style="line-height:1.7">你的登录会话已失效，请用<b>新密码</b>重新登录。<br>点「重新登录」会刷新页面并清除本地登录态。</div>',
+          text: '<div class="hint desc-note">你的登录会话已失效，请用<b>新密码</b>重新登录。<br>点「重新登录」会刷新页面并清除本地登录态。</div>',
           confirmText: '重新登录',
           onSubmit: async () => {
             lsRemove('hub.login.user'); lsRemove('hub.term.token');
@@ -1894,7 +1896,7 @@ async function usersIssue(name) {
     '</div>';
   openUserModal({
     title: '签发令牌：' + name,
-    text: '<div class="hint" style="line-height:1.7">将签发一枚新的访问令牌。<b>明文只显示这一次</b>，请立即复制保存。</div>' +
+    text: '<div class="hint desc-note">将签发一枚新的访问令牌。<b>明文只显示这一次</b>，请立即复制保存。</div>' +
           scopeHtml,
     fields: [
       { id: 'expires', label: '有效期（天）', type: 'text',
@@ -1919,7 +1921,7 @@ async function usersIssue(name) {
       /* 回包回显实际生效的 scopes/expires —— 让用户自己看到“到底签了什么”，
        * 而不是签完只能去库里查。两个都 null 时明确说“全权/永不过期”。 */
       const eff = [
-        '<div class="hint" style="margin-top:6px">权限：' +
+        '<div class="hint mt6">权限：' +
           (d.scopes && d.scopes.length ? escapeHtml(d.scopes.join(', ')) : '<b>全权</b>（沿用现行）') + '</div>',
         '<div class="hint">有效期：' +
           (d.expires_at ? escapeHtml(d.expires_at) : '<b>永不过期</b>') + '</div>',
@@ -1941,7 +1943,7 @@ async function usersIssue(name) {
 async function usersRevoke(name) {
   openUserModal({
     title: '吊销令牌：' + name,
-    text: '<div class="hint" style="line-height:1.7">将吊销「' + escapeHtml(name) +
+    text: '<div class="hint desc-note">将吊销「' + escapeHtml(name) +
       '」的全部有效令牌，旧令牌立即失效，使用该令牌的客户端需重新登录。</div>',
     confirmText: '吊销', danger: true,
     onSubmit: async () => {
@@ -2007,7 +2009,7 @@ function _usersTreeCascade(e) {
 async function usersDel(name) {
   openUserModal({
     title: '删除用户：' + name,
-    text: '<div class="hint" style="line-height:1.7">将永久删除「' + escapeHtml(name) +
+    text: '<div class="hint desc-note">将永久删除「' + escapeHtml(name) +
       '」及其授权。<br>若仍有有效令牌，后端会拒绝删除 —— 请先「吊销令牌」。</div>',
     confirmText: '删除', danger: true,
     onSubmit: async () => {
@@ -2020,7 +2022,7 @@ async function usersDel(name) {
 async function usersPanelNew() {
   openUserModal({
     title: '新建用户',
-    text: '<div class="hint" style="margin-bottom:8px">创建后在列表里点「编辑授权」，按左侧菜单树勾选可见项。</div>',
+    text: '<div class="hint mb8">创建后在列表里点「编辑授权」，按左侧菜单树勾选可见项。</div>',
     fields: [
       { id: 'name', label: '用户名', required: true, placeholder: '小写字母 / 数字 / - / _',
         help: '创建后不可修改。' },
@@ -2155,28 +2157,28 @@ function mclRender(d) {
     client: '—', model: m.model, date: '—', requests: m.calls,
     total_tokens: m.total_tokens, avg_ms: m.avg_ms, total_ms: 0
   }));
-  let h = '<div class="hint" style="margin-bottom:8px">共 <b>' + d.total_calls +
+  let h = '<div class="hint mb8">共 <b>' + d.total_calls +
           '</b> 次调用 · <b>' + (d.total_tokens || 0).toLocaleString() + '</b> tokens（窗口 ' +
           d.window_days + ' 天，' + (d.as_of || '').slice(0, 16).replace('T', ' ') + ' UTC）· ' +
           mclRows.length + ' 行明细</div>';
   if (!hasRows) {
-    h += '<div class="hint" style="margin-bottom:8px">当前后端未提供按天明细（需重启 agenthub 生效）；' +
+    h += '<div class="hint mb8">当前后端未提供按天明细（需重启 agenthub 生效）；' +
          '下表暂按「模型」聚合，日期与总耗时不可用，但各列排序已生效。</div>';
   }
   h += '<div id="mclTable"></div>';
-  h += '<div class="hint" style="margin-top:8px">点击表头按该列排序（再点一次反向）。' +
+  h += '<div class="hint mt8">点击表头按该列排序（再点一次反向）。' +
        '用量 = total_tokens；均耗时 = 该组 AVG(duration_ms)；总耗时 = SUM(duration_ms)。</div>';
   /* 归因口径必须写在页面上：Agent 列取自 magpie 账本的 agent 列，再按 agents
      清单映射显示名；非 agent 客户端（curl/Python/Provider 探测等）显示「未归属」并
      保留原始来源值 —— 不能让读的人误以为是某某个 agent。 */
-  h += '<div class="hint" style="margin-top:4px">Agent 列取自 magpie 账本（agent 列）并按 agents 清单映射；' +
+  h += '<div class="hint mt6">Agent 列取自 magpie 账本（agent 列）并按 agents 清单映射；' +
        '「未归属」= 非 agent 客户端（原始来源见行首列悬停）。</div>';
   if (d.by_agent && Object.keys(d.by_agent).length) {
-    h += '<div class="hint" style="margin-top:6px">Agent 调用分布：' +
+    h += '<div class="hint mt6">Agent 调用分布：' +
          Object.entries(d.by_agent).map(([s, n]) => escapeHtml(s) + '=' + n).join(' · ') + '</div>';
   }
   if (d.by_scene && Object.keys(d.by_scene).length) {
-    h += '<div class="hint" style="margin-top:6px">原始来源分布（magpie agent 列）：' +
+    h += '<div class="hint mt6">原始来源分布（magpie agent 列）：' +
          Object.entries(d.by_scene).map(([s, n]) => escapeHtml(s) + '=' + n).join(' · ') + '</div>';
   }
   box.innerHTML = h;
@@ -2233,7 +2235,7 @@ function settingsLogsRender(d) {
     const pages = Math.max(1, Math.ceil(es.length / per));
     if (logPage >= pages) logPage = pages - 1;
     const pageEs = es.slice(logPage * per, (logPage + 1) * per);
-    body.innerHTML = (pages > 1 ? '<div class="toolbar" style="margin-bottom:6px"><button class="btn ghost sm" onclick="logPageGo(-1)"' + (logPage === 0 ? ' disabled' : '') + '>上一页</button><span class="hint">第 ' + (logPage + 1) + '/' + pages + ' 页（共 ' + es.length + ' 条）</span><button class="btn ghost sm" onclick="logPageGo(1)"' + (logPage >= pages - 1 ? ' disabled' : '') + '>下一页</button></div>' : '') +
+    body.innerHTML = (pages > 1 ? '<div class="toolbar mb6"><button class="btn ghost sm" onclick="logPageGo(-1)"' + (logPage === 0 ? ' disabled' : '') + '>上一页</button><span class="hint">第 ' + (logPage + 1) + '/' + pages + ' 页（共 ' + es.length + ' 条）</span><button class="btn ghost sm" onclick="logPageGo(1)"' + (logPage >= pages - 1 ? ' disabled' : '') + '>下一页</button></div>' : '') +
       '<div class="set-diff">' + pageEs.map(e => {
       const lv = e.level === 'error' ? 'ERR' : e.level === 'warn' ? 'WARN' : 'INFO';
       const col = e.level === 'error' ? 'var(--danger)' : e.level === 'warn' ? 'var(--warn)' : 'var(--muted)';
@@ -2266,7 +2268,7 @@ function settingsLogsError(e) {
   const msg = (e && e.message) || String(e);
   if (body) body.innerHTML = '';
   if (box) {
-    box.innerHTML = '<div class="v" style="color:var(--danger)">读取失败：' + escapeHtml(msg) +
+    box.innerHTML = '<div class="v danger-t">读取失败：' + escapeHtml(msg) +
       (e && e.http ? '（HTTP ' + escapeHtml(String(e.http)) + '）' : '') + '</div>' +
       '<div class="hint">本页身份是登录会话 Cookie：若会话已过期，重新登录后刷新即可。' +
       'HTTP 401 = 未登录；503 = 用户库不可用（C 档后不再有口令可填）。</div>';
@@ -5462,7 +5464,6 @@ const SET_PAGES = [['settings-github', 'GitHub', 'globe'],
 /* 2026-10-25：「设置 · 记忆存储」并入「系统 · 记忆中心」（同一份本机记忆的读写入口
    不该分居两个菜单，设置组也不该为 4 条便签单占一个一级项）。 */
 const PAGE_LABELS = { classroom: '总览', chat: '统一对话', tasks: '协同', jobs: '定时',
-                      magpie: 'magpie 统一',   /* 页面已删，label 留作旧链接兜底 */
                       memory: '记忆中心', skills: '技能中心', apps: '应用',
                       kb: '知识库', mcp: 'MCP服务器', ports: '端口',
                       borrow: '借鉴台', tokenmon: 'Token 监控',
@@ -8681,11 +8682,11 @@ function appsToggleInstalled() {
 async function appsBridge() {
   try {
     const d = await api('/api/apps/bridge', { method: 'POST' });
-    appsOut('技能桥重扫：' + (d.count || 0) + ' 个已装应用\n'
+    appsOut('技能链接已刷新：' + (d.count || 0) + ' 个已装应用\n'
       + (d.items || []).map(i => i.name + ' → ' + (i.linked ? 'ok' : i.reason)).join('\n'));
     await loadApps(false);
   } catch (e) {
-    appsOut('重扫失败：' + (e && e.message ? e.message : e));
+    appsOut('刷新技能链接失败：' + (e && e.message ? e.message : e));
   }
 }
 
@@ -9888,15 +9889,15 @@ function bwRenderList() {
     const first = (j.targets && j.targets[0]) || {};
     return '<div class="mem-item" data-bact="open" data-bwid="' + bwEsc(j.id) + '" style="cursor:pointer;' +
       'flex-direction:column;align-items:stretch;gap:4px' + (sel ? ';background:var(--sel-bg)' : '') + '">' +
-      '<div style="display:flex;align-items:center;gap:6px">' +
-        '<b style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
+      '<div class="row-flex-c">' +
+        '<b class="truncate" style="min-width:0" title="' +
         bwEsc(j.title || first.ref || j.id) + '">' + bwEsc(j.title || first.ref || j.id) + '</b>' +
         bwTag(BW_ENGINE_CN[j.engine] || j.engine) + bwStatusTag(j.status) +
         '<span class="hint bw-ts" style="margin-left:auto;font-family:var(--font-mono);font-size:var(--fs-xs)">' +
         bwEsc(bwTime(j.created_at)) + '</span>' +
       '</div>' +
       '<div>' + bwPipeline(first.stages) + '</div>' +
-      '<div class="hint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+      '<div class="hint truncate">' +
         (j.target_count || 0) + ' 个目标' + (j.note ? ' · ' + bwEsc(j.note) : '') + '</div>' +
       '</div>';
   }).join('') + (rows.length < 4
@@ -9962,9 +9963,9 @@ function bwViewOverview() {
   const j = bwCur, ts = j.targets || [];
   const why = { ready: '四阶段全部通过。', partial: '有阶段被跳过或 LLM 未补全 —— 见下方「未完成项」。',
                 failed: '有阶段失败。', running: '正在跑，已完成的阶段已可读。' };
-  let h = '<div class="sp-cell" style="margin-bottom:10px"><div class="sp-sub">结论</div>' +
+  let h = '<div class="sp-cell mb10"><div class="sp-sub">结论</div>' +
     '<div>' + bwStatusTag(j.status) + ' <span class="hint">' + bwEsc(why[j.status] || '') + '</span></div>';
-  if (j.error) h += '<div class="hint" style="color:var(--danger)">任务错误：' + bwEsc(j.error) + '</div>';
+  if (j.error) h += '<div class="hint danger-t">任务错误：' + bwEsc(j.error) + '</div>';
   h += '</div>';
 
   /* 未完成项：跳过的、失败的、LLM 没补上的，一条一条摆出来 */
@@ -9984,26 +9985,26 @@ function bwViewOverview() {
   });
   h += '<div class="sp-sub">未完成项（' + issues.length + '）</div>';
   h += issues.length
-    ? '<div class="sp-list" style="margin-bottom:10px">' + issues.map(i =>
+    ? '<div class="sp-list mb10">' + issues.map(i =>
         '<div class="mem-item" style="flex-direction:column;align-items:stretch;gap:2px">' +
         '<div><b>' + bwEsc(i[0]) + '</b> · ' + bwEsc(i[1]) + ' ' + bwTag(i[2], i[2] === '失败' ? 'var(--danger)' : 'var(--warn)') + '</div>' +
         '<div class="hint">' + bwEsc(i[3] || '（无原因）') + '</div></div>').join('') + '</div>'
-    : '<div class="hint" style="margin-bottom:10px">无：四阶段都跑完且 LLM 已补全。</div>';
+    : '<div class="hint mb10">无：四阶段都跑完且 LLM 已补全。</div>';
 
-  h += '<div class="sp-sub">目标</div><div class="tscroll" style="overflow-x:auto"><table><thead><tr>' +
+  h += '<div class="sp-sub">目标</div><div class="tscroll oxa"><table><thead><tr>' +
     '<th>目标</th><th>文件</th><th>代码行</th><th>测试</th><th>结论</th></tr></thead><tbody>' +
     ts.map(t => {
       const sv = t.survey || {}, st = sv.stats || {};
-      return '<tr><td style="max-width:170px" title="' + bwEsc(t.ref || t.name) + '">' +
-        '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + bwEsc(t.name || t.ref) + '</div>' +
+      return '<tr><td class="mw170" title="' + bwEsc(t.ref || t.name) + '">' +
+        '<div class="truncate">' + bwEsc(t.name || t.ref) + '</div>' +
         '<div class="hint">' + bwEsc((sv.license || {}).kind || 'unknown') + '</div></td>' +
-        '<td style="font-variant-numeric:tabular-nums">' + (st.files != null ? st.files : '—') + '</td>' +
-        '<td style="font-variant-numeric:tabular-nums">' + (st.code_loc || 0) + '</td>' +
-        '<td style="font-variant-numeric:tabular-nums">' + (st.test_files || 0) + '</td>' +
+        '<td class="tnum">' + (st.files != null ? st.files : '—') + '</td>' +
+        '<td class="tnum">' + (st.code_loc || 0) + '</td>' +
+        '<td class="tnum">' + (st.test_files || 0) + '</td>' +
         '<td>' + bwStatusTag(t.status) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
 
-  h += '<div class="hint" style="margin-top:10px">任务 ' + bwEsc(j.id) + ' · 引擎 ' +
+  h += '<div class="hint mt10">任务 ' + bwEsc(j.id) + ' · 引擎 ' +
     bwEsc(BW_ENGINE_CN[j.engine] || j.engine) + ' · 创建于 ' + bwEsc(String(j.created_at || '').replace('T', ' ').slice(0, 16)) +
     (j.note ? ' · 备注：' + bwEsc(j.note) : '') + '</div>';
   return h;
@@ -10014,7 +10015,7 @@ function bwViewSurvey() {
   if (!t) return '<div class="sk-empty">该任务没有目标。</div>';
   const sv = t.survey || {}, st = sv.stats || {}, mods = sv.modules || [];
   let h = '<div class="sp-sub">' + bwEsc(t.name || t.ref) + ' · 体量</div>' +
-    '<div class="tscroll" style="overflow-x:auto"><table><tbody>' +
+    '<div class="tscroll oxa"><table><tbody>' +
     [['文件', (st.files != null ? st.files : '—') + '（跳过 ' + (st.skipped_total || 0) + '）'],
      ['总体积', bwBytes(st.bytes)],
      ['代码行', (st.code_loc || 0) + (mods.some(m => m.loc_estimated) ? '（tree 估算）' : '')],
@@ -10035,39 +10036,39 @@ function bwViewSurvey() {
       .sort((a, b) => b[1] - a[1]);
     const main = pct.filter(p => p[1] >= 1).slice(0, 6);
     const restPct = pct.filter(p => !main.includes(p)).reduce((a, p) => a + p[1], 0);
-    h += '<div class="sp-sub" style="margin-top:10px">语言分布（按字节）</div><div class="picks">' +
+    h += '<div class="sp-sub mt10">语言分布（按字节）</div><div class="picks">' +
       main.map(p => bwTag(p[0] + ' ' + p[1] + '%')).join('') +
       (restPct > 0 ? bwTag('其他 ' + restPct + '%', 'var(--muted)') : '') + '</div>';
   }
   if ((sv.entrypoints || []).length) {
-    h += '<div class="sp-sub" style="margin-top:10px">入口候选</div><div class="picks">' +
+    h += '<div class="sp-sub mt10">入口候选</div><div class="picks">' +
       (sv.entrypoints || []).slice(0, 6).map(p =>
         '<span class="tag" title="' + bwEsc(p) + '">' + bwEsc(bwShortPath(p)) + '</span>').join('') +
       '</div>';
   }
   if ((sv.deps || []).length) {
-    h += '<div class="sp-sub" style="margin-top:10px">依赖（' + sv.deps.length + '）</div><div class="picks">' +
+    h += '<div class="sp-sub mt10">依赖（' + sv.deps.length + '）</div><div class="picks">' +
       bwChips(sv.deps, '', 16) + '</div>';
   }
   if ((sv.notes || []).length) {
-    h += '<div class="sp-sub" style="margin-top:10px">注记</div><div class="sp-list">' +
+    h += '<div class="sp-sub mt10">注记</div><div class="sp-list">' +
       sv.notes.map(n => '<div class="mem-item"><span class="hint">' + bwEsc(n) + '</span></div>').join('') + '</div>';
   }
   const sk = sv.skipped || {};
   if (Object.keys(sk).length) {
-    h += '<div class="sp-sub" style="margin-top:10px">跳过的目录（计数自报）</div><div class="picks">' +
+    h += '<div class="sp-sub mt10">跳过的目录（计数自报）</div><div class="picks">' +
       bwChips(Object.keys(sk).map(k => k + '×' + sk[k]), 'var(--muted)', 12) + '</div>';
   }
   if (mods.length) {
     const top = mods.slice(0, 12);
     const maxLoc = Math.max.apply(null, top.map(m => m.loc || 0)) || 1;
-    h += '<div class="sp-sub" style="margin-top:10px">模块地图（前 ' + top.length + ' / 共 ' + mods.length + '）</div>' +
-      '<div class="tscroll" style="overflow-x:auto"><table><thead><tr><th>模块</th><th>代码行</th><th>文件</th><th>测试</th><th style="width:90px">占比</th></tr></thead><tbody>' +
+    h += '<div class="sp-sub mt10">模块地图（前 ' + top.length + ' / 共 ' + mods.length + '）</div>' +
+      '<div class="tscroll oxa"><table><thead><tr><th>模块</th><th>代码行</th><th>文件</th><th>测试</th><th style="width:90px">占比</th></tr></thead><tbody>' +
       top.map(m => '<tr><td>' + bwEsc(m.key) + (m.loc_estimated ? ' <span class="hint">(估)</span>' : '') + '</td>' +
-        '<td style="font-variant-numeric:tabular-nums">' + (m.loc || 0) + '</td>' +
-        '<td style="font-variant-numeric:tabular-nums">' + (m.files || 0) + '</td>' +
-        '<td style="font-variant-numeric:tabular-nums">' + (m.tests || 0) + '</td>' +
-        '<td><div class="sk-budget" style="margin:0"><i style="width:' +
+        '<td class="tnum">' + (m.loc || 0) + '</td>' +
+        '<td class="tnum">' + (m.files || 0) + '</td>' +
+        '<td class="tnum">' + (m.tests || 0) + '</td>' +
+        '<td><div class="sk-budget m0"><i style="width:' +
         Math.max(2, Math.round((m.loc || 0) * 100 / maxLoc)) + '%"></i></div></td></tr>').join('') +
       '</tbody></table></div>';
   }
@@ -10080,8 +10081,8 @@ function bwViewDigest() {
   const dg = t.digest || {}, mods = dg.modules || [];
   let h = '';
   if (dg.summary) {
-    h += '<div class="sp-cell" style="margin-bottom:10px"><div class="sp-sub">逻辑摘要</div><div>' +
-      bwEsc(dg.summary) + '</div><div class="hint" style="margin-top:6px">' +
+    h += '<div class="sp-cell mb10"><div class="sp-sub">逻辑摘要</div><div>' +
+      bwEsc(dg.summary) + '</div><div class="hint mt6">' +
       (dg.enriched ? (dg.salvaged ? 'LLM 归纳 · 截断打捞（模块注解缺失）' : 'LLM 归纳') : '词法兜底（LLM 未补全）') +
       (dg.llm_model ? ' · 模型 ' + bwEsc(dg.llm_model) : '') +
       (dg.prompt_chars ? ' · 只喂摘要 ' + dg.prompt_chars + ' 字符' : '') + '</div></div>';
@@ -10091,29 +10092,29 @@ function bwViewDigest() {
       '（下方词法契约仍有效）</div>';
   }
   if ((dg.llm_tries || []).length) {
-    h += '<div class="hint" style="margin-bottom:10px">尝试记录：' + bwEsc(dg.llm_tries.join(' → ')) + '</div>';
+    h += '<div class="hint mb10">尝试记录：' + bwEsc(dg.llm_tries.join(' → ')) + '</div>';
   }
   if (!mods.length) return h + '<div class="sk-empty">没有可精读的模块（目标可能为空目录）。</div>';
   h += '<div class="sp-sub">模块契约（' + mods.length + '，按代码行取前 ' + mods.length + '）</div>';
   h += mods.map(m => {
     const c = m.contract || {}, sc = (m.score || {});
     const note = m.llm_note || {};
-    return '<div class="sp-cell" style="margin-bottom:10px">' +
-      '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+    return '<div class="sp-cell mb10">' +
+      '<div class="row-flex-c">' +
         '<b>' + bwEsc(m.key) + '</b>' + bwTag('借鉴分 ' + (sc.score != null ? sc.score : '—'),
           (sc.score || 0) >= 60 ? 'var(--ok)' : 'var(--muted)') +
         '<span class="hint">' + (m.loc || 0) + ' 行 · ' + (m.files || 0) + ' 文件 · 测试 ' + (m.tests || 0) + '</span>' +
       '</div>' +
       (sc.why || []).length ? '<div class="hint" style="margin:4px 0">' + bwEsc(sc.why.join('；')) + '</div>' : '' +
-      '<div class="hint" style="margin-top:6px">导出</div><div class="picks">' + bwChips(c.exports, '', 10) + '</div>' +
-      '<div class="hint" style="margin-top:6px">外部依赖</div><div class="picks">' + bwChips(c.imports, '', 10) + '</div>' +
-      '<div class="hint" style="margin-top:6px">跨边界调用（移植需替换）</div><div class="picks">' +
+      '<div class="hint mt6">导出</div><div class="picks">' + bwChips(c.exports, '', 10) + '</div>' +
+      '<div class="hint mt6">外部依赖</div><div class="picks">' + bwChips(c.imports, '', 10) + '</div>' +
+      '<div class="hint mt6">跨边界调用（移植需替换）</div><div class="picks">' +
         bwChips(c.boundary, 'var(--warn)', 8) + '</div>' +
-      '<div class="hint" style="margin-top:6px">异常处理 ' + (c.error_handlers || 0) + ' 处 · 写操作 ' +
+      '<div class="hint mt6">异常处理 ' + (c.error_handlers || 0) + ' 处 · 写操作 ' +
         (c.write_calls || 0) + ' 处</div>' +
-      (note.duty ? '<div class="hint" style="margin-top:6px">LLM · 职责：' + bwEsc(note.duty) + '</div>' : '') +
+      (note.duty ? '<div class="hint mt6">LLM · 职责：' + bwEsc(note.duty) + '</div>' : '') +
       (note.contract ? '<div class="hint">LLM · 契约：' + bwEsc(note.contract) + '</div>' : '') +
-      (note.risk ? '<div class="hint" style="color:var(--warn)">LLM · 风险：' + bwEsc(note.risk) + '</div>' : '') +
+      (note.risk ? '<div class="hint warn-t">LLM · 风险：' + bwEsc(note.risk) + '</div>' : '') +
       '</div>';
   }).join('');
   return h;
@@ -10130,7 +10131,7 @@ function bwViewCompare() {
   const rows = comp.rows || [];
   const color = { '等价': 'var(--ok)', '部分重合': 'var(--warn)', '不可比': 'var(--muted)' };
   return '<div class="sp-sub">能力对齐（' + rows.length + ' 行）· 词面无重合记「不可比」，不等于对方没有</div>' +
-    '<div class="tscroll" style="overflow-x:auto"><table><thead><tr><th>能力</th><th>判定</th>' +
+    '<div class="tscroll oxa"><table><thead><tr><th>能力</th><th>判定</th>' +
     ts.map(t => '<th>' + bwEsc(t.name || t.ref) + '</th>').join('') + '</tr></thead><tbody>' +
     rows.slice(0, 40).map(r => '<tr><td>' + bwEsc(r.capability) + '</td><td>' +
       bwTag(r.verdict, color[r.verdict]) + '</td>' +
@@ -10145,17 +10146,17 @@ function bwViewAdopt() {
   if (!t) return '<div class="sk-empty">该任务没有目标。</div>';
   const plan = t.adopt || {}, items = plan.items || [];
   let h = '<div class="sp-sub">' + bwEsc(t.name || t.ref) + ' · 落地方案（只出方案，不改代码）</div>';
-  if (plan.note) h += '<div class="hint" style="margin-bottom:8px">' + bwEsc(plan.note) + '</div>';
+  if (plan.note) h += '<div class="hint mb8">' + bwEsc(plan.note) + '</div>';
   if (!items.length) {
     h += '<div class="sk-empty">没有可落地的条目：要么两侧都有，要么两侧都没有。</div>';
   } else {
     h += items.slice(0, 20).map(it =>
-      '<div class="sp-cell" style="margin-bottom:10px">' +
+      '<div class="sp-cell mb10">' +
       '<div><b>' + bwEsc(it.capability) + '</b> ← ' + bwTag(it.borrow_from, 'var(--ok)') + '</div>' +
-      '<div class="hint" style="margin-top:6px">契约：' + bwEsc(it.contract) + '</div>' +
+      '<div class="hint mt6">契约：' + bwEsc(it.contract) + '</div>' +
       '<div class="hint">最小改动面：' + bwEsc(it.minimal_surface) + '</div>' +
       ((it.acceptance || []).length
-        ? '<div class="hint" style="margin-top:6px">验收判据</div><div class="sp-list">' +
+        ? '<div class="hint mt6">验收判据</div><div class="sp-list">' +
           it.acceptance.map(a => '<div class="mem-item" style="padding:4px 2px"><span class="hint">☐ ' + bwEsc(a) + '</span></div>').join('') + '</div>'
         : '') +
       ((it.risks || []).length
@@ -10164,7 +10165,7 @@ function bwViewAdopt() {
       '</div>').join('');
   }
   if (plan.prompt_draft) {
-    h += '<div class="sp-sub" style="margin-top:10px">Make your own 指令草稿（粘进 Claude）</div>' +
+    h += '<div class="sp-sub mt10">Make your own 指令草稿（粘进 Claude）</div>' +
       '<pre class="hint" style="white-space:pre-wrap;background:var(--surface-2);padding:10px;border-radius:8px;margin:0">' +
       bwEsc(plan.prompt_draft) + '</pre>';
   }

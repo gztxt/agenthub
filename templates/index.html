@@ -33,6 +33,24 @@
         } catch (e) { /* 首屏几何优化失败不阻断启动 */ }
     })();
     </script>
+    <!-- 2026-12-29 页面残留修复：首帧按 hub.page 预显目标页，避免总览骨架闪现后被覆盖。
+         白名单外旧值不预显（go() 退回总览）；go() 执行时摘标记与本样式。 -->
+    <script>
+    (function () {
+        try {
+            var pages = ['chat','localprojects','github','resources','memory','tasks','jobs','apps','borrow','tokenmon','mcp','ports','skills','kb','settings-restart','settings-shutdown','settings-github','settings-logs','settings-users','settings-modelcalls'];
+            var pg = localStorage.getItem('hub.page');
+            if (pages.indexOf(pg) < 0) return;
+            document.documentElement.setAttribute('data-boot-page', pg);
+            var st = document.createElement('style');
+            st.id = 'bootPageStyle';
+            st.textContent = 'section.page.on{display:none}#page-' + pg + '{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}'
+                + (pg.indexOf('settings-') === 0 || ['resources','memory','tasks','jobs','apps','borrow','tokenmon','mcp','ports','skills','kb'].indexOf(pg) >= 0
+                   ? '#page-' + pg + '{overflow-y:auto}' : '');
+            document.head.appendChild(st);
+        } catch (e) { /* 预显失败不阻断启动，go() 仍会切页 */ }
+    })();
+    </script>
     <title>Agent Hub · 本机多 Agent 统一管理中心</title>
     <!-- v0.10.1：品牌图标换成落盘资产（static/，由 agent 生成并验过尺寸/MIME）。
          旧的内联 data-URI 方块与顶部 wordmark 不是同一个图形，手机书签/PWA 安装后会更丑，故删除。
@@ -43,7 +61,7 @@
     <meta name="theme-color" content="#ededed">
     <link rel="stylesheet" href="/static/vendor/xterm.css?v=5403ebba">
     <!-- 2026-12-29 T3 外提：原内联 <style> 逐字搬至 static/hub.css，?v= 内容哈希 immutable 缓存 -->
-    <link rel="stylesheet" href="/static/hub.css?v=7bc980b5">
+    <link rel="stylesheet" href="/static/hub.css?v=a43c50df">
 </head>
 <body>
     <!-- ══ 统一图标 sprite（v0.7.3）：24 网格 · stroke=currentColor · 粗细/圆角由 CSS 统一 ══
@@ -248,6 +266,9 @@
 
         <!-- 统一对话（Agent 原生会话嵌入 / 终端 / 对话） -->
         <section class="page" id="page-chat">
+            <div class="page-head compact"><div class="page-head-t">
+                <h2 class="page-title">统一对话</h2><p class="page-desc">选左侧 Agent 后在这里对话、看它的原生界面或开终端，三种方式可随时切换。</p>
+            </div></div>
             <div class="chat-grid">
                 <details class="chat-side chips" open>
                     <summary class="chips-sum only-mob">Agent 列表</summary>
@@ -263,7 +284,7 @@
                         <div class="ebar-menu">
                             <b id="embedTitle"></b>
                             <span class="ebar-sp"></span>
-                            <button class="ebar-btn" onclick="embedRefresh()" title="重新加载内嵌界面"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+                            <button class="ebar-btn" onclick="embedRefresh()" title="刷新内嵌界面"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
                             <button class="ebar-btn" onclick="embedNewTab()" title="在新标签页打开"><svg class="i xs" aria-hidden="true"><use href="#i-arrow-up-right"/></svg>新窗口</button>
                             <!-- 09-25：菜单行内动作图标已 display:none、模式 tab 已停用，embed 与 term
                                  必须在这里互留出口，否则点进哪个就再也切不到另一个（可见性由 applyChatMode 管） -->
@@ -287,7 +308,7 @@
                             <span class="sess-row" id="termSessList"></span>
                             <span class="ebar-sp"></span>
                             <button class="ebar-btn" onclick="termNew()" title="新建终端会话"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新会话</button>
-                            <button class="ebar-btn" id="termToEvents" onclick="evToggle()" title="查看结构化事件流（不污染终端字节流）"><svg class="i xs" aria-hidden="true"><use href="#i-flow"/></svg>事件</button>
+                            <button class="ebar-btn" id="termToEvents" onclick="evToggle()" title="查看本会话的事件记录"><svg class="i xs" aria-hidden="true"><use href="#i-flow"/></svg>事件</button>
                             <button class="ebar-btn" id="termToEmbed" onclick="switchMode('embed')" title="改用内嵌的原生界面"><svg class="i xs" aria-hidden="true"><use href="#i-monitor"/></svg>原生界面</button></div>
                         <div class="term-body"><div id="termEl"></div>
                             <!-- 终端内查找（Ctrl/Cmd+F）。刻意用 absolute 浮层：不给 #termEl 的父层
@@ -331,20 +352,20 @@
                         <!-- 对话工具栏（参考 pi/qwenpaw：模型 + 工作目录 + 会话 + 工具） -->
                         <div class="bar" id="chatToolbar" style="gap:6px;padding:6px 10px;border-bottom:1px solid var(--border);flex-wrap:wrap">
                             <b id="chatEntName" class="ent-name" title="当前实体"></b>
-                            <select id="chatModel" style="max-width:220px" title="对话模型（网关 /v1/models 动态）">
+                            <select id="chatModel" class="mw220" title="对话模型（网关 /v1/models 动态）">
                                 <option value="">加载模型中…</option>
                             </select>
                             <button class="btn ghost sm" id="chatModelRefresh" title="重新拉取模型列表" onclick="loadChatModels(true)"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-                            <span style="display:inline-flex;align-items:center;gap:4px;border-left:1px solid var(--border);padding-left:8px;margin-left:4px">
+                            <span class="sep-group">
                                 <svg class="i xs" aria-hidden="true"><use href="#i-folder"/></svg>
-                                <select id="chatCwd" style="max-width:300px" title="工作目录（作为上下文注入所选 Agent）">
+                                <select id="chatCwd" class="mw300" title="工作目录（作为上下文注入所选 Agent）">
                                     <option value="">加载中…</option>
                                 </select>
                                 <button class="btn ghost sm" title="自定义路径" onclick="chatCwdCustom()"><svg class="i xs" aria-hidden="true"><use href="#i-pencil"/></svg></button>
                             </span>
-                            <span style="display:inline-flex;align-items:center;gap:4px;border-left:1px solid var(--border);padding-left:8px;margin-left:4px">
+                            <span class="sep-group">
                                 <svg class="i xs" aria-hidden="true"><use href="#i-layers"/></svg>
-                                <select id="chatSessList" style="max-width:180px" title="切换/管理会话">
+                                <select id="chatSessList" class="mw180" title="切换/管理会话">
                                     <option value="">当前会话</option>
                                 </select>
                                 <button class="btn ghost sm" title="新建会话" onclick="chatSessNew()"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
@@ -354,7 +375,7 @@
                                 <button class="btn ghost sm" title="导出本 agent 的会话（JSON，默认脱敏）" data-export="sessions"><svg class="i xs" aria-hidden="true"><use href="#i-share"/></svg></button>
                             </span>
                         </div>
-                        <div class="msgs" id="chatMsgs"><div class="hint" style="margin:auto">左侧选择一个 Agent</div></div>
+                        <div class="msgs" id="chatMsgs"><div class="hint" style="margin:auto">从左侧选择一个 Agent 开始对话</div></div>
                         <div class="composer">
                             <textarea id="chatInput" placeholder="消息…（Enter 发送，Shift+Enter 换行）" rows="1" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();chatSend()}"></textarea>
                             <button class="btn" id="chatSendBtn" onclick="chatSend()">发送</button>
@@ -371,27 +392,30 @@
              ② 面板改为 flex 满高、列表 flex:1 自适应——原 max-height:calc(100vh-320px)
              是拍脑袋常数，窄视口下页尾项目被推出屏外；③ 勾选框与文字紧贴（gap 0）。 -->
         <section class="page" id="page-localprojects">
-            <div class="panel" style="flex:1;min-height:0;display:flex;flex-direction:column;margin-bottom:0">
+            <div class="page-head compact"><div class="page-head-t">
+                <h2 class="page-title">本机项目</h2><p class="page-desc">本机全部项目都在这里。点选一个项目，再选 Agent，点「新建会话」就在该目录开终端。</p>
+            </div></div>
+            <div class="panel fill-col">
                 <div class="toolbar">
                     <input id="lpQ" type="search" placeholder="按名称 / 路径过滤…" aria-label="过滤项目" autocomplete="off" oninput="lpQDebounced()">
-                    <button class="btn sm ghost" onclick="loadLocalProjects(true)" title="重新扫描本机项目"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>重扫</button>
-                    <label style="display:inline-flex;align-items:center;gap:0;flex:none" title="隐藏的项目默认不显示，勾选后全部回列"><input type="checkbox" id="lpHidden" onchange="lpRenderList()">显示隐藏</label>
+                    <button class="btn sm ghost" onclick="loadLocalProjects(true)" title="重新扫描本机项目"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+                    <label class="chk-inline" title="隐藏的项目默认不显示，勾选后全部回列"><input type="checkbox" id="lpHidden" onchange="lpRenderList()">显示隐藏</label>
                     <span class="hint" id="lpHint"></span>
                 </div>
                 <!-- 选中动作条：先点列表里的一项，再选 agent，点新建会话即跳终端 -->
                 <div class="toolbar" id="lpActionBar">
                     <span class="hint"><svg class="i xs" aria-hidden="true"><use href="#i-folder"/></svg> 项目</span>
-                    <b id="lpSelName" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px">（点下方列表选择项目）</b>
-                    <span style="display:inline-flex;align-items:center;gap:4px;border-left:1px solid var(--border);padding-left:8px;margin-left:4px">
+                    <b id="lpSelName" class="truncate mw260" style="min-width:0">（点下方列表选择项目）</b>
+                    <span class="sep-group">
                         <svg class="i xs" aria-hidden="true"><use href="#i-cpu"/></svg>
                         <select id="lpAgent" title="选择要开会的 Agent"><option value="">（先选项目）</option></select>
                     </span>
                     <button class="btn sm" id="lpStartBtn" disabled onclick="lpStart()" title="在该项目目录拉起所选 Agent 的新终端会话"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新建会话</button>
                 </div>
-                <div class="tscroll" id="lpList" style="flex:1;min-height:0;overflow-y:auto">
-                    <div class="hint" style="padding:10px">加载中…</div>
+                <div class="tscroll scroll-fill" id="lpList">
+                    <div class="hint pad-note">加载中…</div>
                 </div>
-                <div class="hint" id="lpMeta" style="margin-top:6px;flex:none"></div>
+                <div class="hint mt6" id="lpMeta" style="flex:none"></div>
             </div>
         </section>
 
@@ -400,30 +424,33 @@
              v0.13.34：① opBar 面包屑不渲染（顶部标题+分割线全无）；② 面板 flex
              满高、列表 flex:1（页尾仓库不再被推出屏外）；③ 勾选框与文字紧贴。 -->
         <section class="page" id="page-github">
-            <div class="panel" style="flex:1;min-height:0;display:flex;flex-direction:column;margin-bottom:0">
+            <div class="page-head compact"><div class="page-head-t">
+                <h2 class="page-title">GitHub 项目</h2><p class="page-desc">你的 GitHub 仓库都在这里。点选仓库再选 Agent，点「新建会话」即可开工，本地没有的会先克隆。</p>
+            </div></div>
+            <div class="panel fill-col">
                 <div class="toolbar">
                     <input id="ghQ" type="search" placeholder="按名称 / 全名过滤…" aria-label="过滤仓库" autocomplete="off" oninput="ghQDebounced()">
-                    <label style="display:inline-flex;align-items:center;gap:0;flex:none" title="fork 默认隐藏——34 个 fork 多为别人的仓库">
+                    <label class="chk-inline" title="fork 默认隐藏——34 个 fork 多为别人的仓库">
                         <input type="checkbox" id="ghForks" onchange="ghRenderList()">显示 fork
                     </label>
-                    <label style="display:inline-flex;align-items:center;gap:0;flex:none" title="隐藏的仓库默认不显示，勾选后全部回列"><input type="checkbox" id="ghHidden" onchange="ghRenderList()">显示隐藏</label>
+                    <label class="chk-inline" title="隐藏的仓库默认不显示，勾选后全部回列"><input type="checkbox" id="ghHidden" onchange="ghRenderList()">显示隐藏</label>
                     <button class="btn sm ghost" onclick="loadGithubRepos(true)" title="重新拉取远端清单"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
                     <span class="hint" id="ghHint"></span>
                 </div>
                 <!-- 选中动作条：点远端仓库 → 选 agent → 新建会话（本地无则先克隆） -->
                 <div class="toolbar" id="ghActionBar">
                     <span class="hint"><svg class="i xs" aria-hidden="true"><use href="#i-globe"/></svg> 仓库</span>
-                    <b id="ghSelName" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px">（点下方列表选择仓库）</b>
-                    <span style="display:inline-flex;align-items:center;gap:4px;border-left:1px solid var(--border);padding-left:8px;margin-left:4px">
+                    <b id="ghSelName" class="truncate mw280" style="min-width:0">（点下方列表选择仓库）</b>
+                    <span class="sep-group">
                         <svg class="i xs" aria-hidden="true"><use href="#i-cpu"/></svg>
                         <select id="ghAgent" title="选择要开会的 Agent"><option value="">（先选仓库）</option></select>
                     </span>
                     <button class="btn sm" id="ghStartBtn" disabled onclick="ghStart()" title="本地没有则先克隆到工作目录，再在该目录拉起所选 Agent 的终端会话"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新建会话</button>
                 </div>
-                <div class="tscroll" id="ghList" style="flex:1;min-height:0;overflow-y:auto">
-                    <div class="hint" style="padding:10px">加载中…</div>
+                <div class="tscroll scroll-fill" id="ghList">
+                    <div class="hint pad-note">加载中…</div>
                 </div>
-                <div class="hint" id="ghMeta" style="margin-top:6px;flex:none"></div>
+                <div class="hint mt6" id="ghMeta" style="flex:none"></div>
             </div>
         </section>
 
@@ -440,7 +467,7 @@
                 <div class="toolbar">
                     <button class="btn sm ghost" onclick="loadResources(true)" title="重新采样所有进程资源"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
                     <input id="resSearch" type="search" placeholder="按 Agent、进程名或 PID 过滤…" aria-label="过滤资源列表" autocomplete="off">
-                    <select id="resSort" aria-label="排序方式" title="排序方式" style="max-width:150px">
+                    <select id="resSort" aria-label="排序方式" title="排序方式" class="mw150">
                         <option value="rss">按内存</option>
                         <option value="cpu">按 CPU</option>
                         <option value="name">按名称</option>
@@ -504,14 +531,14 @@
                         <div class="sp-r"><span class="hint" id="mxMatrixHint">每行一个 Agent：它自己的记忆、已归档条数、是否接通统一接口</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" id="mxMatrixApi" style="margin-bottom:8px">加载中…</div>
+                        <div class="hint mb8" id="mxMatrixApi">加载中…</div>
                         <div class="mx-matrix-wrap"><table class="mx-matrix" id="mxMatrixTable">
                             <thead><tr>
                                 <th>Agent</th><th>自有记忆</th><th>已归档（有效/已被取代）</th><th>最近写入</th><th>统一接口</th>
                             </tr></thead>
                             <tbody id="mxMatrixBody"><tr><td colspan="5" class="hint">加载中…</td></tr></tbody>
                         </table></div>
-                        <div class="hint" id="mxMatrixStats" style="margin-top:8px"></div>
+                        <div class="hint mt8" id="mxMatrixStats"></div>
                     </div>
                 </div>
 
@@ -532,7 +559,7 @@
                                   style="min-height:64px"
                                   onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();memManualSubmit();}"></textarea>
                         <div class="toolbar" style="margin-top:8px;margin-bottom:0">
-                            <select id="memManCat" aria-label="分类" style="max-width:150px">
+                            <select id="memManCat" aria-label="分类" class="mw150">
                                 <option value="fact">事实</option>
                                 <option value="decision">决策</option>
                                 <option value="constraint">约束</option>
@@ -541,7 +568,7 @@
                             <input id="memManNote" placeholder="为什么补这条（可选）" style="flex:1;min-width:160px">
                             <button class="btn sm" id="memManBtn" onclick="memManualSubmit(this)">提交</button>
                         </div>
-                        <div class="hint" style="margin-top:6px">提交后全部 Agent 立即可检索到；与已有记忆重复时会被拦下并说明原因。</div>
+                        <div class="hint mt6">提交后全部 Agent 立即可检索到；与已有记忆重复时会被拦下并说明原因。</div>
                     </div>
                 </div>
 
@@ -579,18 +606,18 @@
                     </div>
 
                     <!-- 联邦检索：本地 L1 + TDAI 权威库 + 外部源，RRF 融合。按需触发。 -->
-                    <div class="sp-bd" style="border-top:1px solid var(--divider)">
+                    <div class="sp-bd bt">
                         <div class="sp-sub">跨源检索</div>
-                        <div class="hint" id="memFedHint" style="margin-bottom:8px" title="本地记忆、TDAI 权威库与 9 个外部来源合并排序">一次检索全部记忆来源，结果合并排序</div>
+                        <div class="hint mb8" id="memFedHint" title="本地记忆、TDAI 权威库与 9 个外部来源合并排序">一次检索全部记忆来源，结果合并排序</div>
                         <div class="toolbar">
                             <input id="memFedQ" placeholder="输入关键词，如：端口、备份、网关…" onkeydown="if(event.key==='Enter')memFedSearch()">
                             <button class="btn sm" onclick="memFedSearch()">检索</button>
                         </div>
                         <div class="toolbar">
-                            <span class="sp-sub" style="margin:0">检索源</span>
+                            <span class="sp-sub m0">检索源</span>
                             <select id="memFedSrcs" multiple size="8" title="检索源（多选）" style="min-width:150px">
                                 <option value="local" selected>本地 L1</option>
-                                <option value="tdai" selected>TDAI L1</option>
+                                <option value="tdai" selected>长期记忆</option>
                                 <option value="claude_mem" selected>claude-mem</option>
                                 <!-- v0.13.220 接入 magpie 长期记忆（第 8 路），此前只进后端没进这个下拉
                                      ⇒ 用户选不到；test_center_ui_l0 的两条断言就是钉这个的 -->
@@ -617,10 +644,10 @@
                     <div class="sp-bd box"><div id="memFedResults" class="sp-list">输入关键词开始检索</div></div>
 
                     <!-- 注入上下文包：Agent 每次开局真正收到的内容，排障时看这个。 -->
-                    <div class="sp-bd" style="border-top:1px solid var(--divider)">
+                    <div class="sp-bd bt">
                         <div class="sp-sub">Agent 开局上下文预览</div>
-                        <div class="hint" style="margin-bottom:8px">Agent 每次开局实际收到的记忆内容，排障时看这里</div>
-                        <div class="toolbar" style="margin-bottom:8px">
+                        <div class="hint mb8">Agent 每次开局实际收到的记忆内容，排障时看这里</div>
+                        <div class="toolbar mb8">
                             <button class="btn ghost sm" onclick="memCtxPreview()">刷新</button>
                         </div>
                         <pre class="code mx-ctx" id="ctxBody">展开本区后自动加载…</pre>
@@ -648,13 +675,13 @@
                              L1 已判「被 TDAI 取代仅存档案」，ARCH 是 agent 提交 + 手动补齐的在役层。
                              列表口径与 L1 对齐（total/truncated 分开，截断不静默）。 -->
                         <div class="sp-sub">统一归档 · ARCH</div>
-                        <div class="hint" style="margin-bottom:8px">agent 经统一接口提交 + 手动补齐的记忆（质量门去重后）。
+                        <div class="hint mb8">agent 经统一接口提交 + 手动补齐的记忆（质量门去重后）。
                         跨全部来源检索请用上方「跨源检索」，这里只浏览本层。</div>
                         <div class="toolbar">
-                            <select id="memArchAgent" onchange="memArchList()" aria-label="按提交方过滤" style="max-width:150px">
+                            <select id="memArchAgent" onchange="memArchList()" aria-label="按提交方过滤" class="mw150">
                                 <option value="">全部提交方</option>
                             </select>
-                            <select id="memArchCat" onchange="memArchList()" aria-label="按分类过滤" style="max-width:130px">
+                            <select id="memArchCat" onchange="memArchList()" aria-label="按分类过滤" class="mw130">
                                 <option value="">全部分类</option>
                                 <option value="fact">fact · 事实</option>
                                 <option value="decision">decision · 决策</option>
@@ -665,7 +692,7 @@
                                 <svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
                         </div>
                         <div class="hint" id="memArchHint" style="margin:2px 0 6px">展开后加载…</div>
-                        <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)">
+                        <div class="sp-bd box flush tscroll bt">
                             <div class="sp-list" id="memArchList"></div>
                         </div>
                         <div class="mx-stale" id="mxStale">展开后读取本机旧层实测口径…</div>
@@ -673,16 +700,16 @@
                             <!-- L1：唯一可增删改的一层。搜索是**本层过滤**，不是联邦检索 -->
                             <div class="sp-cell">
                                 <div class="sp-sub">L1 · 本地便签</div>
-                                <div class="hint" style="margin-bottom:8px">hub 自有 SQLite 的手写便签。全局检索请用上方
+                                <div class="hint mb8">hub 自有 SQLite 的手写便签。全局检索请用上方
                                 「跨源检索」，这里只过滤本层。</div>
                                 <div class="toolbar">
                                     <input id="memQ" placeholder="在 L1 便签内过滤…" aria-label="过滤 L1 便签"
                                            oninput="memQDebounced()" onkeydown="if(event.key==='Enter')loadMemories()">
-                                    <select id="memSort" onchange="loadMemories()" aria-label="排序" style="max-width:110px">
+                                    <select id="memSort" onchange="loadMemories()" aria-label="排序" class="mw110">
                                         <option value="recent">最近写入</option>
                                         <option value="cat">按分类</option>
                                     </select>
-                                    <select id="memCat" onchange="loadMemories()" aria-label="按分类过滤" style="max-width:120px">
+                                    <select id="memCat" onchange="loadMemories()" aria-label="按分类过滤" class="mw120">
                                         <option value="">全部分类</option>
                                         <option value="fact">fact · 事实</option>
                                         <option value="decision">decision · 决策</option>
@@ -693,16 +720,16 @@
                                         <svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
                                 </div>
                                 <div class="hint" id="memListHint" style="margin:2px 0 6px">展开后加载…</div>
-                                <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)">
+                                <div class="sp-bd box flush tscroll bt">
                                     <div class="sp-list" id="memList"></div>
                                 </div>
-                                <div class="toolbar" style="margin-top:10px">
+                                <div class="toolbar mt10">
                                     <textarea id="memNew" class="doc" style="min-height:56px" aria-label="新增便签正文"
                                               placeholder="新增一条便签（Ctrl+Enter 提交）…"
                                               onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();addMemory();}"></textarea>
                                 </div>
-                                <div class="toolbar" style="margin-top:6px">
-                                    <select id="memNewCat" aria-label="新便签分类" style="max-width:120px">
+                                <div class="toolbar mt6">
+                                    <select id="memNewCat" aria-label="新便签分类" class="mw120">
                                         <option value="fact">fact · 事实</option>
                                         <option value="decision">decision · 决策</option>
                                         <option value="constraint">constraint · 约束</option>
@@ -715,7 +742,7 @@
                             <!-- L2：content 由 L1 压缩而来（只读），manual 独立保存、重建不覆盖 -->
                             <div class="sp-cell">
                                 <div class="sp-sub">L2 · 近 30 天工作记忆</div>
-                                <div class="hint" id="l2Status" style="margin-bottom:6px">未加载</div>
+                                <div class="hint mb6" id="l2Status">未加载</div>
                                 <textarea class="doc" id="l2content" readonly placeholder="（尚无生成内容）"></textarea>
                                 <div class="hint" style="margin:6px 0">手写补充 manual（自动重建不覆盖）：</div>
                                 <textarea class="doc" id="l2manual" style="min-height:80px" oninput="mxDocDirty('l2')"></textarea>
@@ -728,7 +755,7 @@
                             <!-- L3：人工确认制 —— 自动流程永不写这里 -->
                             <div class="sp-cell">
                                 <div class="sp-sub">L3 · 长期 Profile</div>
-                                <div class="hint" id="l3Status" style="margin-bottom:6px">未加载</div>
+                                <div class="hint mb6" id="l3Status">未加载</div>
                                 <textarea class="doc" id="l3content" placeholder="人工确认后写入的稳定长期偏好（草稿→确认制）"
                                           oninput="mxDocDirty('l3')"></textarea>
                                 <div class="hint" style="margin:6px 0">手写补充 manual：</div>
@@ -937,7 +964,7 @@
                         </div>
                         <div class="cb-view" data-cpanel="stats" role="tabpanel">
                             <div class="cb-tools">
-                                <select id="statsDays" style="max-width:130px">
+                                <select id="statsDays" class="mw130">
                                     <option value="7">近 7 天</option>
                                     <option value="30" selected>近 30 天</option>
                                     <option value="0">全部</option>
@@ -966,30 +993,33 @@
              第三行「白名单…+创建」贴着左缘），现在按 目标 / cron 与类型 / 载荷 分两行；
              ② 列表卡补「操作」表头（原为空 <th>）。 -->
         <section class="page sys" id="page-jobs">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">定时任务</h2><p class="page-desc">让命令、Agent 提示词或网址按计划自动运行。填好名称与时间规则点「创建」，下方清单可启停、立即执行或删除。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>新建定时任务</h3>
-                        <div class="sp-r"><span class="hint">本地时区 5 段 cron · shell 类走白名单</span></div>
+                        <div class="sp-r"><span class="hint" title="时间按本机时区，5 段 cron 格式；shell 类命令只允许白名单内的">按本机时间运行</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="jobName" placeholder="任务名" style="max-width:180px">
-                            <input id="jobCron" placeholder="*/5 9-18 * * 1-5" style="max-width:180px">
-                            <select id="jobKind" onchange="jobKindChange()" style="max-width:150px"><option value="shell">shell</option><option value="agent_prompt">agent_prompt</option><option value="http">http</option></select>
-                            <select id="jobAgent" style="max-width:170px"></select>
+                            <input id="jobName" placeholder="任务名" class="mw180">
+                            <input id="jobCron" placeholder="*/5 9-18 * * 1-5" class="mw180">
+                            <select id="jobKind" onchange="jobKindChange()" class="mw150"><option value="shell">shell</option><option value="agent_prompt">agent_prompt</option><option value="http">http</option></select>
+                            <select id="jobAgent" class="mw170"></select>
                         </div>
                         <div class="toolbar">
-                            <input id="jobPayload" placeholder="命令 / Prompt 文本 / URL" style="flex:1">
+                            <input id="jobPayload" placeholder="要执行的命令、提示词或网址" class="fx1">
                             <span class="hint" id="jobAllow"></span>
-                            <button class="btn" onclick="createJob()">创建</button>
+                            <button class="btn" onclick="createJob()">新建任务</button>
                         </div>
                     </div>
                 </div>
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>任务清单</h3>
-                        <div class="sp-r"><span class="hint">启用 / 停用 · 立即执行 · 删除</span></div>
+                        <div class="sp-r"><span class="hint">每条任务可启停、立即执行或删除</span></div>
                     </div>
                     <div class="sp-bd box flush tscroll">
                         <table><thead><tr><th>名称</th><th>cron</th><th>类型</th><th>启用</th><th>最近执行</th><th>状态</th><th>结果</th><th>操作</th></tr></thead>
@@ -1002,24 +1032,27 @@
         <!-- 应用（CLI Apps）· 2026-11-25：后端是 vendored 的 nanobot/apps 模块（字节级），
              本页只做列表与按钮；装/卸/跑都会真的改全机环境 ⇒ 每个动作都弹确认。 -->
         <section class="page sys" id="page-apps">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">应用</h2><p class="page-desc">安装和运行命令行应用。点「刷新目录」看最新清单，装好后可直接运行，结果显示在下方输出区。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>应用（CLI Apps）</h3>
+                        <h3>应用目录</h3>
                         <div class="sp-r"><span class="hint" id="appsHint">未加载</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="appsQ" placeholder="搜应用名 / 描述" style="max-width:240px"
+                            <input id="appsQ" placeholder="按名称或说明过滤…" class="mw240"
                                    oninput="appsRender(null)">
                             <button class="btn ghost" data-appact="refresh">刷新目录</button>
                             <button class="btn ghost" id="appsOnlyBtn" data-appact="only">只看已装</button>
                             <button class="btn ghost" data-appact="bridge"
-                                    title="把已装应用的技能软链进 skills/，修「装了但 agent 找不到」">重扫技能桥</button>
+                                    title="把已装应用的技能链接到技能目录，修「装了但 Agent 找不到」">刷新技能链接</button>
                         </div>
                         <div class="toolbar">
-                            <input id="appsArgs" placeholder="运行参数（空格分隔，如 --json search foo）" style="flex:1">
-                            <span class="hint">运行走已装应用；工作目录锁在工作区内</span>
+                            <input id="appsArgs" placeholder="运行参数（空格分隔，如 --json search foo）" class="fx1">
+                            <span class="hint">运行已安装的应用，工作目录固定在工作区内</span>
                         </div>
                     </div>
                     <div class="sp-bd box flush tscroll">
@@ -1029,7 +1062,7 @@
                 </div>
                 <div class="sp-card" id="appsOutCard">
                     <div class="sp-hd"><h3>输出</h3>
-                        <div class="sp-r"><span class="hint">安装/运行的真实回执，失败也在这里</span></div></div>
+                        <div class="sp-r"><span class="hint">安装与运行的结果，失败原因也在这里</span></div></div>
                     <div class="sp-bd box flush tscroll">
                         <pre id="appsOut" class="hint" style="display:none;white-space:pre-wrap;padding:10px;margin:0"></pre>
                     </div>
@@ -1046,29 +1079,32 @@
              五个 tab 各回答一个问题：概览=成不成立、测绘=长什么样、精读=契约是什么、
              对标=差在哪、落地=下一步怎么验收。 -->
         <section class="page sys" id="page-borrow">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">借鉴台</h2><p class="page-desc">评估一个外部项目值不值得借鉴：填入目标后点「开始评估」，右侧依次给出测绘、精读、对标与落地方案。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-grid">
                     <div class="sp-col">
                         <div class="sp-card">
                             <div class="sp-hd">
                                 <h3>新建借鉴评估</h3>
-                                <div class="sp-r"><span class="hint">只读 · 不克隆 · 不改代码</span></div>
+                                <div class="sp-r"><span class="hint" title="评估只读取目标项目，不克隆、不修改任何代码">只读评估，不动目标代码</span></div>
                             </div>
                             <div class="sp-tools">
                                 <div class="toolbar">
                                     <span class="hint">引擎</span>
                                     <div class="picks" id="bwEnginePicks"></div>
                                 </div>
-                                <div class="hint" id="bwEngineHint" style="margin:-6px 0 10px">加载引擎能力…</div>
+                                <div class="hint mb10" id="bwEngineHint" style="margin-top:-6px">加载中…</div>
                                 <div class="toolbar">
-                                    <textarea id="bwTargets" rows="3" style="flex:1;font-family:var(--font-mono);resize:none"></textarea>
+                                    <textarea id="bwTargets" rows="3" class="mono-area" placeholder="每行一个目标：仓库地址或本机路径"></textarea>
                                 </div>
                                 <div class="toolbar" id="bwImportWrap" style="display:none">
-                                    <textarea id="bwImport" rows="3" style="flex:1;font-family:var(--font-mono);resize:none"
+                                    <textarea id="bwImport" rows="3" class="mono-area"
                                               placeholder="粘贴 Claude Explore / Artifacts 作品页 HTML 或说明文本（无公开 API，只能导入）"></textarea>
                                 </div>
                                 <div class="toolbar">
-                                    <input id="bwNote" placeholder="备注：想借鉴它的哪一块？（可选）" style="flex:1">
+                                    <input id="bwNote" placeholder="备注：想借鉴它的哪一块？（可选）" class="fx1">
                                 </div>
                                 <div class="toolbar">
                                     <button class="btn" data-bact="submit">开始评估</button>
@@ -1076,7 +1112,7 @@
                                     <span class="hint" id="bwTargetCount">0 个目标</span>
                                 </div>
                             </div>
-                            <div class="sp-note">提交后自动跑完 测绘 → 精读 → 对标 → 落地；每阶段完成即落库，右侧可边跑边看。</div>
+                            <div class="sp-note">提交后自动依次完成测绘、精读、对标、落地四个阶段，右侧可边跑边看。</div>
                         </div>
 
                         <div class="sp-card">
@@ -1101,12 +1137,12 @@
                             </div>
                             <div class="sp-tools">
                                 <div class="picks" id="bwTabPicks"></div>
-                                <div class="picks" id="bwTargetPicks" style="margin-top:6px"></div>
+                                <div class="picks mt6" id="bwTargetPicks"></div>
                             </div>
                             <div class="sp-bd box tscroll" id="bwView">
                                 <div class="sk-empty">从左侧选一条任务，或先新建一次评估。</div>
                             </div>
-                            <div class="sp-note">只读声明：分析不修改任何目标项目；引用结论前请回原文复核（卡片带 as-of 时间）。</div>
+                            <div class="sp-note">分析不会修改目标项目；引用结论前请回原文复核，卡片上标有数据时间。</div>
                         </div>
                     </div>
                 </div>
@@ -1119,6 +1155,9 @@
              网关账 = magpie usage --csv（逐调用 in+out），仅在「对账」与 KPI 并列比较。
              两源记录重叠、禁止相加；三张明细视图恒用主账同源拆分，未接入如实空态。 -->
         <section class="page sys" id="page-tokenmon">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">Token 监控</h2><p class="page-desc">看各 Agent 的 Token 用量与成本。左侧确认数据来源，右侧按工具或模型拆分查看，点表头可排序。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-grid">
                     <div class="sp-col">
@@ -1129,7 +1168,7 @@
                             </div>
                             <div class="sp-tools">
                                 <div class="toolbar">
-                                    <button class="btn sm ghost" data-tmact="refresh" title="重新读取导出文件与 Hub">刷新</button>
+                                    <button class="btn sm ghost" data-tmact="refresh" title="刷新用量数据">刷新</button>
                                 </div>
                             </div>
                             <div class="sp-bd box" id="tmSources">
@@ -1139,7 +1178,7 @@
                         <div class="sp-card">
                             <div class="sp-hd">
                                 <h3>用量总览</h3>
-                                <div class="sp-r"><span class="hint">tokens · 成本 USD</span></div>
+                                <div class="sp-r"><span class="hint">用量与成本（美元）</span></div>
                             </div>
                             <div class="sp-bd box" id="tmKpis">
                                 <div class="sk-empty">加载中…</div>
@@ -1160,7 +1199,7 @@
                             <div class="sp-bd box tscroll" id="tmView">
                                 <div class="sk-empty">加载中…</div>
                             </div>
-                            <div class="sp-note">份额以主账总量为分母；CLI×模型 / 工具 / 模型为同源拆分，不相加。点表头可切升降序。</div>
+                            <div class="sp-note">份额按总量计算；不同拆分视图是同一份数据的不同看法，不要相加。点表头切换升降序。</div>
                         </div>
                     </div>
                 </div>
@@ -1180,6 +1219,9 @@
         <!-- 2026-11-20 用户令：magpie 统一页删除（与网关 magpie 卡 panel 重复）。
              同类项：网关卡已带 :3430/?k=… 面板，「打开面板/嵌入」等价。 -->
         <section class="page sys" id="page-mcp">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">MCP 服务器</h2><p class="page-desc">管理 MCP 工具服务器：添加目录源、检索并安装服务器，装好后全部 Agent 都能调用这些工具。</p>
+            </div></div>
             <div class="sp">
                 <!-- PT-20261110-01 · ① 源：可增删的 MCP 服务器目录 URL。
                      全部按钮走 data-mcp-act + 事件委托（禁 inline onclick，
@@ -1187,59 +1229,59 @@
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>MCP 服务器源</h3>
-                        <div class="sp-r"><span class="hint">官方 Registry / 子注册表 / 单个 server.json URL；凭据值不落库</span></div>
+                        <div class="sp-r"><span class="hint" title="可添加官方目录、子目录或单个 server.json 地址；凭据只在调用时注入，不保存">添加服务器目录的来源</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="msrcLabel" placeholder="源名称，如 官方 Registry" style="max-width:180px">
-                            <select id="msrcKind" style="max-width:170px">
+                            <input id="msrcLabel" placeholder="源名称，如 官方 Registry" class="mw180">
+                            <select id="msrcKind" class="mw170">
                                 <option value="official_registry">官方 Registry</option>
                                 <option value="subregistry">子注册表</option>
                                 <option value="manual_url">单个 server.json</option>
                             </select>
-                            <input id="msrcUrl" placeholder="https://…/v0.1/servers" style="flex:1">
+                            <input id="msrcUrl" placeholder="https://…/v0.1/servers" class="fx1">
                             <button class="btn sm" type="button" data-mcp-act="src-add">添加源</button>
                             <button class="btn ghost sm" type="button" data-mcp-act="src-sync-all">同步全部</button>
                         </div>
                     </div>
-                    <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)">
+                    <div class="sp-bd box flush tscroll bt">
                         <div id="msrcList" class="sp-list hint">加载中…</div>
                     </div>
                 </div>
                 <!-- ② 目录：源里搜到的服务器缓存卡；「安装」直接落 mcp_servers -->
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>源内目录 · 可安装服务器</h3>
-                        <div class="sp-r"><span class="hint">只列 active + 最新版本；<code>需凭据</code> 表示调用时要注入，值不落库</span></div>
+                        <h3>可安装服务器</h3>
+                        <div class="sp-r"><span class="hint">只列可用且为最新版本的服务器，标「需凭据」的安装后需填密钥</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="mcatQ" placeholder="按任务/关键词检索，如 地图、filesystem" style="flex:1">
+                            <input id="mcatQ" placeholder="按任务/关键词检索，如 地图、filesystem" class="fx1">
                             <button class="btn sm" type="button" data-mcp-act="cat-search">检索</button>
                             <button class="btn ghost sm" type="button" data-mcp-act="cat-list">全部</button>
                         </div>
                     </div>
-                    <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)">
+                    <div class="sp-bd box flush tscroll bt">
                         <div id="mcatList" class="sp-list hint">加载中…</div>
                     </div>
                 </div>
                 <!-- ③ 一键编排：discover → install → select → call，默认 plan(dry) -->
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>按任务发现 · 一键运行</h3>
-                        <div class="sp-r"><span class="hint">默认 plan = 只读 dry；exec 才真跑。结构化参数由你给，不经 LLM 猜</span></div>
+                        <h3>按任务找工具</h3>
+                        <div class="sp-r"><span class="hint" title="plan 只预览不执行，exec 才真正运行；参数由你填写，不由模型猜测">先预览，确认后再真正运行</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="mrunTask" placeholder="任务描述，如 需要地图功能帮我查路线" style="flex:1">
-                            <input id="mrunAgent" placeholder="agent_id" value="manager" style="max-width:130px">
-                            <select id="mrunMode" style="max-width:110px"><option value="plan">plan (dry)</option><option value="exec">exec</option></select>
+                            <input id="mrunTask" placeholder="任务描述，如 需要地图功能帮我查路线" class="fx1">
+                            <input id="mrunAgent" placeholder="Agent 名称" value="manager" class="mw130">
+                            <select id="mrunMode" class="mw110"><option value="plan">plan (dry)</option><option value="exec">exec</option></select>
                             <label class="set-check"><input type="checkbox" id="mrunAuto"> 自动安装</label>
                             <button class="btn sm" type="button" data-mcp-act="run">运行</button>
                         </div>
                         <div class="toolbar">
-                            <input id="mrunArgs" placeholder='call_args JSON，如 {"city":"杭州"}' style="flex:1">
-                            <input id="mrunEnv" placeholder='call_env JSON（凭据，仅本次内存）' style="flex:1">
+                            <input id="mrunArgs" placeholder='call_args JSON，如 {"city":"杭州"}' class="fx1">
+                            <input id="mrunEnv" placeholder='call_env JSON（凭据，仅本次内存）' class="fx1">
                         </div>
                     </div>
                     <div class="sp-bd"><pre class="code" id="mrunOut" style="display:none;margin:0"></pre></div>
@@ -1247,39 +1289,39 @@
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>注册 MCP Server</h3>
-                        <div class="sp-r"><span class="hint">stdio 命令 / http URL；聚合后供全部 Agent 与指挥官调用</span></div>
+                        <div class="sp-r"><span class="hint">手动添加一个服务器，注册后全部 Agent 都能调用</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="mcName" placeholder="名称" style="max-width:140px">
-                            <select id="mcTransport" style="max-width:110px"><option value="stdio">stdio</option><option value="http">http</option></select>
+                            <input id="mcName" placeholder="名称" class="mw140">
+                            <select id="mcTransport" class="mw110"><option value="stdio">stdio</option><option value="http">http</option></select>
                             <input id="mcCmd" placeholder="command，如 /fs/1000/ftp/技术文档/agenthub/venv/bin/python3">
-                            <input id="mcArgs" placeholder="args（空格分隔）或 http URL" style="flex:1">
+                            <input id="mcArgs" placeholder="args（空格分隔）或 http URL" class="fx1">
                         </div>
                         <div class="toolbar">
-                            <button class="btn ghost sm" onclick="probeServer()">探测工具（不落库）</button>
+                            <button class="btn ghost sm" onclick="probeServer()">先测试连接</button>
                             <button class="btn sm" onclick="addServer()">注册</button>
-                            <button class="btn ghost sm" onclick="loadMcp()">刷新聚合</button>
+                            <button class="btn ghost sm" onclick="loadMcp()">刷新</button>
                         </div>
                     </div>
                     <div class="sp-bd"><pre class="code" id="mcProbe" style="display:none;margin:0"></pre></div>
                 </div>
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>Servers 与聚合工具</h3>
-                        <div class="sp-r"><span class="hint">聚合工具缓存 60s · 点工具名选中后可在右侧试调用 · 职责边界：hub 管进程内调用/ACL，magpie 管向 agent 分发</span></div>
+                        <h3>已注册服务器与工具</h3>
+                        <div class="sp-r"><span class="hint">点工具名选中后可在右侧试调用</span></div>
                     </div>
                     <div class="sp-bd">
                         <div class="sp-grid">
                             <div class="sp-col">
-                                <div class="sp-sub">已注册 Servers</div>
-                                <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)"><div id="mcServers" class="hint">加载中…</div></div>
+                                <div class="sp-sub">服务器</div>
+                                <div class="sp-bd box flush tscroll bt"><div id="mcServers" class="hint">加载中…</div></div>
                             </div>
                             <div class="sp-col">
-                                <div class="sp-sub">聚合工具</div>
-                                <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)"><div id="mcTools" class="sp-list">加载中…</div></div>
-                                <div class="toolbar" style="margin-top:10px;margin-bottom:0">
-                                    <input id="mcCallArgs" placeholder='{"text":"hi"}' style="flex:1">
+                                <div class="sp-sub">工具</div>
+                                <div class="sp-bd box flush tscroll bt"><div id="mcTools" class="sp-list">加载中…</div></div>
+                                <div class="toolbar mt10" style="margin-bottom:0">
+                                    <input id="mcCallArgs" placeholder='{"text":"hi"}' class="fx1">
                                     <button class="btn sm" onclick="callToolSel()">测试调用选中工具</button>
                                 </div>
                                 <pre class="code" id="mcCallOut" style="display:none"></pre>
@@ -1290,24 +1332,24 @@
                 <!-- P1-2：magpie library 的 MCP 分发面（只读展示，重名标 in_hub；不在 hub 写 magpie） -->
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>magpie Library · MCP 分发（只读）</h3>
-                        <div class="sp-r"><span class="hint">magpie 是 agent MCP 分发权威（library.json + MCP router）；与上方 hub 注册表同名属两个执行面，不互相覆盖</span></div>
+                        <h3>magpie 分发的工具（只读）</h3>
+                        <div class="sp-r"><span class="hint">这是 magpie 分发给 Agent 的一份，与上方手动注册的互不影响</span></div>
                     </div>
-                    <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)">
+                    <div class="sp-bd box flush tscroll bt">
                         <div id="mcMagpieLib" class="hint">加载中…</div>
                     </div>
                 </div>
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>工具调用 ACL</h3>
-                        <div class="sp-r"><span class="hint">deny 优先、与插入顺序无关；<code>*</code> 通配行对所有 agent 生效；零规则行才默认放行</span></div>
+                        <h3>工具调用权限</h3>
+                        <div class="sp-r"><span class="hint" title="deny 优先于 allow，与添加顺序无关；* 表示全部 Agent；没有任何规则时默认放行">决定哪个 Agent 能调用哪些工具</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <input id="aclAgent" placeholder="agent_id（manager / jcode / *）" style="max-width:190px">
-                            <input id="aclPattern" placeholder="工具模式，如 read_* 或 *" style="max-width:170px">
-                            <input id="aclServer" placeholder="server 名/id（可空=任意）" style="max-width:190px">
-                            <select id="aclAllow" style="max-width:110px"><option value="1">allow</option><option value="0">deny</option></select>
+                            <input id="aclAgent" placeholder="Agent 名称（* = 全部）" class="mw190">
+                            <input id="aclPattern" placeholder="工具模式，如 read_* 或 *" class="mw170">
+                            <input id="aclServer" placeholder="服务器名（可空 = 任意）" class="mw190">
+                            <select id="aclAllow" class="mw110"><option value="1">允许</option><option value="0">拒绝</option></select>
                             <button class="btn sm" onclick="addAcl()">新增规则</button>
                             <button class="btn ghost sm" onclick="loadAcl()">刷新</button>
                         </div>
@@ -1321,11 +1363,14 @@
              v0.13.40 之前表体是 .panel(padding:0;overflow-x:auto)，表格与卡片圆角
              各画一条边；现在 flush 卡体让表线只由表格自己画，表头 sticky 顶住。 -->
         <section class="page sys" id="page-ports">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">监听端口</h2><p class="page-desc">本机正在监听的端口一览，并标出属于哪个 Agent。输入关键词可过滤端口、进程或地址。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>监听端口</h3>
-                        <div class="sp-r"><span class="hint">TCP/UDP 监听器 · 与本机 Agent 关联</span></div>
+                        <div class="sp-r"><span class="hint">只读查看，不在此启停进程</span></div>
                     </div>
                     <div class="sp-tools">
                         <div class="toolbar">
@@ -1336,7 +1381,7 @@
                         <table><thead><tr><th>协议</th><th>端口</th><th>地址</th><th>PID</th><th>进程</th><th>Agent</th></tr></thead>
                         <tbody id="portsBody"></tbody></table>
                     </div>
-                    <div class="sp-note">只读——本机进程由 systemd / 守护方管理，hub 不提供 kill（与上游桌面版的有意差异）。</div>
+                    <div class="sp-note">进程的启停由系统服务管理，这里只查看，不提供结束进程的操作。</div>
                 </div>
             </div>
         </section>
@@ -1397,8 +1442,8 @@
                                 <input id="skillQ" placeholder="按名称 / 描述过滤…" oninput="skillQDebounced()" style="max-width:260px">
                                 <button class="btn ghost sm sk-clear" id="skillQClear" hidden
                                         onclick="clearSkillFilter()" aria-label="清空过滤">清空</button>
-                                <select id="skillRoute" onchange="renderSkillList()" style="max-width:190px"><option value="">全部发现点</option></select>
-                                <select id="skillSort" onchange="renderSkillList()" style="max-width:130px" title="排序方式">
+                                <select id="skillRoute" onchange="renderSkillList()" class="mw190"><option value="">全部发现点</option></select>
+                                <select id="skillSort" onchange="renderSkillList()" class="mw130" title="排序方式">
                                     <option value="">默认排序</option>
                                     <option value="calls">调用最多</option>
                                     <option value="idle">闲置最久</option>
@@ -1424,7 +1469,7 @@
                             <div class="toolbar">
                                 <input id="invName" placeholder="按技能名过滤…" style="max-width:200px" oninput="renderSkillInvocations()">
                                 <input id="invCaller" placeholder="按调用方过滤…" style="max-width:160px" oninput="renderSkillInvocations()">
-                                <select id="invDays" onchange="loadSkillInvocations()" style="max-width:130px" title="统计窗口">
+                                <select id="invDays" onchange="loadSkillInvocations()" class="mw130" title="统计窗口">
                                     <option value="7">近 7 天</option>
                                     <option value="30">近 30 天</option>
                                     <option value="90">近 90 天</option>
@@ -1445,8 +1490,8 @@
                         <div class="sp-tools">
                             <div class="toolbar">
                                 <input id="storeQ" placeholder="检索技能，如 pdf、翻译、calendar…"
-                                       style="max-width:300px" onkeydown="if(event.key==='Enter'){event.preventDefault();searchStore();}">
-                                <select id="storeRoute" style="max-width:190px" title="安装到哪个发现点"></select>
+                                       class="mw300" onkeydown="if(event.key==='Enter'){event.preventDefault();searchStore();}">
+                                <select id="storeRoute" class="mw190" title="安装到哪个发现点"></select>
                                 <button class="btn sm" id="storeSearchBtn" onclick="searchStore()">检索</button>
                                 <span class="hint sk-cnt" id="storeCount"></span>
                             </div>
@@ -1516,7 +1561,7 @@
                                        title="在 GitHub 代码里搜该字符串，命中它的仓额外加分（用于按依赖/API 找同类实现）"
                                        onkeydown="if(event.key==='Enter'){event.preventDefault();submitRefScout();}">
                                 <input id="refLang" list="refLangList" placeholder="语言（可空）"
-                                       style="max-width:120px"
+                                       class="mw120"
                                        title="填了就按该语言加权（不影响查询召回，只抬同语言仓的排序）。实测 cron 模块填 python 后 apscheduler #14→#4"
                                        onkeydown="if(event.key==='Enter'){event.preventDefault();submitRefScout();}">
                                 <datalist id="refLangList">
@@ -1534,15 +1579,15 @@
                                  过滤/打分/闸门，但**不吃** stars:>=N 与 fork:false —— 自有仓常为
                                  0 star 或 fork，星标里也多的是小仓，这两个限定会让它们永远进不了池。 -->
                             <div class="toolbar" style="margin:2px 0 0">
-                                <span class="sp-sub" style="margin:0">来源</span>
+                                <span class="sp-sub m0">来源</span>
                                 <span id="refSources" style="display:inline-flex;gap:6px;flex-wrap:wrap">加载中…</span>
-                                <select id="refSrcKind" title="来源类型" style="max-width:120px">
+                                <select id="refSrcKind" title="来源类型" class="mw120">
                                     <option value="owner">账号 / 组织</option>
                                     <option value="repo">单个仓库</option>
                                     <option value="starred">星标列表</option>
                                 </select>
                                 <input id="refSrcInput" placeholder="账号 / 组织 / owner/repo"
-                                       style="max-width:220px"
+                                       class="mw220"
                                        onkeydown="if(event.key==='Enter'){event.preventDefault();addRefSource();}">
                                 <button class="btn ghost sm" onclick="addRefSource()">添加来源</button>
                                 <span class="hint" id="refSrcHint"></span>
@@ -1558,7 +1603,7 @@
                              1440×900 视口只剩 6px 露头 ⇒ 用户看到的就是「点了没反应」（真渲染实测）。
                              放前面 + max-height 滚动，点开就在眼前；JS 侧另配 scrollIntoView 兜底。 -->
                         <div class="sp-bd box" id="refDetailBox" style="display:none;margin-bottom:12px">
-                            <div class="toolbar" style="margin-bottom:8px">
+                            <div class="toolbar mb8">
                                 <span class="hint" id="refDetailTitle"></span>
                                 <button class="btn ghost sm" data-ref-act="close">收起</button>
                             </div>
@@ -1577,7 +1622,7 @@
                         <div class="sp-grid">
                             <div class="sp-cell">
                                 <div class="sp-sub">安装到其它发现点</div>
-                                <div class="hint" style="margin-bottom:10px">把一个技能软链到其它 CLI 的发现点（claude / codex / workbuddy 等）：
+                                <div class="hint mb10">把一个技能软链到其它 CLI 的发现点（claude / codex / workbuddy 等）：
                                 同源唯一副本、不复制文件，重复安装是幂等 no-op。</div>
                                 <div class="toolbar">
                                     <select id="instName" style="min-width:180px" title="要安装的技能"></select>
@@ -1586,7 +1631,7 @@
                                     <button class="btn sm" onclick="skillInstall()">安装</button>
                                 </div>
                                 <div class="toolbar">
-                                    <span class="sp-sub" style="margin:0">目标发现点</span>
+                                    <span class="sp-sub m0">目标发现点</span>
                                     <select id="instTo" multiple size="4" title="目标发现点（可多选）" style="min-width:150px"></select>
                                 </div>
                                 <div class="hint tscroll" id="skillBudgetHint"></div>
@@ -1601,7 +1646,7 @@
                                     <span class="hint">max_tokens（清单预算；注入走 /relevant，不受此限）</span>
                                 </div>
                                 <div class="sk-budget" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="skillBudgetBar"><i id="skillBudgetFill"></i></div>
-                                <div class="sp-bd box flush tscroll" style="border-top:1px solid var(--divider)"><div id="skillBudget" class="hint">加载中…</div></div>
+                                <div class="sp-bd box flush tscroll bt"><div id="skillBudget" class="hint">加载中…</div></div>
                             </div>
                         </div>
                     </div>
@@ -1615,7 +1660,7 @@
                         <span class="hint">发现点自检 · 相关性实验室</span>
                     </summary>
                     <div class="sp-bd box flush tscroll"><div id="skillSelfCheck" class="sp-list">加载中…</div></div>
-                    <div class="sp-bd" style="border-top:1px solid var(--divider)">
+                    <div class="sp-bd bt">
                         <div class="sp-sub">相关性实验室</div>
                         <div class="toolbar">
                             <input id="skillLabQ" placeholder="用一句话描述这个任务…" style="max-width:340px"
@@ -1625,7 +1670,7 @@
                                 <input type="checkbox" id="skillLabJudge" style="margin:0 4px 0 0">本地判定附注</label>
                             <span class="hint" id="skillLabHint"></span>
                         </div>
-                        <div class="sp-bd box flush" style="border-top:1px solid var(--divider)">
+                        <div class="sp-bd box flush bt">
                             <div id="skillLab" class="sp-list">输入一句话，看 BM25 真实排序、命中词与耗时。</div>
                         </div>
                     </div>
@@ -1643,12 +1688,15 @@
              下沉到次级卡）。检索路 5 项 <select multiple size=5> 是同一处 top 报障
              （选择框越出卡片下边框压住下面那行），改 .picks 芯片。 -->
         <section class="page sys" id="page-kb">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">知识库</h2><p class="page-desc">一次检索全部知识来源：记忆、工作区文件、归档会话与本地便签。输入关键词点「检索」，结果按来源分组。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>知识库检索</h3>
+                        <h3>检索</h3>
                         <div class="sp-r">
-                            <span class="hint">5 路联邦检索：tdai / turbovec / workspace / archived / local</span>
+                            <span class="hint">同时查五个来源，可在下方勾选范围</span>
                             <span class="hint" id="kbHint"></span>
                         </div>
                     </div>
@@ -1658,7 +1706,7 @@
                             <button class="btn sm" onclick="kbSearch()">检索</button>
                         </div>
                         <div class="toolbar">
-                            <span class="sp-sub" style="margin:0">检索路</span>
+                            <span class="sp-sub m0">检索范围</span>
                             <select id="kbRoutes" multiple size="5" title="检索路（多选）" style="min-width:130px">
                                 <option value="tdai" selected>TDAI L1</option>
                                 <option value="turbovec" selected>语义索引</option>
@@ -1677,21 +1725,21 @@
                 </div>
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>各路健康与文档树</h3>
-                        <div class="sp-r"><span class="hint">工作区文件 · 点目录名下钻一层</span></div>
+                        <h3>来源状态与文档</h3>
+                        <div class="sp-r"><span class="hint">点目录名进入下一层</span></div>
                     </div>
                     <div class="sp-bd">
                         <div class="sp-grid">
                             <div class="sp-cell">
-                                <div class="sp-sub">各路健康</div>
+                                <div class="sp-sub">来源状态</div>
                                 <div id="kbStatus" class="hint tscroll">加载中…</div>
-                                <div class="toolbar" style="margin:10px 0 0">
+                                <div class="toolbar mt10" style="margin-bottom:0">
                                     <button class="btn ghost sm" onclick="loadKbStatus()"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
                                 </div>
                             </div>
                             <div class="sp-cell">
                                 <div class="sp-sub">文档树</div>
-                                <div id="kbCrumb" class="toolbar" style="margin-bottom:6px"></div>
+                                <div class="toolbar mb6" id="kbCrumb"></div>
                                 <div id="kbBrowse" class="hint tscroll">加载中…</div>
                             </div>
                         </div>
@@ -1704,66 +1752,72 @@
         
         <!-- 设置 · 重启（手动重启 agenthub，复用 /api/system/restart + 活会话确认）-->
         <section class="page sys" id="page-settings-restart">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">重启</h2><p class="page-desc">改了后端代码或配置后，重启服务让改动生效。有终端会话在跑时会先请你确认。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>重启 agenthub</h3>
-                        <div class="sp-r"><span class="hint">手动重启让磁盘改动生效</span></div>
+                        <h3>重启服务</h3>
+                        <div class="sp-r"><span class="hint">约数秒，页面会自动刷新</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" style="margin-bottom:10px">改了后端代码或配置后，点下面按钮重启 agenthub 服务。
+                        <div class="hint mb10">改了后端代码或配置后，点下面按钮重启 agenthub 服务。
                             若当前有终端会话在跑，会先弹出确认框（重启会中断它们）。</div>
                         <div class="set-sub">当前状态</div>
                         <div id="rstStatus" class="hint">—</div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-                            <button class="btn sm" type="button" data-settings-act="hub-restart">重启 agenthub</button>
+                            <button class="btn sm" type="button" data-settings-act="hub-restart">重启服务</button>
                             <button class="btn sm" type="button" data-settings-act="rst-refresh">刷新状态</button>
                         </div>
                     </div>
-                    <div class="sp-note">重启由后端 <code>/api/system/restart</code> 执行；有活会话时返回 409 并二次确认，与「需重启」标签同一入口。重启窗口约数秒，页面会自动刷新。</div>
+                    <div class="sp-note">重启会中断正在运行的终端会话，确认前请先保存手头工作。</div>
                 </div>
             </div>
         </section>
 
         <!-- 设置 · 关机（2026-11-20）：彻底关闭本机（poweroff），不可从页面回退 -->
         <section class="page sys" id="page-settings-shutdown">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">关机</h2><p class="page-desc">彻底关闭本机。关机后无法从页面重新开机，需要到机器现场或用电源管理拉起。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>关机</h3>
-                        <div class="sp-r"><span class="hint">彻底关闭本机 · 不可从页面重新开机</span></div>
+                        <div class="sp-r"><span class="hint">不可从页面恢复</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" style="margin-bottom:10px">关机将停止<b>本机所有服务</b>（agenthub、Agent 进程、终端会话、定时任务）
+                        <div class="hint mb10">关机将停止<b>本机所有服务</b>（agenthub、Agent 进程、终端会话、定时任务）
                             并切断网络。开机需要到机器现场，或由支持来电自启的电源管理拉起。</div>
                         <div class="set-sub">当前状态</div>
                         <div id="shutdownStatus" class="hint">—</div>
-                        <label class="set-field" style="margin-top:10px">输入「关机」确认
+                        <label class="set-field mt10">输入「关机」确认
                             <input id="shutdownConfirm" autocomplete="off" placeholder="关机">
                         </label>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap">
+                        <div class="row-flex">
                             <button class="btn sm danger" type="button" data-settings-act="shutdown-host">关闭本机</button>
                             <button class="btn sm ghost" type="button" data-settings-act="shutdown-refresh">刷新状态</button>
                         </div>
                     </div>
-                    <div class="sp-note">执行路径：<code>sudo -n loginctl poweroff</code>，由脱离 agenthub cgroup 的 systemd 瞬态单元在 1 秒后派发。
-                        写端点受登录闸门与 <code>hub.ops.write</code> scope 保护；有活终端会话时须二次确认（<code>force=1</code>）。</div>
+                    <div class="sp-note">关机将停止全部服务并切断网络，请确认没有正在运行的重要任务。</div>
                 </div>
             </div>
         </section>
 
         <!-- 设置 · GitHub（v0.13.42 的内容，v0.13.43 改出页） -->
         <section class="page sys" id="page-settings-github">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">GitHub 设置</h2><p class="page-desc">GitHub 项目页用到的地址、凭据与克隆位置都在这里改，改完立即生效，不用重启。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>GitHub 设置</h3>
-                        <div class="sp-r"><span class="hint">远程地址 / key / 归属 / 克隆落点 · 改完即时生效</span></div>
+                        <div class="sp-r"><span class="hint">改完立即生效</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" style="margin-bottom:10px">GitHub 项目页的<b>远程地址、key、归属、克隆落点</b>
-                            都在这里改，<b>改完立即生效（不用重启）</b>；读取顺序：本页设置 → 环境变量 → 内置默认。
-                            key 只写不读（页面只显示掩码）。</div>
+                        <div class="hint mb10">凭据只写不读，页面只显示掩码；留空表示不改动。</div>
                         <div class="set-sub">远程</div>
                         <label class="set-field">远程地址（API 基址）<span class="set-src" id="ghApiBaseSrc"></span>
                             <input id="ghApiBase" type="url" autocomplete="off" spellcheck="false"
@@ -1784,12 +1838,12 @@
                             <button class="btn ghost sm" type="button" onclick="passEye(this,'ghToken')">显示</button>
                         </label>
                         <div class="set-sub">仓库源（项目页按源分组：自建 / fork / star）</div>
-                        <div class="hint" style="margin-bottom:6px">粘贴
+                        <div class="hint mb6">粘贴
                             <code>gztxt</code>、<code>https://github.com/gztxt</code>、
                             <code>https://github.com/gztxt/agenthub</code> 或 GHES
                             <code>https://host/api/v3</code> 均可；同地址同账号只留一条。
                             star 取该账号的公开星标（key 自己的 star 只在归属留空时算）。</div>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                        <div class="row-flex mb8">
                             <input id="ghSrcInput" type="text" autocomplete="off" spellcheck="false"
                                    style="flex:1;min-width:220px"
                                    placeholder="gztxt 或 https://github.com/gztxt"
@@ -1807,7 +1861,7 @@
                             <input id="ghWriteFiles" type="checkbox">
                             <span>同时回写到 <code>github.txt</code> 与 <code>.env</code>（默认关；落笔前自动时间戳备份，重启后仍生效）</span>
                         </label>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+                        <div class="row-flex mt8">
                             <button class="btn sm" type="button" data-settings-act="gh-test">测试连接</button>
                             <button class="btn sm" type="button" data-settings-act="gh-apply">保存</button>
                             <button class="btn ghost sm" type="button" data-settings-act="gh-clear">清除设置</button>
@@ -1816,8 +1870,7 @@
                         <div id="ghStatus" class="set-status" style="display:none"></div>
                         <div id="ghDiff" style="display:none"></div>
                     </div>
-                    <div class="sp-note">只做<b>只读 + 克隆</b>（列仓库、单仓核对、克隆到本地）；地址必须 https，
-                        内网 / 回环地址一律拒绝（防止把 key 明文发到内网）。</div>
+                    <div class="sp-note">这里只读取仓库清单并克隆到本地，不会向 GitHub 写入；地址必须是 https。</div>
                 </div>
             </div>
         </section>
@@ -1829,24 +1882,24 @@
              形态纪律同另三个设置页：正文出页（无浮层）、按钮一律 data-settings-act 走委托、
              筛选是页内 select + 关键字框（关键字在服务端 Python 里过滤，绝不进命令行）。 -->
         <section class="page sys" id="page-settings-logs">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">日志</h2><p class="page-desc">服务日志与操作事件合并成一条时间线。选来源与时间窗，或输入关键字，点「刷新」查看。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>日志</h3>
-                        <div class="sp-r"><span class="hint">服务日志（journald）+ 操作事件 · 只读</span></div>
+                        <div class="sp-r"><span class="hint">只读，按时间倒序</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" style="margin-bottom:10px">两路合并按时间倒序：
-                            <b>服务日志</b>来自 systemd journald（手跑实例不经 systemd ⇒ 这一路为空）；
-                            <b>操作事件</b>来自 profile_events 全量 source（对话 / 任务 / 定时 / MCP / 自建工具）。
-                            日志含 IP 与路径，读取需登录（会话 Cookie）。</div>
+                        <div class="hint mb10"><b>服务日志</b>是服务本身的运行记录，<b>操作事件</b>是对话、任务、定时等操作留下的记录。日志含 IP 与路径，仅登录后可见。</div>
                         <div class="set-sub">筛选</div>
                         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
                             <select id="logSource" aria-label="日志来源">
                                 <option value="all">全部来源</option>
-                                <option value="journal">服务日志（journald）</option>
+                                <option value="journal">服务日志</option>
                                 <option value="event">操作事件</option>
-                                <option value="rest">运行日志（三中心检索 · rest）</option>
+                                <option value="rest">检索运行记录</option>
                                 <option value="error">只看错误</option>
                             </select>
                             <select id="logSubject" aria-label="检索 subject">
@@ -1865,8 +1918,8 @@
                                 <option value="720">最近 30 天</option>
                             </select>
                             <input id="logQ" type="search" autocomplete="off" spellcheck="false"
-                                   placeholder="关键字：路径 / IP / 错误片段" aria-label="关键字" style="max-width:220px">
-                            <span class="hint" id="logHint">来源/级别/时间窗默认：全部来源 · 全部级别 · 24h</span>
+                                   placeholder="关键字：路径 / IP / 错误片段" aria-label="关键字" class="mw220">
+                            <span class="hint" id="logHint">默认：全部来源、全部级别、最近 24 小时</span>
                             <button class="btn sm" type="button" data-settings-act="log-refresh">刷新</button>
                             <button class="btn ghost sm" type="button" data-settings-act="log-copy">复制</button>
                             <button class="btn ghost sm" type="button" data-settings-act="log-export">导出 .log</button>
@@ -1874,10 +1927,7 @@
                         <div id="logStats" class="set-status" style="display:none"></div>
                         <div id="logBody"></div>
                     </div>
-                    <div class="sp-note">只读：本页不写配置、不建新表；「只看错误」同时扫 journald 的
-                        Traceback / 5xx 与事件表里的 fail 事件。选「运行日志」来源时，subject 下拉
-                        可只看某一路检索（mem.search / kb.search / skill.read …）—— 这就是原来系统菜单里
-                        「运行日志」页的那一份，现已并入本页。</div>
+                    <div class="sp-note">本页只查看日志，不修改任何配置。「只看错误」会同时查服务报错与失败的操作事件。</div>
                 </div>
             </div>
         </section>
@@ -1885,19 +1935,20 @@
         <!-- 设置 · 用户授权（2026-11-07）：用户 CRUD + 每用户 token 发/吊 + 按菜单节点授权。
              形态同另几个设置页：正文出页、按钮一律 data-settings-act 走委托、无 inline onclick。 -->
         <section class="page sys" id="page-settings-users">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">用户与授权</h2><p class="page-desc">决定每个用户能看到哪些菜单。点某用户的「编辑授权」，按菜单树勾选即可，管理员始终全部可见。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>用户与授权</h3>
-                        <div class="sp-r"><span class="hint">仅 admin 可写 · 普通用户只读自己</span></div>
+                        <div class="sp-r"><span class="hint">仅管理员可修改</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" style="margin-bottom:10px">
-                            用户授权 = 左侧菜单栏（含子菜单）的显示 / 隐藏：点某用户的「编辑授权」，
-                            按菜单树勾选即可。admin 全菜单可见；普通用户按勾选结果显示。
-                            登录凭据走会话 Cookie / Basic，页面不持有明文 token。
+                        <div class="hint mb10">
+                            普通用户只能看到勾选的菜单；页面不保存明文密码或令牌。
                         </div>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+                        <div class="row-flex" style="margin-bottom:12px">
                             <button class="btn sm" type="button" data-settings-act="users-load">刷新用户列表</button>
                             <button class="btn sm" type="button" data-settings-act="users-new">新建用户</button>
                         </div>
@@ -1910,28 +1961,28 @@
              数据源 = CCR usage_events 账本（client 列辨识调用来源），只读，不落本地表。
              按钮走 settingsDelegates 委托，无 inline onclick。 -->
         <section class="page sys" id="page-settings-modelcalls">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">模型调用计量</h2><p class="page-desc">汇总全部 Agent 的模型调用次数、用量与耗时。选时间范围点「刷新报表」，点表头可排序。</p>
+            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>模型调用计量</h3>
-                        <div class="sp-r"><span class="hint">只读 · 数据来源网关 usage 账本（全 agent）</span></div>
+                        <div class="sp-r"><span class="hint">只读报表</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" style="margin-bottom:10px">
-                            汇总所有经 CCR 3456 的 agent 调用：<b>一行 = 日期 × Agent × 模型</b>，
-                            列含调用次数、用量(tokens)、均耗时与总耗时；<b>点击表头可按该列排序</b>（再点一次反向）。
-                            Agent = CCR 账本的 client（调用来源），日期按 UTC 日切，数据由 CCR 账本实时落库、只读。
-                            agenthub 自身 LLM 调用的细粒度明细另存 model_call_logs，不参与本报表。
+                        <div class="hint mb10">
+                            一行是一个 Agent 在一天内对一个模型的调用汇总，含次数、用量、平均与总耗时。日期按 UTC 计算。
                         </div>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-                            <button class="btn sm" type="button" data-settings-act="mcl-load">刷新计量报表</button>
+                        <div class="row-flex" style="margin-bottom:12px">
+                            <button class="btn sm" type="button" data-settings-act="mcl-load">刷新报表</button>
                             <select id="mclWindow" aria-label="统计窗口" style="padding:4px 8px">
                                 <option value="7" selected>最近 7 天</option>
                                 <option value="30">最近 30 天</option>
                                 <option value="90">最近 90 天</option>
                             </select>
                         </div>
-                        <div id="mclPanel" class="hint">点「刷新计量报表」加载。</div>
+                        <div id="mclPanel" class="hint">点「刷新报表」加载。</div>
                     </div>
                 </div>
             </div>
@@ -1982,9 +2033,9 @@
                 <button class="btn sm" onclick="skillInvokeCur()" title="POST /api/skill/invoke：回指令正文并记一条调用流水（caller=web 自报）">试调用（记账）</button>
                 <button class="btn sm ghost" onclick="skillCopySnippet()" title="复制 REST / MCP 两种接入片段到剪贴板">复制接入片段</button>
             </div>
-            <div class="hint" style="margin-top:6px">「试调用」记一条 hub 调用流水（caller=web，可在「调用记录」看到）；「查看正文」不记账。
+            <div class="hint mt6">「试调用」记一条 hub 调用流水（caller=web，可在「调用记录」看到）；「查看正文」不记账。
                 若提示 401，是登录会话已过期——重新登录即可（C 档后不再有 token 可填）。</div>
-            <div class="toolbar" style="margin-top:8px">
+            <div class="toolbar mt8">
                 <select id="skInstTo" style="min-width:150px" title="安装目标发现点（软链，不动本体；local 路只读不接受）"></select>
                 <button class="btn sm ghost" onclick="skillInstallFromDrawer()">安装到所选目标</button>
             </div>
@@ -2212,7 +2263,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=91f9334d';
+      var HUB_SRC = '/static/hub.js?v=966825f5';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');
@@ -2269,7 +2320,7 @@
       }
       function loadHub(attempt) {
         var n = attempt || 0, seq = ++hubLoadSeq;
-        if (n === 0) { gate.style.display = 'none'; err.textContent = ''; }
+        if (n === 0) { err.textContent = ''; btn.disabled = true; btn.textContent = '加载工作台…'; }  /* 闸门等 hub.js onload 后再撤，防骨架裸露闪现 */
         var s = document.createElement('script');
         s.src = HUB_SRC + (n ? '&retry=' + n : '');
         s.onload = function () {

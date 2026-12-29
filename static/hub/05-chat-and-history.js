@@ -513,7 +513,6 @@ const SET_PAGES = [['settings-github', 'GitHub', 'globe'],
 /* 2026-10-25：「设置 · 记忆存储」并入「系统 · 记忆中心」（同一份本机记忆的读写入口
    不该分居两个菜单，设置组也不该为 4 条便签单占一个一级项）。 */
 const PAGE_LABELS = { classroom: '总览', chat: '统一对话', tasks: '协同', jobs: '定时',
-                      magpie: 'magpie 统一',   /* 页面已删，label 留作旧链接兜底 */
                       memory: '记忆中心', skills: '技能中心', apps: '应用',
                       kb: '知识库', mcp: 'MCP服务器', ports: '端口',
                       borrow: '借鉴台', tokenmon: 'Token 监控',

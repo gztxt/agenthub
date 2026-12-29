@@ -701,6 +701,8 @@ function go(page) {
     page = 'classroom';
   }
   curPage = page;
+  { const bs = document.getElementById('bootPageStyle'); if (bs) bs.remove();
+    document.documentElement.removeAttribute('data-boot-page'); }
   if (_pageAbort) _pageAbort.abort();
   _pageAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   if (window.closeUserModal) closeUserModal();   // 导航即清用户授权模态（抽屉那条只管窄屏，模态无条件清）
@@ -1419,7 +1421,7 @@ function settingsGithubStatus(note) {
   ];
   box.innerHTML = rows.map(r => '<div><span class="k">' + escapeHtml(r[0]) + '：</span>' +
     '<span class="v">' + escapeHtml(r[1]) + '</span></div>').join('') +
-    (note ? '<div style="margin-top:6px">' + escapeHtml(note) + '</div>' : '');
+    (note ? '<div class="mt6">' + escapeHtml(note) + '</div>' : '');
   box.style.display = '';
 }
 
@@ -1791,7 +1793,7 @@ function usersPanelRender(d) {
       : '';
     /* 2026-11-07 用户裁定：所有用户都能改自己的密码，超管也能改自己的/替别人改。 */
     const pw = (isAdmin || meName === name) ? btn('pw', name, '修改密码') : '';
-    return '<div class="sp-card" style="margin-bottom:10px">' +
+    return '<div class="sp-card mb10">' +
       '<div class="sp-hd"><b>' + escapeHtml(name) +
       (u.is_admin ? ' <span class="hint">（管理员）</span>' : '') + '</b>' +
       '<span class="hint">' + (u.live_tokens || 0) + ' 个有效令牌 · ' +
@@ -1814,7 +1816,7 @@ async function usersChangePw(name) {
   fields.push({ id: 'np2', label: '确认新密码', type: 'password', required: true,
     autocomplete: 'new-password' });
   const text = isSelf ? '' :
-    '<div class="hint" style="margin-bottom:10px">正在为「' + escapeHtml(name) +
+    '<div class="hint mb10">正在为「' + escapeHtml(name) +
     '」设置新密码，无需其原密码。</div>';
   openUserModal({
     title: isSelf ? '修改我的密码' : '设置 ' + name + ' 的密码',
@@ -1827,7 +1829,7 @@ async function usersChangePw(name) {
       if (isSelf) {
         openUserModal({
           title: '密码已更新',
-          text: '<div class="hint" style="line-height:1.7">你的登录会话已失效，请用<b>新密码</b>重新登录。<br>点「重新登录」会刷新页面并清除本地登录态。</div>',
+          text: '<div class="hint desc-note">你的登录会话已失效，请用<b>新密码</b>重新登录。<br>点「重新登录」会刷新页面并清除本地登录态。</div>',
           confirmText: '重新登录',
           onSubmit: async () => {
             lsRemove('hub.login.user'); lsRemove('hub.term.token');
@@ -1894,7 +1896,7 @@ async function usersIssue(name) {
     '</div>';
   openUserModal({
     title: '签发令牌：' + name,
-    text: '<div class="hint" style="line-height:1.7">将签发一枚新的访问令牌。<b>明文只显示这一次</b>，请立即复制保存。</div>' +
+    text: '<div class="hint desc-note">将签发一枚新的访问令牌。<b>明文只显示这一次</b>，请立即复制保存。</div>' +
           scopeHtml,
     fields: [
       { id: 'expires', label: '有效期（天）', type: 'text',
@@ -1919,7 +1921,7 @@ async function usersIssue(name) {
       /* 回包回显实际生效的 scopes/expires —— 让用户自己看到“到底签了什么”，
        * 而不是签完只能去库里查。两个都 null 时明确说“全权/永不过期”。 */
       const eff = [
-        '<div class="hint" style="margin-top:6px">权限：' +
+        '<div class="hint mt6">权限：' +
           (d.scopes && d.scopes.length ? escapeHtml(d.scopes.join(', ')) : '<b>全权</b>（沿用现行）') + '</div>',
         '<div class="hint">有效期：' +
           (d.expires_at ? escapeHtml(d.expires_at) : '<b>永不过期</b>') + '</div>',
@@ -1941,7 +1943,7 @@ async function usersIssue(name) {
 async function usersRevoke(name) {
   openUserModal({
     title: '吊销令牌：' + name,
-    text: '<div class="hint" style="line-height:1.7">将吊销「' + escapeHtml(name) +
+    text: '<div class="hint desc-note">将吊销「' + escapeHtml(name) +
       '」的全部有效令牌，旧令牌立即失效，使用该令牌的客户端需重新登录。</div>',
     confirmText: '吊销', danger: true,
     onSubmit: async () => {
@@ -2007,7 +2009,7 @@ function _usersTreeCascade(e) {
 async function usersDel(name) {
   openUserModal({
     title: '删除用户：' + name,
-    text: '<div class="hint" style="line-height:1.7">将永久删除「' + escapeHtml(name) +
+    text: '<div class="hint desc-note">将永久删除「' + escapeHtml(name) +
       '」及其授权。<br>若仍有有效令牌，后端会拒绝删除 —— 请先「吊销令牌」。</div>',
     confirmText: '删除', danger: true,
     onSubmit: async () => {
@@ -2020,7 +2022,7 @@ async function usersDel(name) {
 async function usersPanelNew() {
   openUserModal({
     title: '新建用户',
-    text: '<div class="hint" style="margin-bottom:8px">创建后在列表里点「编辑授权」，按左侧菜单树勾选可见项。</div>',
+    text: '<div class="hint mb8">创建后在列表里点「编辑授权」，按左侧菜单树勾选可见项。</div>',
     fields: [
       { id: 'name', label: '用户名', required: true, placeholder: '小写字母 / 数字 / - / _',
         help: '创建后不可修改。' },
@@ -2155,28 +2157,28 @@ function mclRender(d) {
     client: '—', model: m.model, date: '—', requests: m.calls,
     total_tokens: m.total_tokens, avg_ms: m.avg_ms, total_ms: 0
   }));
-  let h = '<div class="hint" style="margin-bottom:8px">共 <b>' + d.total_calls +
+  let h = '<div class="hint mb8">共 <b>' + d.total_calls +
           '</b> 次调用 · <b>' + (d.total_tokens || 0).toLocaleString() + '</b> tokens（窗口 ' +
           d.window_days + ' 天，' + (d.as_of || '').slice(0, 16).replace('T', ' ') + ' UTC）· ' +
           mclRows.length + ' 行明细</div>';
   if (!hasRows) {
-    h += '<div class="hint" style="margin-bottom:8px">当前后端未提供按天明细（需重启 agenthub 生效）；' +
+    h += '<div class="hint mb8">当前后端未提供按天明细（需重启 agenthub 生效）；' +
          '下表暂按「模型」聚合，日期与总耗时不可用，但各列排序已生效。</div>';
   }
   h += '<div id="mclTable"></div>';
-  h += '<div class="hint" style="margin-top:8px">点击表头按该列排序（再点一次反向）。' +
+  h += '<div class="hint mt8">点击表头按该列排序（再点一次反向）。' +
        '用量 = total_tokens；均耗时 = 该组 AVG(duration_ms)；总耗时 = SUM(duration_ms)。</div>';
   /* 归因口径必须写在页面上：Agent 列取自 magpie 账本的 agent 列，再按 agents
      清单映射显示名；非 agent 客户端（curl/Python/Provider 探测等）显示「未归属」并
      保留原始来源值 —— 不能让读的人误以为是某某个 agent。 */
-  h += '<div class="hint" style="margin-top:4px">Agent 列取自 magpie 账本（agent 列）并按 agents 清单映射；' +
+  h += '<div class="hint mt6">Agent 列取自 magpie 账本（agent 列）并按 agents 清单映射；' +
        '「未归属」= 非 agent 客户端（原始来源见行首列悬停）。</div>';
   if (d.by_agent && Object.keys(d.by_agent).length) {
-    h += '<div class="hint" style="margin-top:6px">Agent 调用分布：' +
+    h += '<div class="hint mt6">Agent 调用分布：' +
          Object.entries(d.by_agent).map(([s, n]) => escapeHtml(s) + '=' + n).join(' · ') + '</div>';
   }
   if (d.by_scene && Object.keys(d.by_scene).length) {
-    h += '<div class="hint" style="margin-top:6px">原始来源分布（magpie agent 列）：' +
+    h += '<div class="hint mt6">原始来源分布（magpie agent 列）：' +
          Object.entries(d.by_scene).map(([s, n]) => escapeHtml(s) + '=' + n).join(' · ') + '</div>';
   }
   box.innerHTML = h;
@@ -2233,7 +2235,7 @@ function settingsLogsRender(d) {
     const pages = Math.max(1, Math.ceil(es.length / per));
     if (logPage >= pages) logPage = pages - 1;
     const pageEs = es.slice(logPage * per, (logPage + 1) * per);
-    body.innerHTML = (pages > 1 ? '<div class="toolbar" style="margin-bottom:6px"><button class="btn ghost sm" onclick="logPageGo(-1)"' + (logPage === 0 ? ' disabled' : '') + '>上一页</button><span class="hint">第 ' + (logPage + 1) + '/' + pages + ' 页（共 ' + es.length + ' 条）</span><button class="btn ghost sm" onclick="logPageGo(1)"' + (logPage >= pages - 1 ? ' disabled' : '') + '>下一页</button></div>' : '') +
+    body.innerHTML = (pages > 1 ? '<div class="toolbar mb6"><button class="btn ghost sm" onclick="logPageGo(-1)"' + (logPage === 0 ? ' disabled' : '') + '>上一页</button><span class="hint">第 ' + (logPage + 1) + '/' + pages + ' 页（共 ' + es.length + ' 条）</span><button class="btn ghost sm" onclick="logPageGo(1)"' + (logPage >= pages - 1 ? ' disabled' : '') + '>下一页</button></div>' : '') +
       '<div class="set-diff">' + pageEs.map(e => {
       const lv = e.level === 'error' ? 'ERR' : e.level === 'warn' ? 'WARN' : 'INFO';
       const col = e.level === 'error' ? 'var(--danger)' : e.level === 'warn' ? 'var(--warn)' : 'var(--muted)';
@@ -2266,7 +2268,7 @@ function settingsLogsError(e) {
   const msg = (e && e.message) || String(e);
   if (body) body.innerHTML = '';
   if (box) {
-    box.innerHTML = '<div class="v" style="color:var(--danger)">读取失败：' + escapeHtml(msg) +
+    box.innerHTML = '<div class="v danger-t">读取失败：' + escapeHtml(msg) +
       (e && e.http ? '（HTTP ' + escapeHtml(String(e.http)) + '）' : '') + '</div>' +
       '<div class="hint">本页身份是登录会话 Cookie：若会话已过期，重新登录后刷新即可。' +
       'HTTP 401 = 未登录；503 = 用户库不可用（C 档后不再有口令可填）。</div>';

@@ -336,7 +336,7 @@
         .nav-busy.prog.finished{background:var(--ok)}
         @keyframes navBusyPulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
         @media (prefers-reduced-motion: reduce) { .nav-busy.busy { animation: none; } }
-        /* ── v0.12.3 菜单行 = 状态方块 + 名称（用户 09-22）─────────────────────────────
+        /* ── v0.12.3 菜单行 = 状态方块 + 名称（用户 09-22）───
            行内状态文字整条删除：能否使用要点进去才知道，行内预告一串诊断文字既占宽又常与
            实际不符。在线/离线改由 .s-badge 方块单独承担（实心=在线 / 空心=可启动 /
            灰=离线 / 菱形=异常，图例见总览页底部）。端口与行内动作图标（嵌入/终端/▶启动）
@@ -504,6 +504,17 @@
         .scroll-fill { flex: 1; min-height: 0; overflow-y: auto; }
         .pad-note { padding: 12px; }
         .summary-bar { font-size: var(--fs-sm); color: var(--text-2); font-variant-numeric: tabular-nums; }
+        /* 批次2工具类 */
+        .mt6{margin-top:6px}.mt8{margin-top:8px}.mt10{margin-top:10px}.mb6{margin-bottom:6px}.mb8{margin-bottom:8px}.mb10{margin-bottom:10px}.m0{margin:0}
+        .fx1{flex:1}.tnum{font-variant-numeric:tabular-nums}.oxa{overflow-x:auto}.bt{border-top:1px solid var(--divider)}
+        .mw110{max-width:110px}.mw120{max-width:120px}.mw130{max-width:130px}.mw140{max-width:140px}.mw150{max-width:150px}.mw170{max-width:170px}.mw180{max-width:180px}.mw190{max-width:190px}.mw220{max-width:220px}.mw240{max-width:240px}.mw260{max-width:260px}.mw280{max-width:280px}.mw300{max-width:300px}
+        .row-flex{display:flex;gap:8px;flex-wrap:wrap}.row-flex-c{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+        .chk-inline{display:inline-flex;align-items:center;gap:0;flex:none}
+        .sep-group{display:inline-flex;align-items:center;gap:4px;border-left:1px solid var(--border);padding-left:8px;margin-left:4px}
+        .warn-t{color:var(--warn)}.danger-t{color:var(--danger)}
+        .mono-area{flex:1;font-family:var(--font-mono);resize:none}
+        .page-head.compact{margin-bottom:8px;align-items:baseline}
+        .page-head.compact .page-desc{display:inline;margin:0 0 0 12px}
 
 
         /* ── 右侧操作区顶栏：面包屑 + 模式 tab（模式 tab 的唯一来源，聊天内嵌的旧栏已停用）── */
@@ -661,7 +672,7 @@
         .toolbar input:not([type=checkbox]) { flex: 1; min-width: 180px; }
         pre.code { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px; font-family: var(--font-mono); font-size: var(--fs-sm); overflow-x: auto; color: var(--text-1); line-height: var(--lh-base); }
 
-        /* ── 系统页统一骨架（v0.13.40）─────────────────────────────────────
+        /* ── 系统页统一骨架（v0.13.40）───
            起因（2026-09-27 用户裁定「右边页面的排版实在是乱七八糟」）：10 个系统
            子菜单页此前各写各的 —— 有的把 .panel 当容器再往里塞 .toolbar，表格直接
            拍在裸页面上；列表统一 max-height:420px 硬裁 ⇒ 宽屏下页尾空一大片灰、
@@ -726,7 +737,7 @@
         .sp-sub { font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); margin-bottom: 8px; }
         .sp-list { display: flex; flex-direction: column; }
         .sp-list > .mem-item:last-child { border-bottom: 0; }
-        /* ── 协同工作台（2026-11-27 T6）：左参数 / 右看板 ──────────────────────
+        /* ── 协同工作台（2026-11-27 T6）：左参数 / 右看板 ───
            为什么不再用手风琴：手风琴是「单开」，看历史时详情被压扁；tab 各自保留
            滚动位置，切回来还在原处。窄屏断点沿用全站唯一值 767px（与
            01-core-boot.js 的 matchMedia 同源），这里不新增第二个断点。 */
@@ -853,7 +864,7 @@
             .cb-runhead-top { flex-direction: column; gap: 2px; }
             .cb-result-pre { max-height: 52vh; }
         }
-        /* ── 协同 v3（2026-12-16）：更便宜的默认路径 + 可读的决策界面 ─────────
+        /* ── 协同 v3（2026-12-16）：更便宜的默认路径 + 可读的决策界面 ───
            同一套中性灰阶 token；新增只做层级/密度/对齐，不引入新色相。 */
         .cb { padding: 12px 16px; gap: 10px; }
         .cb-head { display: flex; align-items: flex-start; justify-content: space-between;
@@ -1152,7 +1163,7 @@
         .sp-list > .mem-item > p { min-width: 0; }
         .sp-list > .mem-item > .btn { flex: none; }
 
-        /* ── v0.13.127 P1：技能中心两视图（Grill 裁定 5）────────────────────
+        /* ── v0.13.127 P1：技能中心两视图（Grill 裁定 5）───
            三条硬约束（与 .sp 骨架同族）：
            ① 不新增 @media：窄屏靠 flex-wrap 自己换行，断点仍只有 1100px 那一处；
            ② 不新增色 token：只引用 :root 既有变量；
@@ -1325,7 +1336,7 @@
         #detailDrawer, #skillDocDrawer, #skillCatalogDrawer { position: fixed; top: 0; right: -440px; width: min(400px, 92vw); height: 100vh; background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--sh-drawer); transition: right var(--dur-slow); z-index: var(--z-drawer); padding: 18px; overflow-y: auto; }
         #detailDrawer.on, #skillDocDrawer.on, #skillCatalogDrawer.on { right: 0; }
         .token-box { font-family: var(--font-mono); font-size: var(--fs-sm); word-break: break-all; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; margin: 8px 0; }
-        /* ── 设置面板（v0.13.41 起；v0.13.43：宿主由抽屉换成正文页 ────────────
+        /* ── 设置面板（v0.13.41 起；v0.13.43：宿主由抽屉换成正文页 ───
            四条约束（与 v0.13.40 系统页骨架同源）：
              ① 不新增 @media：宽度由正文页 / .sp-card 决定，窄屏靠 flex-wrap 自塌；
              ② 不新增色 token：只引用 --text-2/--muted/--border/--divider/--surface-2；
@@ -1651,7 +1662,7 @@
                 mask: var(--m-chev-down) center / contain no-repeat; }
             .chips:not([open]) > summary::after {
                 -webkit-mask-image: var(--m-chev-right); mask-image: var(--m-chev-right); }
-            /* ── 窄屏纵向预算（2026-09-20）──────────────────────────────────────
+            /* ── 窄屏纵向预算（2026-09-20）───
                改前实测 390x844：header 87 / opBar 37 / chatToolbar 145 / composer 71 / footer 73，
                且 .chat-main 被 62vh 写死（少用 89px）⇒ 消息区仅 306px。
                以下只改排布密度，不砍功能：工具栏换成单行横向滚动，所有控件仍可点。 */
@@ -1773,7 +1784,7 @@
             #page-chat .chat-grid { grid-template-columns: minmax(0, 1fr); }
         }
 
-        /* ═══ 记忆中心 A~E（2026-10-03）· hallmark 视觉层改造 ═══════════════
+        /* ═══ 记忆中心 A~E（2026-10-03）· hallmark 视觉层改造 ═══
            主题轴＝保留：灰阶骨架 + 语义色一字不动。该色板带 WCAG AA 实测审计链
            （见 :root 注释）且是 pi-web 全站外框范式的一部分；换色会击穿
            09-23 窄屏白遮挡 / 09-24 折叠对称两道事故的取证面。
@@ -1902,7 +1913,7 @@
         }
         .mx-stale b { font-weight: 600; }
 
-        /* ── 接入矩阵（v0.13.161）──────────────────────────────────────────
+        /* ── 接入矩阵（v0.13.161）───
            表格而不是卡片网格：一屏要看 16 行 × 5 列的状态，表格的列对齐就是
            可读性本身（卡片网格在 390 宽会塌成 16 屏）。窄屏策略同 .mx-src：
            隐藏「既有源」与「MCP」两列（信息密度让位于可读），保留
@@ -1963,8 +1974,8 @@
             .mv-chk-r { grid-row: 1; grid-column: 3; }
             .mv-det .btn.sm { min-height: 44px; min-width: 44px; }
         }
-    
-        /* ── 借鉴台（v0.13.247）：右侧工作区吃掉剩余高度 ────────────────────
+
+        /* ── 借鉴台（v0.13.247）：右侧工作区吃掉剩余高度 ───
            用户 2026-12-13 反馈「页面底部留空要与顶部留空一致」。实测 1280×900：
            顶部 5px（main 的 padding），底部 95px —— 那 95px 不是 padding，而是
            `section` 被 `flex:1` 撑满后**内容只有 735px** 留下的空档。
@@ -2037,7 +2048,7 @@
         }
 
         /* Phase3 动效/空态/性能（2026-12-29）：只动 transform/opacity/颜色 */
-        @keyframes pageIn { from { opacity: 0; transform: translateY(4px); } }
+        @keyframes pageIn { from { opacity: .4; transform: translateY(4px); } }
         section.page.on { animation: pageIn var(--dur-base) var(--ease-out); }
         @keyframes popIn { from { opacity: 0; transform: scale(.98); } }
         .modal-mask.on .modal, .modal-mask.on .modal-box { animation: popIn var(--dur-base) var(--ease-out); }

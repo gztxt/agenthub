@@ -75,7 +75,10 @@ class NarrowFirstPaintTest(unittest.TestCase):
         · 碰 localStorage 会违反分档偏好不变量②「加载不写盘」。
         """
         head = _code()[:_code().index("</head>")]
-        self.assertNotIn("localStorage", head, "<head> 可执行代码里出现了 localStorage ⇒ 首屏写盘")
+        # 2026-12-29 页面残留修复：head 预显脚本只读 hub.page（getItem）不写盘，
+        # 不变量②禁的是写；setItem/removeItem/clear 仍全禁。
+        for w in ("localStorage.setItem", "localStorage.removeItem", "localStorage.clear"):
+            self.assertNotIn(w, head, f"<head> 可执行代码里出现了 {w} ⇒ 首屏写盘")
         self.assertNotIn("getElementById('sidebar')", head,
                          "<head> 阶段 #sidebar 还不存在，这里取到的是 null")
 

@@ -139,11 +139,11 @@ function appsToggleInstalled() {
 async function appsBridge() {
   try {
     const d = await api('/api/apps/bridge', { method: 'POST' });
-    appsOut('技能桥重扫：' + (d.count || 0) + ' 个已装应用\n'
+    appsOut('技能链接已刷新：' + (d.count || 0) + ' 个已装应用\n'
       + (d.items || []).map(i => i.name + ' → ' + (i.linked ? 'ok' : i.reason)).join('\n'));
     await loadApps(false);
   } catch (e) {
-    appsOut('重扫失败：' + (e && e.message ? e.message : e));
+    appsOut('刷新技能链接失败：' + (e && e.message ? e.message : e));
   }
 }
 

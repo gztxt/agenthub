@@ -1,0 +1,11 @@
+[Unit]
+Description=每 10 分钟采集一次记忆中心健康判据
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/10
+AccuracySec=30s
+Unit=agenthub-memvitals.service
+
+[Install]
+WantedBy=timers.target

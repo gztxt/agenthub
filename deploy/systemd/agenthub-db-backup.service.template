@@ -1,0 +1,8 @@
+[Unit]
+Description=AgentHub DB backup + integrity check
+After=agenthub.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+ExecStart=/usr/bin/python3 __REPO__/scripts/db_backup.py

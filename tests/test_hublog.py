@@ -462,12 +462,27 @@ class TestUnitNameConsistency(unittest.TestCase):
                 out.setdefault(k, []).append(v.strip())
             return out
 
-        a, b = keys(copy.read_text(encoding="utf-8")), keys(live.read_text(encoding="utf-8"))
-        self.assertEqual(sorted(a), sorted(b),
-                         "deploy 副本与生产 unit 的键集不同 ⇒ 副本已落后或超前："
-                         "仅副本有=%s 仅生产有=%s" % (sorted(set(a) - set(b)), sorted(set(b) - set(a))))
-        for k in sorted(a):
-            self.assertEqual(a[k], b[k], "键 %s 分叉：副本=%s 生产=%s" % (k, a[k], b[k]))
+        # 2026-12-29 可移植性C：真相源改为 deploy/systemd/*.template 渲染。
+        # 渲染模板（占位符代入本机 repo/home/user）后与生产比对：
+        # 核心键必须等价；可选键（挂载加固/私有 EnvironmentFile/行为开关/PATH）
+        # 允许生产多出或取值不同，白名单外分叉仍报错。
+        tpl = _REPO / "deploy" / "systemd" / (self.UNIT + ".template")
+        self.assertTrue(tpl.is_file(), "缺模板 deploy/systemd/%s.template" % self.UNIT)
+        import getpass
+        rendered = (tpl.read_text(encoding="utf-8")
+                    .replace("__REPO__", str(_REPO))
+                    .replace("__HOME__", str(pathlib.Path.home()))
+                    .replace("__USER__", getpass.getuser()))
+        a, b = keys(rendered), keys(live.read_text(encoding="utf-8"))
+        optional = {"RequiresMountsFor", "EnvironmentFile", "Environment", "ExecStartPre"}
+        core_a = {k: v for k, v in a.items() if k not in optional}
+        core_b = {k: v for k, v in b.items() if k not in optional}
+        self.assertEqual(sorted(core_a), sorted(core_b),
+                         "模板渲染与生产 unit 核心键集不同：仅模板有=%s 仅生产有=%s"
+                         % (sorted(set(core_a) - set(core_b)), sorted(set(core_b) - set(core_a))))
+        for k in sorted(core_a):
+            self.assertEqual(core_a[k], core_b[k],
+                             "核心键 %s 分叉：模板=%s 生产=%s" % (k, core_a[k], core_b[k]))
 
 
 class TestFrontendPage(unittest.TestCase):

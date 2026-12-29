@@ -1,0 +1,33 @@
+[Unit]
+Description=Agent Hub 智管 (FastAPI :3102)
+After=network-online.target
+Wants=network-online.target
+# 挂载竞态加固（可选）：仓库在延迟挂载（NAS/trimafs/NFS）上时取消下一行注释，
+# 并把路径改成挂载点。普通本地盘不需要。
+#RequiresMountsFor=__REPO__
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO__
+# 起服务前等解释器可执行（延迟挂载场景），最多 60s；本地盘秒过。
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 60); do [ -x __REPO__/venv/bin/python3 ] && exit 0; sleep 1; done; echo "venv python 60s 内未就绪" >&2; exit 1'
+# 双栈入口：run_dualstack.py 自建 V6ONLY=0 socket；端口真值只在 .env(PORT)
+ExecStart=__REPO__/venv/bin/python3 __REPO__/run_dualstack.py
+Environment=PATH=__HOME__/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# 如需 nvm node 在 PATH 中，取消注释并改版本号：
+#Environment=PATH=__HOME__/.local/bin:__HOME__/.nvm/versions/node/v24.18.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HUB_CATALOG=1
+Environment=CHAIN_JUDGE=1
+# 可选：magpie 网关在役时启用模型配置唯一写者与 web key 注入（文件须 0600）：
+#EnvironmentFile=-__HOME__/.config/magpie/agenthub-web.env
+#Environment=MODELCFG_WRITER=magpie
+# .env 由应用自身加载（src/config.py），此处不重复注入，避免双份真值
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=agenthub
+
+[Install]
+WantedBy=default.target

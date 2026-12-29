@@ -1,0 +1,19 @@
+[Unit]
+Description=agenthub 记忆中心健康探针（四层判据 → data/memvitals.json）
+Documentation=https://github.com/gztxt/agenthub
+After=agenthub.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+Environment=PYTHONPATH=src
+ExecStart=__REPO__/venv/bin/python -m memvitals
+SuccessExitStatus=2
+TimeoutStartSec=180
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=append:__HOME__/.local/state/agenthub-memvitals.log
+StandardError=append:__HOME__/.local/state/agenthub-memvitals.log
+
+[Install]
+WantedBy=default.target

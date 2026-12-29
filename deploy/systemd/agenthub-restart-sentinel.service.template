@@ -1,0 +1,15 @@
+[Unit]
+Description=agenthub 重启哨兵（活会话期间被 restart/stop 时留可追责审计）
+Documentation=file://__REPO__/scripts/agenthub_restart_sentinel.py
+# 独立于 agenthub.service：KillMode 各自的 cgroup，hub 被杀不影响哨兵继续观测
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 __REPO__/scripts/agenthub_restart_sentinel.py
+Restart=always
+RestartSec=5
+StandardOutput=append:__HOME__/.local/state/service-health/agenthub-restart-sentinel.log
+StandardError=append:__HOME__/.local/state/service-health/agenthub-restart-sentinel.log
+
+[Install]
+WantedBy=default.target

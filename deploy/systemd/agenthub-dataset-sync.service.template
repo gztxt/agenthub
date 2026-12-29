@@ -1,0 +1,18 @@
+[Unit]
+Description=agenthub 数据集/经验库同步（P0-1 闭环）
+# ⚠ /fs 是 trimafs：挂载晚于服务启动会 203/EXEC（2026-10-10 实测 agenthub.service 连撞 4 次）
+RequiresMountsFor=__REPO__
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+# ① 轨迹(profile_events) → 数据集（过滤/采样/切分全确定性，落库幂等）
+ExecStart=__REPO__/venv/bin/python scripts/dataset_pipeline.py --source profile --dataset trajectories
+# ② 经验抽取（**自动**，2026-10-15 用户令；2026-11-19 改 magpie：agnes 随 CCR 下线已不存在）
+#    `extract_trajectories` 默认**增量**（跳过已抽过的轨迹）⇒ 每天不会把同前 N 条再花钱抽一遍。
+#    `--limit 3` 是成本闸：即使某天新增很多轨迹，单次也只花 3 次免费调用。
+ExecStart=__REPO__/venv/bin/python scripts/experience_mine.py --extract --limit 3 --model workbuddy/deepseek-v4.1-flash
+# ③ 经验库 Dreaming（合并重复 / 删过期 / 解冲突；只退役不删）—— 放在抽取**之后**，
+#    这样当天新抽的经验能在同一次运行里被归并。
+ExecStart=__REPO__/venv/bin/python scripts/experience_mine.py
+TimeoutStartSec=900

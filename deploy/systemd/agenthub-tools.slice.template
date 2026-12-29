@@ -1,0 +1,5 @@
+[Unit]
+Description=Agenthub background tools (wip-snapshot, memvitals, dataset-sync, memindex)
+# These services must NOT share app.slice with pi-web: when a oneshot in the same
+# slice finishes, systemd re-evaluates the slice and may stop other active services.
+# By using a separate slice, timer-fired oneshots are isolated from pi-web's lifecycle.

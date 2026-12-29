@@ -1,0 +1,7 @@
+[Unit]
+Description=AgentHub watchdog 看护自愈
+After=agenthub.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash __REPO__/scripts/watchdog.sh

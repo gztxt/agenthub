@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# hub-dispatch — 任何 agent（有 bash 就能用）通过 hub 编排多 agent / 多模型混排任务
+#
+# 为什么要这层：
+#   hub 的 /api/tasks/decompose 是 POST，过 writeauth 全局中间件（要登录身份）。
+#   claude / codex 有 hub MCP ⇒ 能直接调 hub_dispatch；
+#   pi / grok / opencode / jcode / hermes 没有 MCP ⇒ 以前根本接不进这条链。
+#   bash CLI 是唯一「所有 agent 都具备」的通道，所以把编排做成一个命令。
+#
+# 凭据：HTTP Basic，用户名 gztxt + 密码取 agenthub/.env 的 HUB_SUPERADMIN_PW（**零新增凭据**）。
+#
+# 用法：
+#   hub-dispatch "目标"                    # 只拆解（dry_run），不落库、不跑、不花钱
+#   hub-dispatch --run "目标"              # 拆解 + 落库 + 自动跑
+#   hub-dispatch --run --agent codex "目标"  # 指定默认执行 agent
+#
+# 「多模型」只在 model_path=ccr 的 agent 上生效（claude-code/codex/pi/grok/hermes/omp）；
+# codebuddy/cursor 是 native、dsh 无 model_path ⇒ 它们用自身默认模型，
+# 此时 model 列为 null 是正确行为（tier_reason=agent_model_domain_not_ccr），不是 bug。
+#   hub-dispatch --run --rounds "目标"     # 允许跑完不达标自动重拆第 2 轮（会烧 token）
+#   hub-dispatch --verify json_array "目标"  # 指定校验方式
+#   hub-dispatch --status <run_id>          # 查某个 run 的任务表 + 实发模型 + 判词
+#   hub-dispatch --list                     # 列最近 run
+#   hub-dispatch --pool                     # 看 agent 池 / 档位模型池（不调外网）
+
+set -uo pipefail
+
+HUB="${HUB_URL:-http://127.0.0.1:3102}"
+ENV_FILE="${HUB_ENV_FILE:-${AGENTHUB_REPO:-$(cd "$(dirname "$0")/.." && pwd)}/.env}"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+# ── 凭据：HTTP Basic（2026-11-07 用户裁定：共享 token 兼容面已删除）──
+# 用户名缺省 gztxt，密码取 .env 既有的 HUB_SUPERADMIN_PW ⇒ 零新增凭据。
+hub_user="${HUB_BASIC_USER:-gztxt}"
+hub_pw="${HUB_SUPERADMIN_PW:-}"
+if [ -z "$hub_pw" ] && [ -r "$ENV_FILE" ]; then
+  hub_pw=$(grep -m1 '^HUB_SUPERADMIN_PW=' "$ENV_FILE" | cut -d= -f2- | tr -d '"'"'"' ')
+fi
+[ -n "$hub_pw" ] || die "无凭据：$ENV_FILE 里没有 HUB_SUPERADMIN_PW，POST 类调用不可用（GET 回环免鉴权）"
+
+api()  { curl -sS -m "${2:-30}"  -u "$hub_user:$hub_pw" "$HUB$1"; }
+post() { curl -sS -m "${3:-180}" -u "$hub_user:$hub_pw" -X POST -H 'Content-Type: application/json' -d "$2" "$HUB$1"; }
+
+# ── 无参 / 帮助 ──
+mode="dry"; goal=""; agent=""; verify="nonempty"; rounds=0
+[ $# -eq 0 ] && { sed -n '12,21p' "$0" | sed 's/^#   //'; exit 0; }
+
+# 参数循环：--run / --agent / --rounds / --verify 可任意顺序混用
+# （用 case "${1}" 单次只能吃第一个标志，`--run --agent codex "目标"` 会把 --agent 当成 goal 的一部分）
+while [ $# -gt 0 ]; do
+case "$1" in
+  -h|--help) sed -n '14,23p' "$0" | sed 's/^#   //'; exit 0 ;;
+  --pool)
+    api /api/tasks/pool | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+print("agent 池（%d）：" % len(d.get("ids") or []))
+for a in d.get("agents") or []:
+    print("  %-12s %s %s" % (a["id"], "OK " if a.get("available") else "NO ", a.get("display","")))
+print("模型池（档位 → 模型，前一个为主、后一个为降级）：")
+for t, ms in (d.get("tiers") or {}).items():
+    print("  %-3s %s" % (t, " , ".join(ms)))
+'
+    exit $? ;;
+  --list)
+    api /api/tasks/runs | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+rs = d.get("runs") or []
+if not rs: print("尚无协同 run"); raise SystemExit(0)
+print("%-14s %-8s %-6s %s" % ("run_id", "state", "ok/all", "goal"))
+for r in rs[:15]:
+    print("%-14s %-8s %-6s %s" % (r.get("run_id"), r.get("state"), "%s/%s" % (r.get("success"), r.get("total")), (r.get("goal") or "")[:48]))
+'
+    exit $? ;;
+  --status)
+    rid="${2:-}"; [ -n "$rid" ] || die "--status 需要 run_id"
+    api "/api/tasks/$rid" | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+if "error" in d: print("ERR", d["error"]); raise SystemExit(1)
+print("run %s  state=%s  goal=%s" % (d.get("run_id"), d.get("state"), (d.get("goal") or "")[:60]))
+print("%-4s %-10s %-12s %-38s %-8s %s" % ("id","agent","tier","model_planned","status","model(实发)"))
+for t in d.get("tasks") or []:
+    print("%-4s %-10s %-12s %-38s %-8s %s" % (
+        t.get("task_id"), (t.get("agent_id") or "")[:10], t.get("tier") or "-",
+        (t.get("model_planned") or "-")[:38], t.get("status") or "-", t.get("model") or "-"))
+'
+    exit $? ;;
+  --run)    mode="run"; shift ;;
+  --rounds) rounds=1; shift ;;
+  --agent)  agent="${2:-}"; shift 2 ;;
+  --verify) verify="${2:-}"; shift 2 ;;
+  --)       shift; break ;;
+  *)        goal="$goal${goal:+ }$1"; shift ;;
+esac
+done
+
+goal="${goal% }"
+[ -n "${goal// }" ] || die "缺目标文本。例：hub-dispatch \"把三件独立的事派给子代理并汇总\""
+
+body=$(python3 - "$goal" "$mode" "$agent" "$verify" "$rounds" <<'PY'
+import json, sys
+goal, mode, agent, verify, rounds = sys.argv[1:6]
+b = {"goal": goal, "verify_kind": verify or "nonempty",
+     "dry_run": mode != "run", "auto_run": mode == "run",
+     "auto_rounds": rounds == "1"}
+if agent: b["default_agent"] = agent
+print(json.dumps(b, ensure_ascii=False))
+PY
+) || die "构造请求体失败"
+
+out=$(post /api/tasks/decompose "$body" 180) || die "请求失败（hub 未起？$HUB）"
+printf '%s' "$out" | python3 -c '
+import sys, json
+raw = sys.stdin.read()
+try: d = json.loads(raw)
+except Exception: print(raw[:500]); raise SystemExit(1)
+if "detail" in d or "error" in d:
+    print("ERR:", json.dumps(d, ensure_ascii=False)[:400]); raise SystemExit(1)
+mode = "DRY_RUN（未落库、未执行）" if d.get("dry_run") else "已落库并启动"
+print("run_id=%s  档位=%s  轮次上限=%s  %s" % (d.get("run_id"), d.get("tiers") or "-", d.get("max_rounds"), mode))
+print("%-4s %-12s %-6s %-5s %-38s %s" % ("id", "agent", "难度", "档", "model(选型意图)", "任务"))
+for t in d.get("tasks") or []:
+    print("%-4s %-12s %-6s %-5s %-38s %s" % (
+        t.get("id") or t.get("task_id"), (t.get("agent_id") or "")[:12],
+        t.get("difficulty") or "-", t.get("tier") or "-",
+        (t.get("model") or t.get("model_planned") or "-")[:38],
+        (t.get("task") or t.get("prompt") or "")[:52]))
+nomodel = [t for t in (d.get("tasks") or []) if not (t.get("model") or t.get("model_planned"))]
+if nomodel:
+    print("\n注意：%d 条任务没有模型选型（agent 非 CCR 域，用自身默认模型）：%s" % (
+        len(nomodel), ", ".join(sorted({t.get("agent_id") or "?" for t in nomodel}))))
+'
+rc=$?
+[ "$mode" = "dry" ] && printf '\n确认无误后加 --run 真跑（会调用真实 agent + 花模型额度）。\n'
+exit $rc

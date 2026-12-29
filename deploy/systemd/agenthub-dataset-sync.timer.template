@@ -1,0 +1,10 @@
+[Unit]
+Description=每日运行 agenthub 数据集/经验库同步（P0-1）
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

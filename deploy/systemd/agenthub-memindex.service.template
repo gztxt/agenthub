@@ -1,0 +1,14 @@
+[Unit]
+Description=agenthub memindex 增量刷新（会话投影 FTS，防静默过期）
+RequiresMountsFor=__REPO__
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+Environment=PYTHONPATH=src
+ExecStart=__REPO__/venv/bin/python -m memindex --json incremental
+TimeoutStartSec=3600
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=append:__HOME__/.local/state/agenthub-memindex.log
+StandardError=append:__HOME__/.local/state/agenthub-memindex.log

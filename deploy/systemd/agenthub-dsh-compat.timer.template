@@ -1,0 +1,10 @@
+[Unit]
+Description=DSH 兼容性周检（每周日凌晨 03:30）
+
+[Timer]
+OnCalendar=Sun *-* 03:30:00
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

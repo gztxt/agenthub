@@ -1,0 +1,14 @@
+[Unit]
+Description=每 5 分钟给 agenthub 主工作区的未提交改动留一个可恢复点
+
+[Timer]
+# 与 agenthub-memvitals.timer 同一教训：OnUnitActiveSec 在「先手动 start 过 service、
+# 再 enable timer」的顺序下 NEXT 会显示 "-"（永不触发），而状态看着是 active。
+# 绝对日历点没有这个依赖顺序。
+OnBootSec=2min
+OnCalendar=*:0/5
+AccuracySec=30s
+Unit=agenthub-wip-snapshot.service
+
+[Install]
+WantedBy=timers.target

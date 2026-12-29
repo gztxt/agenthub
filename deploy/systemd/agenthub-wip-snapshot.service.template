@@ -1,0 +1,19 @@
+[Unit]
+Description=agenthub 主工作区未提交改动的自动快照（reset --hard 冲掉后可恢复）
+Documentation=file://__REPO__/scripts/wip_snapshot.sh
+RequiresMountsFor=__REPO__
+
+[Service]
+Slice=agenthub-tools.slice
+Type=oneshot
+WorkingDirectory=__REPO__
+ExecStart=__REPO__/scripts/wip_snapshot.sh
+# 只做本地 git 读操作 + 一个 commit 对象，成本 <50ms；无改动时立刻退出。
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30
+StandardOutput=append:__HOME__/.local/state/agenthub-wip-snapshot.log
+StandardError=append:__HOME__/.local/state/agenthub-wip-snapshot.log
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=每日 agenthub memindex 增量刷新
+
+[Timer]
+OnCalendar=*-*-* 05:10:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -87,14 +87,14 @@ for tpl in "$REPO"/deploy/systemd/*.template; do
     continue
   fi
   [ -f "$dst" ] && cp -a "$dst" "$dst.bak-$(date +%Y%m%d_%H%M%S)-install"
-  sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__USER__|$(id -un)|g" "$tpl" > "$dst"
+  sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__USER__|$(id -un)|g" -e "s|__WORKSPACE__|$(dirname "$REPO")|g" "$tpl" > "$dst"
   echo "已渲染 $dst"
 done
 run systemctl --user daemon-reload
 if [ "$ENABLE_TIMERS" = 1 ]; then
-  run systemctl --user enable --now agenthub-db-backup.timer agenthub-memvitals.timer
+  run systemctl --user enable --now agenthub-db-backup.timer agenthub-memvitals.timer agenthub-watchdog.timer agenthub-wip-snapshot.timer agenthub-dataset-sync.timer agenthub-memindex.timer
 else
-  echo "timers 未启用（加 --enable-timers 启用 DB 备份与记忆探针）"
+  echo "timers 未启用（加 --enable-timers 启用备份/探针/watchdog/wip/数据集/记忆索引；dsh-compat 为可选外部件不自动启用）"
 fi
 
 say "完成。启动与自证："

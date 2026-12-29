@@ -1,0 +1,14 @@
+[Unit]
+Description=DSH 兼容性周检（脚本执行器）
+RequiresMountsFor=__WORKSPACE__
+
+[Service]
+Type=oneshot
+Environment=HOME=__HOME__
+WorkingDirectory=__WORKSPACE__
+ExecStart=__WORKSPACE__/dsh-toolkit-linux/scripts/weekly-dsh-compat.sh
+TimeoutStartSec=600
+Nice=19
+IOSchedulingClass=idle
+StandardOutput=append:__HOME__/.local/state/dsh-compat-weekly.log
+StandardError=append:__HOME__/.local/state/dsh-compat-weekly.log

@@ -1,0 +1,11 @@
+[Unit]
+Description=AgentHub watchdog 每5分钟
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/5
+AccuracySec=30s
+Unit=agenthub-watchdog.service
+
+[Install]
+WantedBy=timers.target

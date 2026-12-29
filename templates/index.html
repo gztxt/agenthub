@@ -61,7 +61,7 @@
     <meta name="theme-color" content="#ededed">
     <link rel="stylesheet" href="/static/vendor/xterm.css?v=5403ebba">
     <!-- 2026-12-29 T3 外提：原内联 <style> 逐字搬至 static/hub.css，?v= 内容哈希 immutable 缓存 -->
-    <link rel="stylesheet" href="/static/hub.css?v=a43c50df">
+    <link rel="stylesheet" href="/static/hub.css?v=53c4d7f5">
 </head>
 <body>
     <!-- ══ 统一图标 sprite（v0.7.3）：24 网格 · stroke=currentColor · 粗细/圆角由 CSS 统一 ══
@@ -266,9 +266,6 @@
 
         <!-- 统一对话（Agent 原生会话嵌入 / 终端 / 对话） -->
         <section class="page" id="page-chat">
-            <div class="page-head compact"><div class="page-head-t">
-                <h2 class="page-title">统一对话</h2><p class="page-desc">选左侧 Agent 后在这里对话、看它的原生界面或开终端，三种方式可随时切换。</p>
-            </div></div>
             <div class="chat-grid">
                 <details class="chat-side chips" open>
                     <summary class="chips-sum only-mob">Agent 列表</summary>
@@ -392,9 +389,6 @@
              ② 面板改为 flex 满高、列表 flex:1 自适应——原 max-height:calc(100vh-320px)
              是拍脑袋常数，窄视口下页尾项目被推出屏外；③ 勾选框与文字紧贴（gap 0）。 -->
         <section class="page" id="page-localprojects">
-            <div class="page-head compact"><div class="page-head-t">
-                <h2 class="page-title">本机项目</h2><p class="page-desc">本机全部项目都在这里。点选一个项目，再选 Agent，点「新建会话」就在该目录开终端。</p>
-            </div></div>
             <div class="panel fill-col">
                 <div class="toolbar">
                     <input id="lpQ" type="search" placeholder="按名称 / 路径过滤…" aria-label="过滤项目" autocomplete="off" oninput="lpQDebounced()">
@@ -424,9 +418,6 @@
              v0.13.34：① opBar 面包屑不渲染（顶部标题+分割线全无）；② 面板 flex
              满高、列表 flex:1（页尾仓库不再被推出屏外）；③ 勾选框与文字紧贴。 -->
         <section class="page" id="page-github">
-            <div class="page-head compact"><div class="page-head-t">
-                <h2 class="page-title">GitHub 项目</h2><p class="page-desc">你的 GitHub 仓库都在这里。点选仓库再选 Agent，点「新建会话」即可开工，本地没有的会先克隆。</p>
-            </div></div>
             <div class="panel fill-col">
                 <div class="toolbar">
                     <input id="ghQ" type="search" placeholder="按名称 / 全名过滤…" aria-label="过滤仓库" autocomplete="off" oninput="ghQDebounced()">
@@ -459,10 +450,6 @@
              页面四件套：侧栏按钮 + #page-resources + PAGE_LABELS + go() 懒加载钩子。
              工具栏控件只给 id，事件统一在 11-resources.js 里 addEventListener 绑定。 -->
         <section class="page sys" id="page-resources">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">资源占用</h2>
-                <p class="page-desc">查看每个 Agent 及其子进程占用的 CPU 与内存。点「刷新」重新采样；开启自动刷新后每 6 秒更新一次。</p>
-            </div></div>
             <div class="panel fill-col">
                 <div class="toolbar">
                     <button class="btn sm ghost" onclick="loadResources(true)" title="重新采样所有进程资源"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
@@ -493,10 +480,6 @@
              「分层记忆」卡里，用 .sp-cell 内描边分组；③ 列表改为限高内滚的
              .sp-bd.box，不再有 420px 魔法数散在 CSS 里。 -->
         <section class="page sys" id="page-memory">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">记忆中心</h2>
-                <p class="page-desc">全部 Agent 共用一份记忆：先看健康结论，再看每个 Agent 是否已接入；Agent 没记下的，可在下方手动补齐，补完立即可被检索。</p>
-            </div></div>
             <div class="sp">
                 <!-- ═══ P1 首屏（PT-20261018-08）：只读结论，日常 0 按钮 ═══════════════
                      判据：① 进页 1 个请求（/api/memory/vitals）；② 首屏 0 个 <button>；
@@ -788,10 +771,6 @@
                      tab 保留各自的滚动位置，切回来还在原处。 -->
             <div class="cb">
                 <header class="cb-head">
-                    <div class="cb-head-t">
-                        <h2>协同工作台</h2>
-                        <p class="page-desc">写清目标后点派发即可。默认单个 Agent 执行、成本最低；目标能拆成独立子任务时再用协同拆解。派发前先预览，再确认花费。</p>
-                    </div>
                     <div class="cb-status" id="cbStatus" aria-label="运行环境状态">
                         <span class="cb-chip" id="cbModels">网关 …</span>
                         <span class="cb-chip" id="cbProviders">服务商 …</span>
@@ -993,9 +972,6 @@
              第三行「白名单…+创建」贴着左缘），现在按 目标 / cron 与类型 / 载荷 分两行；
              ② 列表卡补「操作」表头（原为空 <th>）。 -->
         <section class="page sys" id="page-jobs">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">定时任务</h2><p class="page-desc">让命令、Agent 提示词或网址按计划自动运行。填好名称与时间规则点「创建」，下方清单可启停、立即执行或删除。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1032,9 +1008,6 @@
         <!-- 应用（CLI Apps）· 2026-11-25：后端是 vendored 的 nanobot/apps 模块（字节级），
              本页只做列表与按钮；装/卸/跑都会真的改全机环境 ⇒ 每个动作都弹确认。 -->
         <section class="page sys" id="page-apps">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">应用</h2><p class="page-desc">安装和运行命令行应用。点「刷新目录」看最新清单，装好后可直接运行，结果显示在下方输出区。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1079,9 +1052,6 @@
              五个 tab 各回答一个问题：概览=成不成立、测绘=长什么样、精读=契约是什么、
              对标=差在哪、落地=下一步怎么验收。 -->
         <section class="page sys" id="page-borrow">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">借鉴台</h2><p class="page-desc">评估一个外部项目值不值得借鉴：填入目标后点「开始评估」，右侧依次给出测绘、精读、对标与落地方案。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-grid">
                     <div class="sp-col">
@@ -1155,9 +1125,6 @@
              网关账 = magpie usage --csv（逐调用 in+out），仅在「对账」与 KPI 并列比较。
              两源记录重叠、禁止相加；三张明细视图恒用主账同源拆分，未接入如实空态。 -->
         <section class="page sys" id="page-tokenmon">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">Token 监控</h2><p class="page-desc">看各 Agent 的 Token 用量与成本。左侧确认数据来源，右侧按工具或模型拆分查看，点表头可排序。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-grid">
                     <div class="sp-col">
@@ -1219,9 +1186,6 @@
         <!-- 2026-11-20 用户令：magpie 统一页删除（与网关 magpie 卡 panel 重复）。
              同类项：网关卡已带 :3430/?k=… 面板，「打开面板/嵌入」等价。 -->
         <section class="page sys" id="page-mcp">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">MCP 服务器</h2><p class="page-desc">管理 MCP 工具服务器：添加目录源、检索并安装服务器，装好后全部 Agent 都能调用这些工具。</p>
-            </div></div>
             <div class="sp">
                 <!-- PT-20261110-01 · ① 源：可增删的 MCP 服务器目录 URL。
                      全部按钮走 data-mcp-act + 事件委托（禁 inline onclick，
@@ -1363,9 +1327,6 @@
              v0.13.40 之前表体是 .panel(padding:0;overflow-x:auto)，表格与卡片圆角
              各画一条边；现在 flush 卡体让表线只由表格自己画，表头 sticky 顶住。 -->
         <section class="page sys" id="page-ports">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">监听端口</h2><p class="page-desc">本机正在监听的端口一览，并标出属于哪个 Agent。输入关键词可过滤端口、进程或地址。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1431,7 +1392,6 @@
                         </div>
                     </div>
 
-                    <p class="page-desc mb6">查看本机全部技能、谁调用过它们，并从商店安装新技能。点一行可读正文。</p>
                     <!-- ── 视图一：技能目录 ── -->
                     <div id="skillViewCatalog" role="tabpanel" aria-labelledby="skillTabCatalog">
                         <!-- 统计条：每个数字都来自后端字段（list/zombies/invocations），
@@ -1688,9 +1648,6 @@
              下沉到次级卡）。检索路 5 项 <select multiple size=5> 是同一处 top 报障
              （选择框越出卡片下边框压住下面那行），改 .picks 芯片。 -->
         <section class="page sys" id="page-kb">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">知识库</h2><p class="page-desc">一次检索全部知识来源：记忆、工作区文件、归档会话与本地便签。输入关键词点「检索」，结果按来源分组。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1752,9 +1709,6 @@
         
         <!-- 设置 · 重启（手动重启 agenthub，复用 /api/system/restart + 活会话确认）-->
         <section class="page sys" id="page-settings-restart">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">重启</h2><p class="page-desc">改了后端代码或配置后，重启服务让改动生效。有终端会话在跑时会先请你确认。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1778,9 +1732,6 @@
 
         <!-- 设置 · 关机（2026-11-20）：彻底关闭本机（poweroff），不可从页面回退 -->
         <section class="page sys" id="page-settings-shutdown">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">关机</h2><p class="page-desc">彻底关闭本机。关机后无法从页面重新开机，需要到机器现场或用电源管理拉起。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1807,9 +1758,6 @@
 
         <!-- 设置 · GitHub（v0.13.42 的内容，v0.13.43 改出页） -->
         <section class="page sys" id="page-settings-github">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">GitHub 设置</h2><p class="page-desc">GitHub 项目页用到的地址、凭据与克隆位置都在这里改，改完立即生效，不用重启。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1882,9 +1830,6 @@
              形态纪律同另三个设置页：正文出页（无浮层）、按钮一律 data-settings-act 走委托、
              筛选是页内 select + 关键字框（关键字在服务端 Python 里过滤，绝不进命令行）。 -->
         <section class="page sys" id="page-settings-logs">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">日志</h2><p class="page-desc">服务日志与操作事件合并成一条时间线。选来源与时间窗，或输入关键字，点「刷新」查看。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1935,9 +1880,6 @@
         <!-- 设置 · 用户授权（2026-11-07）：用户 CRUD + 每用户 token 发/吊 + 按菜单节点授权。
              形态同另几个设置页：正文出页、按钮一律 data-settings-act 走委托、无 inline onclick。 -->
         <section class="page sys" id="page-settings-users">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">用户与授权</h2><p class="page-desc">决定每个用户能看到哪些菜单。点某用户的「编辑授权」，按菜单树勾选即可，管理员始终全部可见。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">
@@ -1961,9 +1903,6 @@
              数据源 = CCR usage_events 账本（client 列辨识调用来源），只读，不落本地表。
              按钮走 settingsDelegates 委托，无 inline onclick。 -->
         <section class="page sys" id="page-settings-modelcalls">
-            <div class="page-head"><div class="page-head-t">
-                <h2 class="page-title">模型调用计量</h2><p class="page-desc">汇总全部 Agent 的模型调用次数、用量与耗时。选时间范围点「刷新报表」，点表头可排序。</p>
-            </div></div>
             <div class="sp">
                 <div class="sp-card">
                     <div class="sp-hd">

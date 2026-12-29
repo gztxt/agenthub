@@ -487,11 +487,6 @@
         section.page.sys.on { overflow-y: auto; }
         .hint { color: var(--muted); font-size: var(--fs-sm); line-height: var(--lh-base); }
         /* 排版批次0组件，规矩见 docs/TYPOGRAPHY.md */
-        .page-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 16px; margin-bottom: 16px; }
-        .page-head-t { flex: 1 1 320px; min-width: 0; }
-        .page-title { font-size: var(--fs-page); font-weight: var(--fw-page); line-height: var(--lh-tight); color: var(--text-1); margin: 0; }
-        .page-desc { font-size: var(--fs-sm); line-height: var(--lh-base); color: var(--text-2); max-width: 72ch; margin: 4px 0 0; }
-        .page-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
         .panel-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }
         .panel-title { font-size: var(--fs-md); font-weight: var(--fw-title); line-height: var(--lh-tight); color: var(--text-1); margin: 0; }
         .panel-desc { font-size: var(--fs-xs); line-height: var(--lh-base); color: var(--muted); max-width: 72ch; }
@@ -513,8 +508,6 @@
         .sep-group{display:inline-flex;align-items:center;gap:4px;border-left:1px solid var(--border);padding-left:8px;margin-left:4px}
         .warn-t{color:var(--warn)}.danger-t{color:var(--danger)}
         .mono-area{flex:1;font-family:var(--font-mono);resize:none}
-        .page-head.compact{margin-bottom:8px;align-items:baseline}
-        .page-head.compact .page-desc{display:inline;margin:0 0 0 12px}
 
 
         /* ── 右侧操作区顶栏：面包屑 + 模式 tab（模式 tab 的唯一来源，聊天内嵌的旧栏已停用）── */
@@ -857,8 +850,6 @@
             /* v3 的两栏宽度声明在媒体查询之后，这里同断点收回，避免窄屏留出 336px 空高 */
             .cb-left { flex: 0 0 auto; }
             .cb { padding: 10px; gap: 8px; }
-            .cb-head h2 { font-size: var(--fs-lg); }
-            .cb-head-t p { font-size: var(--fs-sm); }
             .cb-status { justify-content: flex-start; }
             .cb-actions #btnPreview { flex: 1 1 100%; }
             .cb-runhead-top { flex-direction: column; gap: 2px; }
@@ -867,12 +858,9 @@
         /* ── 协同 v3（2026-12-16）：更便宜的默认路径 + 可读的决策界面 ───
            同一套中性灰阶 token；新增只做层级/密度/对齐，不引入新色相。 */
         .cb { padding: 12px 16px; gap: 10px; }
-        .cb-head { display: flex; align-items: flex-start; justify-content: space-between;
+        .cb-head { display: flex; align-items: flex-start; justify-content: flex-end;
                    gap: 12px; flex-wrap: wrap; flex: 0 0 auto; }
-        .cb-head-t { min-width: 0; }
-        .cb-head h2 { font-size: var(--fs-page); font-weight: var(--fw-page); line-height: var(--lh-tight); color: var(--text-1); }
-        /* 2026-12-21 说明单行：够宽一行；放不下由 balance 折两行等长，不省略号截断 */
-        .cb-head-t p { margin-top: 2px; white-space: normal; overflow-wrap: break-word; text-wrap: balance; }
+        /* 页头标题/副标题已删（2026-12-29 用户令）：cb-head 只剩状态条，靠右贴顶 */
         .cb-status { flex: 0 1 auto; justify-content: flex-end; max-width: 100%; }
         .cb-chip { border-radius: var(--r-sm); background: var(--surface-2); border-color: var(--divider);
                    color: var(--text-2); padding: 3px 8px; font-size: var(--fs-xs); }
@@ -1015,8 +1003,6 @@
             .cb { padding: 10px; gap: 8px; }
             .cb-left { flex: 0 0 auto; }
             .cb-right { flex: 0 0 auto; }
-            .cb-head h2 { font-size: var(--fs-lg); }
-            .cb-head-t p { font-size: var(--fs-sm); }
             .cb-status { justify-content: flex-start; }
             .cb-actions #btnPreview { flex: 1 1 100%; }
             .cb-runhead-top { flex-direction: column; gap: 2px; }

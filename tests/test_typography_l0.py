@@ -74,6 +74,16 @@ class TestTypographyGate(unittest.TestCase):
             hits, {},
             f"用户文案出现黑名单词 {hits}（术语表见 docs/TYPOGRAPHY.md；注释不受限）")
 
+    def test_no_page_head_titles(self):
+        # 2026-12-29 用户令：所有页面删主标题+副标题（page-head），内容贴顶；
+        # 面包屑顶栏已标明位置。防回潮：模板与 CSS 均不得再出现。
+        visible = _visible_index()
+        for bad in ('class="page-head', "page-title", "page-desc"):
+            self.assertNotIn(bad, visible, f"页头标题回潮：{bad}")
+        css = CSS.read_text(encoding="utf-8")
+        for bad in (".page-head", ".page-title", ".page-desc"):
+            self.assertNotIn(bad, css, f"页头样式回潮：{bad}")
+
     def test_middot_cap(self):
         n = _visible_index().count(" · ")
         self.assertLessEqual(

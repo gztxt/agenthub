@@ -195,15 +195,20 @@ def _timeout_s_for(tier) -> int:
     **绝不因函数缺失/抛异常而阻塞**：A 的改动没落地时，行为与改动前完全一致。
     """
     mod = _tiercfg_mod()
+    # 断环阶段A：TASK_TIMEOUT_S 定义在 tiercfg，patch 点随之；模块缺失/无此名
+    # 才回落 tasks_tiers 的 re-export 值（老行为）。
+    fb = getattr(mod, "TASK_TIMEOUT_S", None) if mod is not None else None
+    if isinstance(fb, bool) or not isinstance(fb, (int, float)) or fb <= 0:
+        fb = _tiers.TASK_TIMEOUT_S
     fn = getattr(mod, "timeout_for_tier", None) if mod is not None else None
     if callable(fn):
         try:
             val = int(fn(tier))
         except Exception:  # noqa: BLE001
-            return _tiers.TASK_TIMEOUT_S
+            return fb
         if val > 0:
             return val
-    return _tiers.TASK_TIMEOUT_S
+    return fb
 
 
 def _exec_timeout_s(tier, max_minutes) -> int:

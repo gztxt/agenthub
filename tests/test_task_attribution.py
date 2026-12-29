@@ -37,6 +37,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db      # noqa: E402
 import tasks   # noqa: E402
 import tasks_tiers as tiers    # noqa: E402 —— 常量定义处（打桩必须打在原件）
+import tiercfg    # noqa: E402 —— TASK_TIMEOUT_S 定义处（断环阶段A，打桩打原件）
 import verifier  # noqa: E402
 import tasks_gate as gate
 import tasks_runner as runner  # noqa: E402 —— `_exec_timeout_s` 定义处（超时 seam）
@@ -220,8 +221,8 @@ class TestVerdictPersistence(_Base):
             return {"success": True, "response": "late", "model": "m6"}
         tasks.set_context(chat_fn=slow)
         self._insert("r9", "t_to")
-        self._saved_to = tiers.TASK_TIMEOUT_S
-        tiers.TASK_TIMEOUT_S = 0.05
+        self._saved_to = tiercfg.TASK_TIMEOUT_S
+        tiercfg.TASK_TIMEOUT_S = 0.05
         # 2026-11-30：无预算任务的墙钟现由 `_exec_timeout_s` 兜底（>=1800s），
         # 所以超时注入必须打在**新的 seam** 上，否则测的就不是超时路径了。
         _saved_exec = gate._exec_timeout_s
@@ -230,7 +231,7 @@ class TestVerdictPersistence(_Base):
             self._run_task_once("t_to")
         finally:
             gate._exec_timeout_s = _saved_exec
-            tiers.TASK_TIMEOUT_S = self._saved_to
+            tiercfg.TASK_TIMEOUT_S = self._saved_to
         r = self._row("t_to")
         self.assertEqual("failed", r["status"])
         self.assertIsNone(r["verdict"], "超时没过 verifier")

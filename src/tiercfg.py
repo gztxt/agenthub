@@ -275,7 +275,7 @@ def next_tier(tier: Optional[str], tiers: Optional[Dict[str, List[str]]] = None)
 
 # ── 超时按档位（2026-11-03 混排五缺陷 · 任务A）───────────────────────────
 #
-# 动机：全链路只有一个 `TASK_TIMEOUT_S`（tasks_tiers.py:23）当所有档位的超时，
+# 动机：全链路只有一个 `TASK_TIMEOUT_S`（本模块定义，断环阶段A 迁入）当所有档位的超时，
 # 便宜档和最强档跑同一个 600s。本段让超时能按档位分档（t1 短、t3 长），
 # 并提供 `prev_tier`（降档方向）给「超时后降一档重试」的决议用。
 #
@@ -288,18 +288,19 @@ def next_tier(tier: Optional[str], tiers: Optional[Dict[str, List[str]]] = None)
 #: ⚠ 数值是**声明**（t1 快给短、t3 强给长），无本机测量支撑，与 DEFAULT_TIERS 同口径。
 DEFAULT_TIMEOUT_TIERS: Dict[str, int] = {"t1": 300, "t2": 600, "t3": 900}
 
+#: 全局任务超时（秒）。断环阶段A 自 tasks_tiers.py 迁入（逐字同定义），
+#: 使本模块成纯叶子（零内部依赖）；tasks_tiers re-export 兼容旧入口。
+#: ⚠ patch 点在本模块：`tiercfg.TASK_TIMEOUT_S = 0.05` 才传导，改 tasks_tiers 无效。
+TASK_TIMEOUT_S = int(os.getenv("TASK_TIMEOUT_S", "600"))
+
 
 def _fallback_timeout() -> int:
-    """回落超时 = `TASK_TIMEOUT_S`（tasks_tiers.py:23，唯一定义处，不留第二份真值）。
+    """回落超时 = 本模块 `TASK_TIMEOUT_S`（唯一定义处，不留第二份真值）。
 
-    延迟 import：① 避开顶层 import 顺序耦合；② import 失败（tasks_tiers 依赖变动）
-    也要给出可用值，绝不让「取超时」这一步抛异常 —— 回落到硬编码 600（= TASK_TIMEOUT_S 默认）。
+    定义已迁本模块（断环阶段A），直接读全局；值被 patch 成非法时回落
+    硬编码 600（= TASK_TIMEOUT_S 默认），绝不让「取超时」这一步抛异常。
     """
-    try:
-        import tasks_tiers
-        val = getattr(tasks_tiers, "TASK_TIMEOUT_S", None)
-    except Exception:
-        return 600
+    val = TASK_TIMEOUT_S  # 本模块全局，patch tiercfg.TASK_TIMEOUT_S 即传导
     # 2026-11-03 集成修正：不能 `int()` 截断 —— 既有用例用 `TASK_TIMEOUT_S = 0.05`
     # 模拟超时（tests/test_task_attribution.py::test_verdict_null_on_timeout），
     # int(0.05) == 0 会被下面的 `>0` 判成无效而回落 600 ⇒ 那个用例永远不超时。
@@ -346,7 +347,7 @@ def parse_timeout_tiers(raw: Optional[str] = None) -> Dict[str, int]:
 def timeout_for_tier(tier: Optional[str], raw: Optional[str] = None) -> int:
     """该档位的超时秒数。
 
-    回落 `TASK_TIMEOUT_S`（tasks_tiers.py:23）的情形，**一律不抛未捕获异常**：
+    回落 `TASK_TIMEOUT_S`（本模块定义，断环阶段A 迁入）的情形，**一律不抛未捕获异常**：
       · `tier` 为空 / None；
       · `raw` 与 env 均空（分档未配置）；
       · `tier` 不在分档表里（含 `'explicit'` 这类非档位名、未知档位）；

@@ -99,32 +99,19 @@ class TestHistoryVisible(unittest.TestCase):
 
 
 
-class TestHeadHintSingleLine(unittest.TestCase):
-    """2026-12-21 用户令：协同工作台说明「要单行」。
+class TestNoPageHead(unittest.TestCase):
+    """2026-12-29 用户令：删除所有页面主标题+副标题，内容框对齐顶部。
 
-    首版做法 nowrap + 省略号兜底，实测 900 宽被切在「先预览，」、768 宽切在「才用」——
-    半句直接消失。二次修复：宽屏放得下仍是一行（68ch 上限已去掉），放不下时由
-    text-wrap:balance 折成两行等长，全宽范围都不再出现省略号。
+    协同页 cb-head 只保留状态条（cbStatus），标题/说明不得回潮。
     """
 
-    def _rule(self):
-        i = _HTML.index(".cb-head-t { min-width: 0; }")
-        block = _HTML[i:i + 900]
-        j = block.index(".cb-head-t p {")
-        return block[j:].split("}")[0]
-
-    def test_hint_never_truncated(self):
-        line = self._rule()
-        self.assertIn("white-space: normal", line)
-        self.assertIn("text-wrap: balance", line, "折行时要等长，避免「钱。」孤行")
-        for bad in ("text-overflow: ellipsis", "white-space: nowrap", "max-width: 68ch"):
-            self.assertNotIn(bad, line, "说明不得截断，也不得再设 68ch 折行上限")
-
-    def test_narrow_breakpoints_do_not_renail_nowrap(self):
-        # 窄屏断点只调字号；若再写回 nowrap/省略号，390 宽会横向溢出或截断
-        self.assertEqual(
-            _HTML.count(".cb-head-t p { font-size: var(--fs-sm); white-space: normal; }"), 0)
-        self.assertEqual(_HTML.count(".cb-head-t p { font-size: var(--fs-sm); }"), 2)
+    def test_no_cb_title_or_desc(self):
+        seg = _collab_segment()
+        self.assertNotIn("cb-head-t", seg)
+        self.assertNotIn("<h2>协同工作台</h2>", seg)
+        self.assertIn('id="cbStatus"', seg, "状态条是功能区，不得随标题误删")
+        self.assertNotIn(".cb-head-t", _HTML)
+        self.assertNotIn(".cb-head h2", _HTML)
 
 
 class TestOutcomeBar(unittest.TestCase):

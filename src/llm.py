@@ -38,6 +38,7 @@ import time
 
 import mask
 import resilience
+import tiercfg as _tierlib  # 断环阶段A：tiercfg 纯叶子，可顶层 import
 
 BASE_URL = os.getenv("MANAGER_LLM_BASE_URL", "http://127.0.0.1:8082").rstrip("/")
 API_KEY = os.getenv("MANAGER_LLM_API_KEY", "")
@@ -218,7 +219,6 @@ def model_candidates(preferred: Optional[str] = None,
     # 这种非对话模型（11-27 model_candidates 首次取值就是它）。
     tier_hint: List[str] = []
     try:
-        import tiercfg as _tierlib
         _tiers = _tierlib.parse_tiers()
         for name in ("t1", "t2", "t3"):
             tier_hint.extend(m for m in (_tiers.get(name) or []) if m)

@@ -9,7 +9,7 @@ re-export 同一对象，禁止 rebinding。logger 名暂保 "tasks_runner"
 import logging
 
 import db
-import tasks_tiers as _tiers
+import tasks_status as _status  # 断环阶段B：状态地基，零依赖
 
 log = logging.getLogger("tasks_runner")
 
@@ -19,7 +19,7 @@ def set_task_status(run_id, task_id, to, *, why="", sets=None, where_extra=None,
                     expected_version=None, _recovery_kind=None):
     """统一状态写入入口（T2-01 严格态）。
 
-    先读当前状态校验（`tasks_tiers` 是唯一真源）：
+    先读当前状态校验（`tasks_status` 是唯一真源）：
     · `to` 必须在 `TASK_STATUSES` 白名单内，`why`（reason）必须非空；
     · 普通迁移只认 `transition_ok(frm, to)`；
     · 终态复活只认 `revive_ok(frm, to, kind)`，由 `recover_task_status` 显式传
@@ -34,7 +34,7 @@ def set_task_status(run_id, task_id, to, *, why="", sets=None, where_extra=None,
     均返回 0，由调用方判定冲突，不在此抛错。
     返回 `db.execute` 的影响行数。
     """
-    if to not in _tiers.TASK_STATUSES:
+    if to not in _status.TASK_STATUSES:
         raise ValueError("未知目标状态 run=%s task=%s to=%r" % (run_id, task_id, to))
     why = str(why or "").strip()
     if not why:
@@ -44,11 +44,11 @@ def set_task_status(run_id, task_id, to, *, why="", sets=None, where_extra=None,
                     (run_id, task_id))
     frm = rows[0]["status"] if rows else None
     if frm is not None:
-        legal = _tiers.transition_ok(frm, to)
+        legal = _status.transition_ok(frm, to)
         if not legal and _recovery_kind is not None:
-            legal = _tiers.revive_ok(frm, to, _recovery_kind)
+            legal = _status.revive_ok(frm, to, _recovery_kind)
         if not legal:
-            msg = _tiers.explain(frm, to)
+            msg = _status.explain(frm, to)
             if _recovery_kind is not None:
                 msg += "；恢复来源 kind=%r 不允许该复活" % (_recovery_kind,)
             log.warning("[task_sm] 非法状态迁移 run=%s task=%s from=%s to=%s why=%s：%s",
@@ -85,15 +85,15 @@ def recover_task_status(run_id, task_id, to="pending", *, why, kind, sets=None,
                         where_extra=None):
     """恢复命令入口（T2-01）：人工重试 / 系统恢复 / 自动重试统一从这里走。
 
-    `kind` 必须是 `tasks_tiers.RETRY_KINDS` 之一；终态复活还须命中 `REVIVE_RULES`，
+    `kind` 必须是 `tasks_status.RETRY_KINDS` 之一；终态复活还须命中 `REVIVE_RULES`，
     否则由 `set_task_status` 拒绝并抛 ValueError。普通合法迁移亦可经由本入口执行。
     """
     why = str(why or "").strip()
     if not why:
         raise ValueError("恢复命令必须带 reason（why）run=%s task=%s to=%s"
                          % (run_id, task_id, to))
-    if kind not in _tiers.RETRY_KINDS:
-        raise ValueError("未知恢复来源 kind=%r（允许：%s）" % (kind, ", ".join(_tiers.RETRY_KINDS)))
+    if kind not in _status.RETRY_KINDS:
+        raise ValueError("未知恢复来源 kind=%r（允许：%s）" % (kind, ", ".join(_status.RETRY_KINDS)))
     return set_task_status(run_id, task_id, to, why=why, sets=sets,
                            where_extra=where_extra, _recovery_kind=kind)
 

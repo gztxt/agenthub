@@ -3,7 +3,7 @@
 """L0 元闸门：**任务状态词表前后端对账**（2026-11-03，判例 316 的直接产物）。
 
 【要防的事故形态】
-后端 `src/tasks_tiers.py:TASK_STATUSES` 是 11 个状态的唯一权威，前端的
+后端 `src/tasks_status.py:TASK_STATUSES`（tasks_tiers re-export）是 11 个状态的唯一权威，前端的
 `TASK_ST_PILL` / `TASK_ST_TEXT`（static/hub/04-terminal-ws.js）是**手抄的副本**。
 2026-11-03 实测：DAG 那套 `TASK_COLORS` 只抄了 5 个，`submitted / verifying /
 waiting_input / waiting_approval / cancelled / paused` 六个合法态全部落到

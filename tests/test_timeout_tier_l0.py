@@ -7,7 +7,7 @@
               (None) is None；与 next_tier 严格相反。
 
 本文件属 L0 hermetic：**零网络**、不 import `src.main`、不写 `data/*.db`。
-回落值 600 = `TASK_TIMEOUT_S`（tasks_tiers.py:23）；为隔离 env，多数用例把
+回落值 600 = `TASK_TIMEOUT_S`（tiercfg.py 定义，断环阶段A 迁入）；为隔离 env，多数用例把
 `tiercfg._fallback_timeout` 打成固定 600，另有一例验证「回落到真·TASK_TIMEOUT_S」的接线。
 """
 import pathlib
@@ -107,10 +107,9 @@ class TestTimeoutForTier(unittest.TestCase):
 
 class TestTimeoutFallbackWiring(unittest.TestCase):
     def test_fallback_is_real_task_timeout_s(self):
-        """接线验证（不打桩）：空配置回落值 == 真·tasks_tiers.TASK_TIMEOUT_S（唯一定义处）。"""
-        import tasks_tiers  # noqa: PLC0415  # 延迟 import，验证回落确实取自该模块
-        self.assertEqual(t.timeout_for_tier(None, ""), tasks_tiers.TASK_TIMEOUT_S)
-        self.assertEqual(t.timeout_for_tier("t_unknown", ""), tasks_tiers.TASK_TIMEOUT_S)
+        """接线验证（不打桩）：空配置回落值 == 真·tiercfg.TASK_TIMEOUT_S（唯一定义处）。"""
+        self.assertEqual(t.timeout_for_tier(None, ""), t.TASK_TIMEOUT_S)
+        self.assertEqual(t.timeout_for_tier("t_unknown", ""), t.TASK_TIMEOUT_S)
 
 
 class TestPrevTier(unittest.TestCase):

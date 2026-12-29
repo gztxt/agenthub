@@ -385,13 +385,13 @@ class TestTiercfgMissingFallback(_TmpDB):
 
     def test_timeout_falls_back_to_global(self):
         with self._without("timeout_for_tier"):
-            self.assertEqual(r._timeout_s_for("t1"), tiers.TASK_TIMEOUT_S)
-            self.assertEqual(r._timeout_s_for("t3"), tiers.TASK_TIMEOUT_S)
-            self.assertEqual(r._timeout_s_for(None), tiers.TASK_TIMEOUT_S)
+            self.assertEqual(r._timeout_s_for("t1"), tiercfg.TASK_TIMEOUT_S)
+            self.assertEqual(r._timeout_s_for("t3"), tiercfg.TASK_TIMEOUT_S)
+            self.assertEqual(r._timeout_s_for(None), tiercfg.TASK_TIMEOUT_S)
 
     def test_timeout_falls_back_when_module_missing(self):
         with mock.patch.object(gate, "_tiercfg_mod", return_value=None):
-            self.assertEqual(r._timeout_s_for("t3"), tiers.TASK_TIMEOUT_S)
+            self.assertEqual(r._timeout_s_for("t3"), tiercfg.TASK_TIMEOUT_S)
             self.assertIsNone(r._prev_tier_of("t3"))
 
     def test_prev_tier_missing_means_no_downgrade(self):
@@ -419,7 +419,7 @@ class TestTiercfgMissingFallback(_TmpDB):
     def test_timeout_for_tier_raising_is_swallowed(self):
         boom = types.SimpleNamespace(timeout_for_tier=lambda t: 1 / 0, prev_tier=lambda t: 1 / 0)
         with mock.patch.object(gate, "_tiercfg_mod", return_value=boom):
-            self.assertEqual(r._timeout_s_for("t3"), tiers.TASK_TIMEOUT_S)
+            self.assertEqual(r._timeout_s_for("t3"), tiercfg.TASK_TIMEOUT_S)
             self.assertIsNone(r._prev_tier_of("t3"))
 
 

@@ -1,3 +1,5 @@
+> ⚠ 历史归档（2026-12-29 移入 docs/archive）：内容为当时评估/计划，已被后续实现取代，勿作现行依据。
+
 # agenthub × magpie 互调 — 执行日志（append-only）
 
 > 计划：`docs/MAGPIE-INTEROP-20261127.md`

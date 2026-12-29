@@ -1,3 +1,5 @@
+> ⚠ 历史归档（2026-12-29 移入 docs/archive）：内容为当时评估/计划，已被后续实现取代，勿作现行依据。
+
 # Agent_Manager 融合评估报告
 
 > 日期：2026-09-06 ｜ 评估对象：https://github.com/Zafer-Liu/Agent_Manager @469504c (v0.3.0, 2026-08-21)

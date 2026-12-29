@@ -60,3 +60,7 @@ e2e-probe/.e2e/
 .hubjs.*
 # 一次性抓取产物（wigolo 外部文档 JSON + 运行时 stderr，2026-12-11 起反复冒出，不入库）
 scratch/
+
+# 运行产物不入库（2026-12-29 清理：logs/outputs 移出跟踪，文件保留本地）
+logs/
+outputs/

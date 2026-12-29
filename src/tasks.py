@@ -1177,7 +1177,7 @@ async def run_chain(run_id: str):
 
 # ── 2026-11-27：magpie 互调（成本回填 + 反查）──────────────────────────────
 # 数据真源：magpie 的 usage.jsonl（账本）。hub 只读、只回填，不写 magpie。
-# 计划与执行日志：docs/MAGPIE-INTEROP-20261127.md / docs/MAGPIE-INTEROP-LOG-20261127.md
+# 计划与执行日志：docs/archive/MAGPIE-INTEROP-20261127.md / docs/archive/MAGPIE-INTEROP-LOG-20261127.md
 
 @router.post("/api/tasks/{run_id}/cost-backfill")
 async def cost_backfill_run(run_id: str):

@@ -175,7 +175,7 @@ class TestSysPagesLayout(unittest.TestCase):
           ③ 右栏三个视图各带独立滚动容器 .cb-scroll（内容再长也不撑页）；
           ④ 旧手风琴残迹必须清零（data-task-acc-head / .sp-card）——半迁移最难查。
         """
-        self.assertIn("#page-tasks { overflow: hidden; }", self.css,
+        self.assertIn("#page-tasks, #page-resources { overflow: hidden; }", self.css,
                       "#page-tasks 又整页滚了（用户明确要求只滚容器内）")
         seg = self.sections["tasks"]
         self.assertIn('class="cb-main"', seg, "协同页缺 .cb-main 两栏容器")

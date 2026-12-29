@@ -294,7 +294,7 @@ class TestParentSide(unittest.TestCase):
     def test_search_box_removed(self):
         self.assertNotIn('id="navSearch"', TM)
         self.assertNotIn("搜索名称 / id / 端口", TM)
-        self.assertIn("Ctrl+k唤起搜索框支持所有功能检索", TM)
+        self.assertIn("按 Ctrl+K 可检索全部功能", TM)
 
     def test_slash_opens_palette(self):
         seg = JS06.split("if (e.key === '/')")[1][:160]

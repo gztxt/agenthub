@@ -32,7 +32,7 @@ async function memFedSearch() {
   const sources = Array.from($('memFedSrcs').selectedOptions).map(o => o.value).join(',');
   const hint = $('memFedHint');
   if (hint) hint.textContent = '检索中…';
-  boxBusy('memFedResults', '联邦检索中…');
+  boxBusy('memFedResults', '检索中…');
   const badges = $('memFedBadges');
   try {
     /* v0.13.65 D1.5：全不选时的兜底从 local,tdai 升到快路联邦集，与后端
@@ -68,7 +68,7 @@ function memFedClear() {
   const bar = $('memFedQueryBar');
   if (bar) { bar.style.display = 'none'; bar.innerHTML = ''; }
   const results = $('memFedResults');
-  if (results) results.innerHTML = '输入关键词开始联邦检索';
+  if (results) results.innerHTML = '输入关键词开始检索';
   const badges = $('memFedBadges');
   if (badges) badges.innerHTML = '';
   const hint = $('memFedHint');
@@ -396,7 +396,7 @@ function mvRender(d) {
   mxSet('mvFacts', d.verdict === 'unknown' ? '' :
     '源 ' + (s.sources_ok || 0) + '/' + (s.sources_total || 0) +
     (s.sources_off ? '（停用 ' + s.sources_off + '）' : '') +
-    ' · 探针 ' + (s.probes_ok || 0) + '/' + (s.probes_total || 0));
+    '，健康检查 ' + (s.probes_ok || 0) + '/' + (s.probes_total || 0));
 
   // as_of：不给「刚刚」这种模糊话——本次数据是几点采的、下次几点采，都写出来
   const asof = $('mvAsOf');
@@ -533,10 +533,10 @@ function memStaleNote() {
   el.classList.toggle('is-stale', dates.length > 0 && dates[dates.length - 1] < MX_STALE_BEFORE);
   const total = (MX_L1_TOTAL === null) ? '—' : MX_L1_TOTAL;
   const shown = MX_L1_ROWS.length;
-  el.innerHTML = '本机旧层与在役联邦记忆是<b>两套独立存储</b>：L1 共 <b>' + total + '</b> 条' +
+  el.innerHTML = '这里是本机旧版记忆，与上方正在使用的记忆<b>互不影响</b>：共 <b>' + total + '</b> 条' +
     (shown !== Number(total) ? '（当前列表 ' + shown + ' 条）' : '') + '，最新 <b>' + newest + '</b>；' +
     'L2 自动内容 <b>' + l2.length + '</b> 字符（仅由 L1 压缩而来）；L3 人工确认区 <b>' + l3.length +
-    '</b> 字符。上方「源健康 / 注入上下文包 / 联邦检索」展示的是在役记忆，不受这里改动影响；' +
+    '</b> 字符。上方各区展示的是正在使用的记忆，不受这里改动影响；' +
     '「用 LLM 重建」只压缩<b>近 30 天</b>的 L1，不会更新此处显示。';
 }
 
@@ -606,7 +606,7 @@ async function loadSkills() {
     if (SKILL_TRUNCATED) $('skillHint').textContent += '（本次只显示 ' + SKILLS.length + ' 条，单次有上限）';
     if ((d.degraded || []).length) $('skillHint').textContent += ' · 降级路：' + d.degraded.join(',');
     // 工具条那句同样不再写死（它与 skillHint 同源，不然后面会再次漂移）
-    $('skillRouteHint').textContent = '点行或「查看」读正文（脱敏）';
+    $('skillRouteHint').textContent = '点一行查看技能正文';
   } catch (e) {
     CENTER_HEALTH.skills = 'err';
     boxFail('skillList', e, 'loadSkills');

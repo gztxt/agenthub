@@ -70,9 +70,9 @@ function resSummaryText(resp, compact) {
     const procs = (resp.total_processes != null) ? resp.total_processes : "";
     const threads = (resp.total_threads != null) ? resp.total_threads : "";
     let s = "共 " + resp.total_agents + " 个 Agent" +
-        (procs !== "" ? " · " + procs + " 进程" : "") +
-        (threads !== "" ? " · " + threads + " 线程" : "") +
-        " · 总 CPU " + resp.total_cpu + "% · 总内存 " + resp.total_rss_mb + " MB";
+        (procs !== "" ? "，" + procs + " 个进程" : "") +
+        (threads !== "" ? "，" + threads + " 个线程" : "") +
+        "；总 CPU " + resp.total_cpu + "%，总内存 " + resp.total_rss_mb + " MB";
     return compact ? s.replace(/^共 /, "总计：") : s;
 }
 

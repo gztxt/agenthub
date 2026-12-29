@@ -172,7 +172,7 @@ class TestCenterUi(unittest.TestCase):
     def test_clear_functions_restore_initial(self):
         """Clear 必须还原初始文案 + 清 hint/badges/输入框——回退到「未检索」态。"""
         for fn, init, hint, badges, inp in (
-                ("memFedClear", "输入关键词开始联邦检索", "memFedHint", "memFedBadges", "memFedQ"),
+                ("memFedClear", "输入关键词开始检索", "memFedHint", "memFedBadges", "memFedQ"),
                 ("kbClear", "输入关键词开始检索", "kbHint", "kbBadges", "kbQ")):
             m = re.search(r"function %s\(\).*?\n\}" % fn, self.w04, re.S)
             self.assertTrue(m, f"{fn} 缺失")

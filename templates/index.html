@@ -43,7 +43,7 @@
     <meta name="theme-color" content="#ededed">
     <link rel="stylesheet" href="/static/vendor/xterm.css?v=5403ebba">
     <!-- 2026-12-29 T3 外提：原内联 <style> 逐字搬至 static/hub.css，?v= 内容哈希 immutable 缓存 -->
-    <link rel="stylesheet" href="/static/hub.css?v=47bba825">
+    <link rel="stylesheet" href="/static/hub.css?v=7bc980b5">
 </head>
 <body>
     <!-- ══ 统一图标 sprite（v0.7.3）：24 网格 · stroke=currentColor · 粗细/圆角由 CSS 统一 ══
@@ -210,9 +210,8 @@
                     <div class="home-brand">
                         <span class="home-mark"><svg class="brand-glyph" aria-hidden="true"><use href="#i-hubmark"/></svg></span>
                         <div class="home-brand-txt">
-                            <p class="home-kicker">Multi-Agent Control Plane</p>
                             <h2 class="brand"><span class="brand-word"><span class="bw-a">Agent</span><span class="bw-b">Hub</span></span></h2>
-                            <p class="home-sub">本机多 Agent 统一管理中心</p>
+                            <p class="home-sub">在一处查看和管理本机全部 Agent：谁在线、谁需要处理、点开就能用。</p>
                         </div>
                     </div>
                     <!-- v0.13.74：窄屏文案改成**描述窄屏上真实存在的形态**。
@@ -220,14 +219,14 @@
                          而窄屏根本没有手风琴（图标条）、也没有顶部搜索框 ⇒
                          文案与形态不匹配，在 320px 上白占 1/3 屏高讲了个用户看不到的东西。
                          用 CSS 断点分两份，而不是用 JS 改文字（多一份真相源）。 -->
-                    <p class="home-desc only-wide">左侧手风琴收拢全部 <b id="cntAgent">–</b> 个 Agent 与 <b id="cntInfra">–</b> 项基础设施，点选即在右侧打开对应工作台（终端 / 嵌入 / 对话 / 详情按各自能力动态给出）。Ctrl+k唤起搜索框支持所有功能检索。</p>
+                    <p class="home-desc only-wide">左侧列出全部 <b id="cntAgent">–</b> 个 Agent 与 <b id="cntInfra">–</b> 项基础设施，点选后在右侧打开它的工作台。按 Ctrl+K 可检索全部功能。</p>
                     <p class="home-desc only-narrow">左侧 <b id="cntAgent2">–</b> 个 Agent 与 <b id="cntInfra2">–</b> 项基础设施。点左侧图标条进入；点图标条顶部按钮可展开带名称的完整列表。</p>
                     <!-- v0.13.259（用户令 2026-12-22）：工作流快捷条从侧栏迁到总览。 -->
-                    <p class="home-kicker">常用工作流</p>
+                    <p class="group-label">常用工作流</p>
                     <div id="wfNav" class="wf-nav" role="navigation" aria-label="常用工作流导航"></div>
                     <div class="home-stat" id="homeStat">
                         <button class="hs" type="button" data-hs="agents" title="点开左侧 AGENTS 组"><div class="n" id="hsAgent">–</div><div class="t">Agent</div></button>
-                        <button class="hs" type="button" data-hs="running" title="可用 = vitals 实测能服的 Agent（装了≠能用：入口壳假卡、账号额度耗尽均不计入）。点开左侧 AGENTS 组"><div class="n" id="hsRunning">–</div><div class="t">可用</div></button>
+                        <button class="hs" type="button" data-hs="running" title="实际能正常响应的 Agent 数（装了但跑不起来、或额度耗尽的不计入）。点开左侧 AGENTS 组"><div class="n" id="hsRunning">–</div><div class="t">可用</div></button>
                         <button class="hs" type="button" data-hs="infra" title="点开左侧基础设施组"><div class="n" id="hsInfra">–</div><div class="t">基础设施</div></button>
                         <button class="hs" type="button" data-hs="error" title="点开左侧 AGENTS 组查看异常"><div class="n" id="hsError">–</div><div class="t">异常</div></button>
                     </div>
@@ -433,10 +432,14 @@
              页面四件套：侧栏按钮 + #page-resources + PAGE_LABELS + go() 懒加载钩子。
              工具栏控件只给 id，事件统一在 11-resources.js 里 addEventListener 绑定。 -->
         <section class="page sys" id="page-resources">
-            <div class="panel" style="flex:1;min-height:0;display:flex;flex-direction:column;margin-bottom:0">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">资源占用</h2>
+                <p class="page-desc">查看每个 Agent 及其子进程占用的 CPU 与内存。点「刷新」重新采样；开启自动刷新后每 6 秒更新一次。</p>
+            </div></div>
+            <div class="panel fill-col">
                 <div class="toolbar">
                     <button class="btn sm ghost" onclick="loadResources(true)" title="重新采样所有进程资源"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
-                    <input id="resSearch" type="search" placeholder="搜索 Agent / 进程 / PID / 命令行…" aria-label="搜索资源" autocomplete="off">
+                    <input id="resSearch" type="search" placeholder="按 Agent、进程名或 PID 过滤…" aria-label="过滤资源列表" autocomplete="off">
                     <select id="resSort" aria-label="排序方式" title="排序方式" style="max-width:150px">
                         <option value="rss">按内存</option>
                         <option value="cpu">按 CPU</option>
@@ -446,11 +449,11 @@
                     <button class="btn sm ghost" id="resAutoBtn" type="button" title="随统一页面轮询每 6 秒自动刷新（页面不可见时暂停）" aria-pressed="false">自动刷新：关</button>
                     <span class="hint" id="resHint"></span>
                 </div>
-                <div class="toolbar" style="font-size:12px;color:var(--text-2)">
-                    <span id="resSummary">总计：0 个 Agent · CPU 0% · 内存 0 MB</span>
+                <div class="toolbar summary-bar">
+                    <span id="resSummary">总计 0 个 Agent，CPU 0%，内存 0 MB</span>
                 </div>
-                <div class="tscroll" id="resList" style="flex:1;min-height:0;overflow-y:auto">
-                    <div class="hint" style="padding:10px">加载中…</div>
+                <div class="tscroll scroll-fill" id="resList">
+                    <div class="hint pad-note">加载中…</div>
                 </div>
             </div>
         </section>
@@ -463,6 +466,10 @@
              「分层记忆」卡里，用 .sp-cell 内描边分组；③ 列表改为限高内滚的
              .sp-bd.box，不再有 420px 魔法数散在 CSS 里。 -->
         <section class="page sys" id="page-memory">
+            <div class="page-head"><div class="page-head-t">
+                <h2 class="page-title">记忆中心</h2>
+                <p class="page-desc">全部 Agent 共用一份记忆：先看健康结论，再看每个 Agent 是否已接入；Agent 没记下的，可在下方手动补齐，补完立即可被检索。</p>
+            </div></div>
             <div class="sp">
                 <!-- ═══ P1 首屏（PT-20261018-08）：只读结论，日常 0 按钮 ═══════════════
                      判据：① 进页 1 个请求（/api/memory/vitals）；② 首屏 0 个 <button>；
@@ -474,15 +481,15 @@
                     <span class="mv-dot" aria-hidden="true"></span>
                     <div class="mv-main">
                         <div class="mv-title">
-                            <b id="mvVerdict">读取中…</b>
+                            <b id="mvVerdict">加载中…</b>
                             <span class="hint" id="mvFacts"></span>
                         </div>
-                        <div class="hint" id="mvAsOf">探测结果读取中…</div>
+                        <div class="hint" id="mvAsOf">健康检查结果加载中…</div>
                     </div>
                 </div>
 
                 <!-- 异常清单：0 条时只占一行。每条的理由必须可读（后端保证 reason 非空）。 -->
-                <div class="mv-anoms" id="mvAnoms"><div class="hint">读取中…</div></div>
+                <div class="mv-anoms" id="mvAnoms"><div class="hint">加载中…</div></div>
 
                 <!-- ═══ 接入矩阵（v0.13.161 统一化看板第一屏）═══════════════════════════
                      用户令「所有 agent 能够使用统一接口自动调用记忆中心记忆数据；所有 agent
@@ -493,16 +500,16 @@
                      归档计数随写变，10 分钟陈旧会让「刚提交的记忆」在看板上不存在）。 -->
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>接入矩阵</h3>
-                        <div class="sp-r"><span class="hint" id="mxMatrixHint">agent × 既有源 / 统一归档 / MCP 接线</span></div>
+                        <h3>Agent 接入情况</h3>
+                        <div class="sp-r"><span class="hint" id="mxMatrixHint">每行一个 Agent：它自己的记忆、已归档条数、是否接通统一接口</span></div>
                     </div>
                     <div class="sp-bd">
-                        <div class="hint" id="mxMatrixApi" style="margin-bottom:8px">读取中…</div>
+                        <div class="hint" id="mxMatrixApi" style="margin-bottom:8px">加载中…</div>
                         <div class="mx-matrix-wrap"><table class="mx-matrix" id="mxMatrixTable">
                             <thead><tr>
-                                <th>agent</th><th>既有记忆源（只读）</th><th>归档 活跃/取代</th><th>最近写入</th><th>MCP</th>
+                                <th>Agent</th><th>自有记忆</th><th>已归档（有效/已被取代）</th><th>最近写入</th><th>统一接口</th>
                             </tr></thead>
-                            <tbody id="mxMatrixBody"><tr><td colspan="5" class="hint">读取中…</td></tr></tbody>
+                            <tbody id="mxMatrixBody"><tr><td colspan="5" class="hint">加载中…</td></tr></tbody>
                         </table></div>
                         <div class="hint" id="mxMatrixStats" style="margin-top:8px"></div>
                     </div>
@@ -517,44 +524,43 @@
                 <div class="sp-card">
                     <div class="sp-hd">
                         <h3>手动补齐</h3>
-                        <div class="sp-r"><span class="hint">agent 没提炼到的记忆与规则，从这里补</span></div>
+                        <div class="sp-r"><span class="hint">Agent 没记下的记忆或规则，从这里补</span></div>
                     </div>
                     <div class="sp-bd">
                         <textarea class="doc" id="memManNew" aria-label="手动补齐的记忆正文"
-                                  placeholder="写一条 agent 没有提炼到的记忆或规则（Ctrl+Enter 提交）…"
+                                  placeholder="写一条 Agent 没记下的记忆或规则（Ctrl+Enter 提交）…"
                                   style="min-height:64px"
                                   onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();memManualSubmit();}"></textarea>
                         <div class="toolbar" style="margin-top:8px;margin-bottom:0">
                             <select id="memManCat" aria-label="分类" style="max-width:150px">
-                                <option value="fact">fact · 事实</option>
-                                <option value="decision">decision · 决策</option>
-                                <option value="constraint">constraint · 约束</option>
-                                <option value="preference">preference · 偏好</option>
+                                <option value="fact">事实</option>
+                                <option value="decision">决策</option>
+                                <option value="constraint">约束</option>
+                                <option value="preference">偏好</option>
                             </select>
-                            <input id="memManNote" placeholder="为什么补这条（可选，进审计）" style="flex:1;min-width:160px">
+                            <input id="memManNote" placeholder="为什么补这条（可选）" style="flex:1;min-width:160px">
                             <button class="btn sm" id="memManBtn" onclick="memManualSubmit(this)">提交</button>
                         </div>
-                        <div class="hint" style="margin-top:6px">提交后立即可被全部 agent 经统一接口检索到（联邦源「统一归档」）；
-                        重复或近似重复会被去重门挡下并说明原因。</div>
+                        <div class="hint" style="margin-top:6px">提交后全部 Agent 立即可检索到；与已有记忆重复时会被拦下并说明原因。</div>
                     </div>
                 </div>
 
                 <div class="sp-card">
                     <div class="sp-hd">
-                        <h3>分源</h3>
-                        <div class="sp-r"><span class="hint" id="mvSrcHint">/api/memory/vitals · 计数来自投影分组</span></div>
+                        <h3>记忆来源</h3>
+                        <div class="sp-r"><span class="hint" id="mvSrcHint">每个来源的条数与新鲜程度</span></div>
                     </div>
                     <!-- 不套 .box：14 行本来就该整页滚动，内层再套一个滚动条会出现双滚动条 -->
-                    <div class="sp-bd"><div id="mvSrcs" class="mx-srcs"><div class="hint" style="padding:var(--mx-2) 0">读取中…</div></div></div>
+                    <div class="sp-bd"><div id="mvSrcs" class="mx-srcs"><div class="hint" style="padding:var(--mx-2) 0">加载中…</div></div></div>
                 </div>
 
                 <!-- 探针默认折叠：绿是常态，展开是取证需要。 -->
                 <details class="sp-card mv-det" id="mvProbeBox">
                     <summary class="mv-sum">
-                        <span>探针</span>
-                        <span class="hint" id="mvProbeHint">L0 可达 · L1 新鲜 · L2 语义 · L3 一致性</span>
+                        <span>健康检查</span>
+                        <span class="hint" id="mvProbeHint">连通、新鲜度、语义与一致性四项检查的明细</span>
                     </summary>
-                    <div class="sp-bd"><div id="mvProbes" class="mv-checks"><div class="hint">读取中…</div></div></div>
+                    <div class="sp-bd"><div id="mvProbes" class="mv-checks"><div class="hint">加载中…</div></div></div>
                 </details>
 
                 <!-- ═══ 工具与维护：日常不需要。展开才拉 L1/L2/L3 与注入包 ⇒ 首屏请求数保持 1。
@@ -562,22 +568,22 @@
                 <details class="sp-card mv-det" id="mvToolsBox" ontoggle="mvToolsToggle(this)">
                     <summary class="mv-sum">
                         <span>工具与维护</span>
-                        <span class="hint">联邦检索 · 注入包 · 手工重读</span>
+                        <span class="hint">跨源检索、上下文预览与手动刷新</span>
                     </summary>
 
                     <div class="sp-tools">
                         <div class="toolbar">
-                            <button class="btn ghost sm" onclick="memVitals()">重新读取探针结果</button>
-                            <span class="hint">只重读落盘文件；探针本身由定时器每 10 分钟跑一次</span>
+                            <button class="btn ghost sm" onclick="memVitals()">刷新检查结果</button>
+                            <span class="hint">检查每 10 分钟自动跑一次，这里只刷新显示</span>
                         </div>
                     </div>
 
                     <!-- 联邦检索：本地 L1 + TDAI 权威库 + 外部源，RRF 融合。按需触发。 -->
                     <div class="sp-bd" style="border-top:1px solid var(--divider)">
-                        <div class="sp-sub">联邦检索</div>
-                        <div class="hint" id="memFedHint" style="margin-bottom:8px">本地 L1 + TDAI 权威库 + 9 路外部源 · RRF 融合</div>
+                        <div class="sp-sub">跨源检索</div>
+                        <div class="hint" id="memFedHint" style="margin-bottom:8px" title="本地记忆、TDAI 权威库与 9 个外部来源合并排序">一次检索全部记忆来源，结果合并排序</div>
                         <div class="toolbar">
-                            <input id="memFedQ" placeholder="跨全部记忆源检索（如：端口 / 备份 / 网关）…" onkeydown="if(event.key==='Enter')memFedSearch()">
+                            <input id="memFedQ" placeholder="输入关键词，如：端口、备份、网关…" onkeydown="if(event.key==='Enter')memFedSearch()">
                             <button class="btn sm" onclick="memFedSearch()">检索</button>
                         </div>
                         <div class="toolbar">
@@ -608,12 +614,12 @@
                         <div id="memFedBadges" class="hint"></div>
                         <div id="memFedQueryBar" class="toolbar" style="display:none;margin:2px 0 0"></div>
                     </div>
-                    <div class="sp-bd box"><div id="memFedResults" class="sp-list">输入关键词开始联邦检索</div></div>
+                    <div class="sp-bd box"><div id="memFedResults" class="sp-list">输入关键词开始检索</div></div>
 
                     <!-- 注入上下文包：Agent 每次开局真正收到的内容，排障时看这个。 -->
                     <div class="sp-bd" style="border-top:1px solid var(--divider)">
-                        <div class="sp-sub">注入上下文包</div>
-                        <div class="hint" style="margin-bottom:8px">/api/memory/context · 快路 5 源 · 无 query 时注入最近记忆</div>
+                        <div class="sp-sub">Agent 开局上下文预览</div>
+                        <div class="hint" style="margin-bottom:8px">Agent 每次开局实际收到的记忆内容，排障时看这里</div>
                         <div class="toolbar" style="margin-bottom:8px">
                             <button class="btn ghost sm" onclick="memCtxPreview()">刷新</button>
                         </div>
@@ -643,7 +649,7 @@
                              列表口径与 L1 对齐（total/truncated 分开，截断不静默）。 -->
                         <div class="sp-sub">统一归档 · ARCH</div>
                         <div class="hint" style="margin-bottom:8px">agent 经统一接口提交 + 手动补齐的记忆（质量门去重后）。
-                        全局检索请用上方「联邦检索」（源：统一归档），这里只浏览本层。</div>
+                        跨全部来源检索请用上方「跨源检索」，这里只浏览本层。</div>
                         <div class="toolbar">
                             <select id="memArchAgent" onchange="memArchList()" aria-label="按提交方过滤" style="max-width:150px">
                                 <option value="">全部提交方</option>
@@ -668,7 +674,7 @@
                             <div class="sp-cell">
                                 <div class="sp-sub">L1 · 本地便签</div>
                                 <div class="hint" style="margin-bottom:8px">hub 自有 SQLite 的手写便签。全局检索请用上方
-                                「联邦检索」，这里只过滤本层。</div>
+                                「跨源检索」，这里只过滤本层。</div>
                                 <div class="toolbar">
                                     <input id="memQ" placeholder="在 L1 便签内过滤…" aria-label="过滤 L1 便签"
                                            oninput="memQDebounced()" onkeydown="if(event.key==='Enter')loadMemories()">
@@ -757,13 +763,13 @@
                 <header class="cb-head">
                     <div class="cb-head-t">
                         <h2>协同工作台</h2>
-                        <p class="hint">先用最便宜的路径：单 Agent 默认；只有目标能拆成独立子任务时才用协同拆解。先预览，再花钱。</p>
+                        <p class="page-desc">写清目标后点派发即可。默认单个 Agent 执行、成本最低；目标能拆成独立子任务时再用协同拆解。派发前先预览，再确认花费。</p>
                     </div>
                     <div class="cb-status" id="cbStatus" aria-label="运行环境状态">
                         <span class="cb-chip" id="cbModels">网关 …</span>
-                        <span class="cb-chip" id="cbProviders">provider …</span>
-                        <span class="cb-chip" id="cbCredits">credits …</span>
-                        <span class="cb-chip" id="cbFlash">flash …</span>
+                        <span class="cb-chip" id="cbProviders">服务商 …</span>
+                        <span class="cb-chip" id="cbCredits">额度 …</span>
+                        <span class="cb-chip" id="cbFlash">快速模型 …</span>
                         <span class="cb-chip" id="cbRunning">运行中 …</span>
                     </div>
                 </header>
@@ -772,24 +778,24 @@
                         <button type="button" class="cb-left-hd" id="cbLeftToggle"
                                 aria-expanded="false" aria-controls="cbLeftBody">
                             <svg class="i xs" aria-hidden="true"><use href="#i-chevron-right"/></svg>
-                            <span>新建任务</span><span class="hint" id="cbLeftHint">点开展开参数</span>
+                            <span>新建任务</span><span class="hint" id="cbLeftHint">点开填写目标与参数</span>
                         </button>
                         <div class="cb-box" id="cbLeftBody" data-mode="single">
                             <div class="cb-lab" for="taskGoal">目标</div>
                             <textarea id="taskGoal" class="doc" style="min-height:78px"
                                 placeholder="一句话说清楚要什么结果；多个独立子目标才切协同拆解"></textarea>
                             <div class="cb-advice" id="cbAdvice">
-                                <span class="hint">输入目标后给出模式建议与 token 量级（不调用 LLM）</span>
+                                <span class="hint">输入目标后会给出模式建议与预计 token 量级</span>
                             </div>
                             <div class="cb-lab">执行模式</div>
                             <div class="cb-modes" role="radiogroup" aria-label="执行模式">
                                 <button type="button" class="cb-mode on" data-cb-mode="single"
                                         role="radio" aria-checked="true">
-                                    <b>单 Agent</b><span>1 任务 · 成本最低</span>
+                                    <b>单 Agent</b><span>一个任务完成，成本最低</span>
                                 </button>
                                 <button type="button" class="cb-mode" data-cb-mode="collab"
                                         role="radio" aria-checked="false">
-                                    <b>协同拆解</b><span>2–4 任务 DAG · 约 3–5× token</span>
+                                    <b>协同拆解</b><span>拆成 2–4 个子任务并行，约 3–5 倍 token</span>
                                 </button>
                             </div>
                             <input type="hidden" id="cbTaskMode" value="single">
@@ -1376,10 +1382,11 @@
                         <div class="sp-r">
                             <span class="hint" id="skillHint"></span>
                             <button class="btn ghost sm" id="skillRefresh" onclick="refreshSkillView()"
-                                    title="刷新当前视图（目录 / 调用记录）"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
+                                    title="刷新当前页签"><svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg>刷新</button>
                         </div>
                     </div>
 
+                    <p class="page-desc" style="margin:0 16px 4px">查看本机全部技能、谁调用过它们，并从商店安装新技能。点一行可读正文。</p>
                     <!-- ── 视图一：技能目录 ── -->
                     <div id="skillViewCatalog" role="tabpanel" aria-labelledby="skillTabCatalog">
                         <!-- 统计条：每个数字都来自后端字段（list/zombies/invocations），
@@ -1389,7 +1396,7 @@
                             <div class="toolbar">
                                 <input id="skillQ" placeholder="按名称 / 描述过滤…" oninput="skillQDebounced()" style="max-width:260px">
                                 <button class="btn ghost sm sk-clear" id="skillQClear" hidden
-                                        onclick="clearSkillFilter()" aria-label="清空搜索">清除</button>
+                                        onclick="clearSkillFilter()" aria-label="清空过滤">清空</button>
                                 <select id="skillRoute" onchange="renderSkillList()" style="max-width:190px"><option value="">全部发现点</option></select>
                                 <select id="skillSort" onchange="renderSkillList()" style="max-width:130px" title="排序方式">
                                     <option value="">默认排序</option>
@@ -1398,14 +1405,14 @@
                                 </select>
                                 <span class="chip pick" id="skillZombieOnly" role="button" tabindex="0"
                                       onclick="toggleSkillZombieOnly()"
-                                      title="只看近 7 天零调用的技能（数据源 /api/skill/zombies）">只看零调用</span>
+                                      title="只看近 7 天没有被调用过的技能">只看零调用</span>
                                 <!-- v0.13.165：/api/skill/catalog 的入口。它和 /list 的差别不是
                                      「另一份数据」，而是 agent 启动时真正看到的**发现面**：
                                      整包 digest / 文件数 / 字节数 / 估算 token，用来判断「值不值得读」。 -->
                                 <button class="btn ghost sm" id="skillCatalogBtn" onclick="skillShowCatalog()"
-                                        title="给 agent 启动时用的 L1 目录（/api/skill/catalog）：含整包指纹与估算 token">L1 目录</button>
+                                        title="Agent 启动时看到的技能清单，含文件数与预计 token">启动清单</button>
                                 <span class="hint sk-cnt" id="skillCount"></span>
-                                <span class="hint" id="skillRouteHint">只读门面：点行或「查看」读正文（脱敏）</span>
+                                <span class="hint" id="skillRouteHint">点一行查看技能正文</span>
                             </div>
                         </div>
                         <div class="sp-bd box"><div id="skillList" class="sp-list">加载中…</div></div>
@@ -1425,7 +1432,7 @@
                                 <button class="btn ghost sm" onclick="clearInvFilters()" title="清空名称 / 调用方过滤">清空过滤</button>
                                 <span class="hint sk-cnt" id="invCount"></span>
                             </div>
-                            <div class="hint" style="margin:-6px 0 12px">两源合并：hub 通道（profile_events · skill.invoke）+ 会话转录采集（标「转录采集」）；写盘与纯提及不计，置信度封顶 medium</div>
+                            <div class="desc-note" title="合并 AgentHub 记录与会话转录采集；仅提及不算调用">谁在什么时候调用了哪个技能。仅在对话里提及、没有真正调用的不计入。</div>
                         </div>
                         <div class="sk-inv-sum" id="skillInvSummary">加载中…</div>
                         <div class="sp-bd box"><div id="skillInvocations" class="sp-list">加载中…</div></div>
@@ -1437,16 +1444,13 @@
                     <div id="skillViewStore" role="tabpanel" aria-labelledby="skillTabStore" style="display:none">
                         <div class="sp-tools">
                             <div class="toolbar">
-                                <input id="storeQ" placeholder="搜索技能商店（如 pdf / 翻译 / calendar）…"
+                                <input id="storeQ" placeholder="检索技能，如 pdf、翻译、calendar…"
                                        style="max-width:300px" onkeydown="if(event.key==='Enter'){event.preventDefault();searchStore();}">
                                 <select id="storeRoute" style="max-width:190px" title="安装到哪个发现点"></select>
-                                <button class="btn sm" id="storeSearchBtn" onclick="searchStore()">搜索</button>
+                                <button class="btn sm" id="storeSearchBtn" onclick="searchStore()">检索</button>
                                 <span class="hint sk-cnt" id="storeCount"></span>
                             </div>
-                            <div class="hint" style="margin:-6px 0 12px" id="storeHint">
-                                来源 SkillHub（skillhub.cn）· 安装＝把技能文件落到所选发现点 ·
-                                调用走本仓 /api/skill/invoke，正文不出机器
-                            </div>
+                            <div class="desc-note" id="storeHint">从 SkillHub 检索技能，安装到所选位置后即可被 Agent 调用。</div>
                             <!-- 自动兜底 + 账号：两行都**只读后端字段**（/store/status 的
                                  auto / auth），开关与额度不在前端另存一份真相。 -->
                             <div class="sk-store-meta">
@@ -1467,7 +1471,7 @@
                             </div>
                             <div class="hint" id="storeAcqResult" style="margin:2px 0 12px"></div>
                         </div>
-                        <div class="sp-bd box"><div id="storeList" class="sp-list">输入关键词后按回车或点「搜索」。</div></div>
+                        <div class="sp-bd box"><div id="storeList" class="sp-list">输入关键词后按回车或点「检索」。</div></div>
                     </div>
                 <!-- ── 视图四：权重榜（/api/skill/usage 只读投影；分数在服务端算）──
                          为什么要这个视图：端点 2026-10-20 就有了、14 例测试也齐，
@@ -1489,7 +1493,7 @@
                             <label class="hint" for="usageCaller">调用方</label>
                             <select id="usageCaller" data-usage-filter title="只看某个 agent 的使用与曝光（服务端重算分数）"><option value="">全部</option></select>
                             <span class="hint sk-cnt" id="usageCount"></span>
-                            <span class="hint">use = 2×点名 + 1×自动激活 + 1×读取；score = use² / (use + 曝光)</span>
+                            <span class="hint" title="use = 2×点名 + 1×自动激活 + 1×读取；score = use² / (use + 曝光)">按真实使用情况打分：被点名和自动激活越多、曝光后没被用越少，排名越靠前</span>
                         </div>
                         <div class="sp-bd box"><div id="skillUsageList" class="sp-list">加载中…</div></div>
                     </div>
@@ -2208,7 +2212,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=64c74cde';
+      var HUB_SRC = '/static/hub.js?v=91f9334d';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

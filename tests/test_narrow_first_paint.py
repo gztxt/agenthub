@@ -202,7 +202,7 @@ class NarrowFirstPaintTest(unittest.TestCase):
         """
         narrow_block = block_containing(_code(), ".home-wrap", what="主页窄屏排版块")
         # 本批在窄屏块里新写的类选择器（不含 .sidebar / .header 等既有结构）
-        NEW_SELECTORS = (".home-brand-txt", ".home-desc", ".home-kicker",
+        NEW_SELECTORS = (".home-brand-txt", ".home-desc", ".group-label",
                          ".home-stat", ".home-wrap", ".only-wide", ".only-narrow")
         for sel in NEW_SELECTORS:
             with self.subTest(sel=sel):

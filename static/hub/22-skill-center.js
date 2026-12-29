@@ -176,7 +176,7 @@ async function loadStoreStatus() {
     if (hint) {
       hint.innerHTML = STORE_STATE.available
         ? '来源 SkillHub（' + escapeHtml(String(d.version || '')) +
-          '）· 安装＝把技能文件落到所选发现点 · 调用走本仓 /api/skill/invoke，正文不出机器'
+          '）：检索后安装到所选位置，即可被 Agent 调用'
         : '<span class="sk-inv-bad">SkillHub 不可用：' + escapeHtml(STORE_STATE.error) +
           '</span> <span class="hint">（CLI 缺失或不可执行，安装见 skillhub.cn/install/skillhub.md）</span>';
     }
@@ -925,7 +925,7 @@ function renderSkillList() {
     // （v0.13.59 引入，渲染出的属性值只剩函数名+左括号 ⇒ 点击静默 SyntaxError，见
     // bindSkillViewDelegation 注释）。属性值走 escapeHtml（含 " 转义），dataset 读回原值。
     '<button class="btn sm" data-sk-view="1" data-name="' + escapeHtml(s.name) +
-    '" data-route="' + escapeHtml(rt == null ? '' : rt) + '" title="读全文（脱敏）">查看</button></span></div>';
+    '" data-route="' + escapeHtml(rt == null ? '' : rt) + '" title="查看技能正文">查看</button></span></div>';
   }).join('') || ('<div class="sk-empty"><b>没有匹配的技能</b>（当前 ' + zrows.length + ' / ' +
     total + ' 条）。' + (q ? '已启用模糊匹配仍无结果 ⇒ 换关键词，或到「诊断 → 发现点自检」查该目录是否被扫到。' :
       '当前筛选条件下没有条目。') +

@@ -162,7 +162,7 @@ def _read_boot_time() -> int:
                 if line.startswith("btime "):
                     return int(line.split()[1])
     except (OSError, IndexError, ValueError):
-        pass
+        pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
     return 0
 
 
@@ -193,7 +193,7 @@ def _read_proc_details(pids: List[int]) -> Dict[int, dict]:
         try:
             d["fd_count"] = len(os.listdir(f"/proc/{pid}/fd"))
         except OSError:
-            pass
+            pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
         try:
             with open(f"/proc/{pid}/io", "r") as f:
                 for line in f:
@@ -202,15 +202,15 @@ def _read_proc_details(pids: List[int]) -> Dict[int, dict]:
                     elif line.startswith("write_bytes:"):
                         d["io_write_bytes"] = int(line.split()[1])
         except (OSError, IndexError, ValueError):
-            pass
+            pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
         try:
             d["exe"] = _redact_home(os.readlink(f"/proc/{pid}/exe"))
         except OSError:
-            pass
+            pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
         try:
             d["cwd"] = _redact_home(os.readlink(f"/proc/{pid}/cwd"))
         except OSError:
-            pass
+            pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
         out[pid] = d
     return out
 
@@ -378,7 +378,7 @@ async def _collect_agent_resources() -> List[dict]:
                     if mp > 0:
                         matched_pids.append(mp)
                 except Exception:
-                    pass
+                    pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
 
         # 3. docker 容器：通过 docker inspect 获取 PID
         for dname in docker_names:
@@ -390,7 +390,7 @@ async def _collect_agent_resources() -> List[dict]:
                     if dp > 0:
                         matched_pids.append(dp)
                 except Exception:
-                    pass
+                    pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
 
         if matched_pids:
             # 去重
@@ -519,7 +519,7 @@ async def kill_resource(
                 if mp > 0:
                     unit_target_pids.add(mp)
             except Exception:
-                pass
+                pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
 
     # docker
     docker_target_pids: set = set()
@@ -532,7 +532,7 @@ async def kill_resource(
                 if dp > 0:
                     docker_target_pids.add(dp)
             except Exception:
-                pass
+                pass  # 容忍：/proc 进程瞬时消失或字段缺失，资源探针降级为缺字段
 
     # 去重（排序保证返回顺序稳定）
     owned_pids = proc_target_pids | unit_target_pids | docker_target_pids

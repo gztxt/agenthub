@@ -218,8 +218,21 @@ READ_DENY_BODY = {
 }
 
 
+#: 显式信任本地反代时才允许带转发头的请求享受回环匿名（默认不信任：
+#: 本地反代会把外网请求伪装成 127.0.0.1，转发头是唯一线索）。
+TRUST_PROXY = os.environ.get("HUB_TRUST_PROXY", "") == "1"
+_FORWARD_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded")
+
+
+def has_forward_headers(headers) -> bool:
+    try:
+        return any(headers.get(h) for h in _FORWARD_HEADERS)
+    except Exception:
+        return False
+
+
 def read_verdict(client_host: str, path: str, identity: bool,
-                 users_ready: bool) -> Tuple[str, str]:
+                 users_ready: bool, forwarded: bool = False) -> Tuple[str, str]:
     """读令牌门纯判定（便于 L0 空 HOME 取证，同 decide 的形态）。返回 (verdict, reason)。
 
     verdict："allow" / "deny" / "misconfig"。
@@ -229,7 +242,7 @@ def read_verdict(client_host: str, path: str, identity: bool,
     """
     if READ_TOKEN_DISABLED:
         return "allow", "HUB_READ_TOKENS=0 整门关闭"
-    if _is_loopback(client_host or ""):
+    if _is_loopback(client_host or "") and not (forwarded and not TRUST_PROXY):
         return "allow", "回环来源保持匿名"
     if any(path.startswith(p) for p in _READ_TOKEN_ALLOW):
         return "allow", "读放行前缀"
@@ -289,7 +302,7 @@ async def read_gate(request, call_next):
         users_ready = _db_r.is_open()
     except Exception:  # noqa: BLE001
         users_ready = False
-    verdict, reason = read_verdict(host, path, False, users_ready)
+    verdict, reason = read_verdict(host, path, False, users_ready, forwarded=has_forward_headers(request.headers))
     if verdict == "allow":
         request.state.actor = "user:reader"
         # 匿名放行（回环 / 公共读前缀）⇒ 没有身份。

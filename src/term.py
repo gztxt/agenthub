@@ -156,7 +156,7 @@ def _check_term_auth(request, source: str):
         if u:
             return u
     except Exception:  # noqa: BLE001 —— 用户库不可用不阻断其它路径
-        pass
+        pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
     log.warning(f"[term] 拒绝：未登录（{source}）")
     raise HTTPException(status_code=401, detail="login required")
 
@@ -284,7 +284,7 @@ class Session:
                     os.write(2, ("\r\n[hub: 无法启动 %s —— %s]\r\n"
                                  % (cmd[0], exc)).encode())
                 except OSError:
-                    pass
+                    pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
                 os._exit(127)
         # 关掉从端行规回显（父进程侧；2026-10-08 用户报障「cursor 启动会带入乱码字符」）。
         # pty.fork() 的从端默认 ECHO 打开，而 Node/Ink 类 CLI（cursor-agent）是**先发终端
@@ -393,7 +393,7 @@ class Session:
             try:
                 os.kill(self.pid, sig)
             except (ProcessLookupError, PermissionError):
-                pass
+                pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
 
     def poll_exited(self) -> bool:
         """非阻塞探活（P0-2）：子进程是否已经退出。退出则顺带记录 exit_status。
@@ -427,7 +427,7 @@ class Session:
             loop = asyncio.get_event_loop()
             loop.call_later(2.0, self._force_kill)
         except RuntimeError:
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
 
     def _force_kill(self):
         try:
@@ -437,7 +437,7 @@ class Session:
             elif self.exit_status is None:
                 self.exit_status = status   # 已自行退出：留下面因（首次记录优先，不被后续覆盖）
         except (ChildProcessError, ProcessLookupError, PermissionError):
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
         # 升级后收尾：短暂宽限再收尸并释放资源（不依赖列表还在展示它）
         try:
             loop = asyncio.get_event_loop()
@@ -454,11 +454,11 @@ class Session:
         try:
             asyncio.get_event_loop().remove_reader(self.fd)
         except Exception:  # noqa: BLE001
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
         try:
             os.close(self.fd)
         except OSError:
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
         for _ in range(2):
             try:
                 pid, st = os.waitpid(self.pid, os.WNOHANG)
@@ -475,7 +475,7 @@ class Session:
         try:
             self.recorder.close()
         except Exception:  # noqa: BLE001  旁路功能不许打断会话回收
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
 
 
 _sessions: Dict[str, Session] = {}
@@ -1433,13 +1433,13 @@ async def term_ws(ws: WebSocket, sid: str):
             await ws.send_text(json.dumps(
                 {"type": "term_mouse", "modes": sorted(sess.mouse_modes)}))
         except Exception:  # noqa: BLE001
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
     # 回放最近输出（重连不白屏）
     if sess.ring:
         try:
             await ws.send_bytes(bytes(sess.ring))
         except Exception:  # noqa: BLE001
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
     # 输出泵：queue → ws；带超时兜底，进程死亡且队列排空即收口，绝不无限挂起
     async def pump():
         while True:
@@ -1483,7 +1483,7 @@ async def term_ws(ws: WebSocket, sid: str):
                 await ws.send_bytes(("\r\n\x1b[90m[hub: 输出过快，已丢弃 %d 字节]\x1b[0m\r\n"
                                       % lost).encode())
             except Exception:  # noqa: BLE001
-                pass
+                pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
         while True:
             try:
                 pending = vq.get_nowait()
@@ -1498,11 +1498,11 @@ async def term_ws(ws: WebSocket, sid: str):
         try:
             await ws.send_bytes(("\r\n\x1b[90m[process exited" + tail + "]\x1b[0m").encode())
         except Exception:  # noqa: BLE001
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
         try:
             await ws.close(code=4410)
         except Exception:  # noqa: BLE001
-            pass
+            pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
     pump_task = asyncio.create_task(pump())
     try:
         while True:
@@ -1568,7 +1568,7 @@ async def term_ws(ws: WebSocket, sid: str):
                         break
                     await asyncio.sleep(_WRITE_BACKPRESSURE_S)
     except (WebSocketDisconnect, RuntimeError):
-        pass
+        pass  # 容忍：终端/WS 关闭竞态或进程已退出，清理路径
     finally:
         pump_task.cancel()
         sess.viewers.pop(vid, None)

@@ -84,3 +84,23 @@ class TestReadTokenL0(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestForwardedLoopback(unittest.TestCase):
+    def test_loopback_with_forward_headers_denied(self):
+        v, r = writeauth.read_verdict("127.0.0.1", "/api/agents", False, True, forwarded=True)
+        self.assertEqual(v, "deny", (v, r))
+
+    def test_loopback_trust_proxy_allows_forwarded(self):
+        old = writeauth.TRUST_PROXY
+        writeauth.TRUST_PROXY = True
+        try:
+            v, r = writeauth.read_verdict("127.0.0.1", "/api/agents", False, True, forwarded=True)
+            self.assertEqual(v, "allow", (v, r))
+        finally:
+            writeauth.TRUST_PROXY = old
+
+    def test_has_forward_headers(self):
+        self.assertTrue(writeauth.has_forward_headers({"x-forwarded-for": "1.2.3.4"}))
+        self.assertTrue(writeauth.has_forward_headers({"x-real-ip": "1.2.3.4"}))
+        self.assertFalse(writeauth.has_forward_headers({}))

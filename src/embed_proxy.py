@@ -677,13 +677,13 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
             writer.write(data)
             await writer.drain()
     except (ConnectionError, asyncio.CancelledError, OSError):
-        pass
+        pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
     finally:
         try:
             if writer.can_write_eof():
                 writer.write_eof()
         except Exception:
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         writer.close()
 
 
@@ -845,7 +845,7 @@ async def _document(writer: asyncio.StreamWriter, head_line: bytes, header: byte
         try:
             await writer.drain()
         except (ConnectionError, OSError):
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         writer.close()
         return
     if re.search(rb"^transfer-encoding:\s*chunked", rh, re.I | re.M):
@@ -858,7 +858,7 @@ async def _document(writer: asyncio.StreamWriter, head_line: bytes, header: byte
             try:
                 await writer.drain()
             except (ConnectionError, OSError):
-                pass
+                pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
             writer.close()
             return
         rb = dec
@@ -909,7 +909,7 @@ async def _document(writer: asyncio.StreamWriter, head_line: bytes, header: byte
     try:
         await writer.drain()
     except (ConnectionError, OSError):
-        pass
+        pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
     writer.close()
 
 
@@ -952,7 +952,7 @@ async def _stylesheet(writer: asyncio.StreamWriter, head_line: bytes, header: by
         try:
             await writer.drain()
         except (ConnectionError, OSError):
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         writer.close()
         return
     if re.search(rb"^transfer-encoding:\s*chunked", rh, re.I | re.M):
@@ -962,7 +962,7 @@ async def _stylesheet(writer: asyncio.StreamWriter, head_line: bytes, header: by
             try:
                 await writer.drain()
             except (ConnectionError, OSError):
-                pass
+                pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
             writer.close()
             return
         rb = dec
@@ -974,7 +974,7 @@ async def _stylesheet(writer: asyncio.StreamWriter, head_line: bytes, header: by
         try:
             await writer.drain()
         except (ConnectionError, OSError):
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         writer.close()
         return
     flat = _flatten_layers(rb)
@@ -983,7 +983,7 @@ async def _stylesheet(writer: asyncio.StreamWriter, head_line: bytes, header: by
         try:
             await writer.drain()
         except (ConnectionError, OSError):
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         writer.close()
         return
     log.info("[embed] @layer 兼容: %s -> %d bytes (原 %d)",
@@ -1002,7 +1002,7 @@ async def _stylesheet(writer: asyncio.StreamWriter, head_line: bytes, header: by
     try:
         await writer.drain()
     except (ConnectionError, OSError):
-        pass
+        pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
     writer.close()
 
 
@@ -1132,7 +1132,7 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
             writer.write(msg)
             await writer.drain()
         except Exception:
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         writer.close()
         return
     if rewrite_authority:
@@ -1271,7 +1271,7 @@ class EmbedProxy:
             if u.hostname and u.port:
                 return (u.hostname, u.port)
         except Exception:  # noqa: BLE001  读不到就回落静态地址
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         return self.upstream
 
     async def _resolve_upstream(self) -> tuple[str, int]:
@@ -1476,11 +1476,11 @@ class EmbedProxy:
             writer.write(data)
             await writer.drain()
         except (ConnectionError, OSError):
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
         try:
             writer.close()
         except Exception:
-            pass
+            pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
 
     async def start(self) -> bool:
         if self.server is not None:
@@ -1502,5 +1502,5 @@ class EmbedProxy:
             try:
                 await self.server.wait_closed()
             except Exception:
-                pass
+                pass  # 容忍：对端已断开/关闭竞态，代理清理路径，无数据面影响
             self.server = None

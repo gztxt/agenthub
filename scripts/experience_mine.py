@@ -36,7 +36,7 @@ import db                                   # noqa: E402
 from config import config                   # noqa: E402
 from dataset_pipeline import assert_free_model  # noqa: E402
 
-DEFAULT_MODEL = "workbuddy/deepseek-v4.1-flash"  # 2026-11-19：CCR 下线，改 magpie 在册模型
+DEFAULT_MODEL = "openrouter/~z-ai/glm-latest:free"  # 2026-12-30：workbuddy 已下架 catalog，改 free 模型（assert_free 放行 :free）
 EXPIRE_DAYS = 180
 
 

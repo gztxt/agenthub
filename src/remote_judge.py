@@ -62,7 +62,7 @@ API_KEY = os.getenv("MANAGER_LLM_API_KEY", "")
 #: 2026-11-18：magpie 在册模型；原 alibaba/* 随 CCR :3456 下线已失效。
 #: 选 workbuddy/glm-5.3（非 flash 强档）：judge 产物是 ~100 字 JSON 判定，错了会污染
 #: `audit.first_pass` 这类决策指标；30s 单题预算内够用。
-MODEL = os.getenv("JUDGE_MODEL", "workbuddy/glm-5.3")
+MODEL = os.getenv("JUDGE_MODEL", "dumate/qwen3.8-max")
 
 #: 单题硬超时（秒）。agnes-2.5-flash 实测 2.0/6.5/3.4s；30s 给冷启动与排队留余量，
 #: 又能在 5 题 × 30s 内被 vitals 的 180s 兜住。

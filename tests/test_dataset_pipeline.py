@@ -50,18 +50,18 @@ class TestModelDiscipline(unittest.TestCase):
         只断言「不是旧 ID」不够 —— 下次别的 ID 死了仍会通过。
         真闸门是将配置模型与 `GET :3425/v1/models` 交叉校验（见 docs 第 12 点）。
         """
-        self.assertEqual(dp.DEFAULT_MODEL, "workbuddy/deepseek-v4.1-flash")
-        self.assertTrue(dp.DEFAULT_MODEL.startswith("workbuddy/"))
+        self.assertEqual(dp.DEFAULT_MODEL, "openrouter/~z-ai/glm-latest:free")
+        self.assertTrue(dp.DEFAULT_MODEL.endswith(":free"))
 
     def test_auto_router_is_rejected(self):
         with self.assertRaises(ValueError):
             dp.assert_free_model("openrouter/auto")
 
-    def test_magpie_models_are_accepted(self):
-        """2026-11-19：magpie 在册免费账号模型（workbuddy/raccoon）准入。"""
-        dp.assert_free_model("workbuddy/deepseek-v4.1-flash")
-        dp.assert_free_model("raccoon/sn-glm-5-3")
-        dp.assert_free_model("auto/glm-5.3-flash")
+    def test_dead_magpie_prefixes_are_rejected(self):
+        """2026-12-30：workbuddy/raccoon/auto 已下架 catalog，不再准入。"""
+        for m in ("workbuddy/deepseek-v4.1-flash","raccoon/sn-glm-5-3","auto/glm-5.3-flash"):
+            with self.assertRaises(ValueError):
+                dp.assert_free_model(m)
 
     def test_dead_agnes_is_rejected(self):
         """回归钉子：agnes 已被上游摘掉，留着它通过准入就会在运行时才炸。"""

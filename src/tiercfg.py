@@ -41,14 +41,14 @@ from typing import Any, Dict, List, Optional, Tuple
 #: 默认档位。ID 必须在网关清单里（运行时逐个校验，不在就跳过并给原因）。
 #: 2026-11-26 改判：CCR 于 11-17 下线、网关换 magpie :3425，`alibaba/*` 全部不在册
 #: （实测 53 个模型里 0 个 alibaba）⇒ model_gate=missing、档位阶梯空转。
-#: 换成 magpie 清单内在役的 `workbuddy/*`：t1 快/免费、t2 中、t3 强，仍是三档阶梯。
+#: 2026-12-30 workbuddy/* 全部下架 catalog，换 dumate dm-auto 自动路由+openrouter：t1 快、t2 中、t3 强。
 #: 档内成员只做「挂了换一个」，同档能力接近；跨档才是阶梯。
 #: ⚠ 档位顺序本身**仍无测量支撑**（只有历史时延实测，且那是 alibaba 时代的），
 #:   别把本表当成能力排序的证据；真顺序由 audit 的 verdict 校验。
 DEFAULT_TIERS: Dict[str, Tuple[str, ...]] = {
-    "t1": ("workbuddy/hy4flash-free", "workbuddy/deepseek-v4.1-flash"),
-    "t2": ("workbuddy/deepseek-v4-pro", "workbuddy/glm-5.3-flash"),
-    "t3": ("workbuddy/glm-5.4", "workbuddy/kimi-k3.1-pro"),
+    "t1": ("openrouter/tencent/hy4.1-flash", "dumate/dm-auto-model/text.L0"),
+    "t2": ("dumate/dm-auto-model/text.L1", "dumate/kimi-k31"),
+    "t3": ("dumate/qwen3.8-max", "dumate/qwen4-max"),
 }
 
 #: difficulty 1/2/3 → 档位。

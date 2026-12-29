@@ -34,7 +34,7 @@ import hook             # noqa: E402
 #: 非会话调模默认（2026-11-19 改判：CCR :3456 下线，`alibaba/*` 已不在 magpie 清单）。
 #    仍可通过 --model 或 MEMORY_LLM_MODEL 环境变量覆盖。
 #: ⚠️ 计费：`.env` 里 `MEMORY_LLM_MODEL` 与本处同一个槽；workbuddy 是免费账号额度，不扣钱。
-DEFAULT_MODEL = "workbuddy/deepseek-v4.1-flash"
+DEFAULT_MODEL = "openrouter/~z-ai/glm-latest:free"  # 2026-12-30 workbuddy 下架
 
 #: 轨迹 → 样本的默认声明（可被 spec 覆盖）。
 DEFAULT_SPEC = {
@@ -65,9 +65,7 @@ def assert_free_model(model) -> None:
     m = str(model or "")
     if m.endswith(":free"):
         return
-    if m.startswith(("workbuddy/", "raccoon/", "auto/")):
-        return  # magpie 在册的免费账号模型（2026-11-19 起）
-    raise ValueError("非会话调模只允许 workbuddy/* / raccoon/* / auto/* / *:free，得到 %r（严禁 openrouter/auto）" % model)
+    raise ValueError("非会话调模只允许 *:free（2026-12-30 workbuddy/raccoon/auto 已下架 catalog），得到 %r（严禁 openrouter/auto）" % model)
 
 
 def _sha(s: str) -> str:

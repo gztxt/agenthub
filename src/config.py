@@ -98,7 +98,7 @@ class Config:
         # 默认值为 magpie 在册模型，真值由 .env override。
         self.manager_llm_base = os.getenv("MANAGER_LLM_BASE_URL", "http://127.0.0.1:3425/v1")
         self.manager_llm_key = os.getenv("MANAGER_LLM_API_KEY", "")
-        self.manager_llm_model = os.getenv("MANAGER_LLM_MODEL", "workbuddy/deepseek-v4.1-flash")
+        self.manager_llm_model = os.getenv("MANAGER_LLM_MODEL", "dumate/dm-auto-model/text.L1")
 
         # Hook 遥测写入鉴权（留空=仅回环可写）
         self.hook_auth_token = os.getenv("HOOK_AUTH_TOKEN", "")

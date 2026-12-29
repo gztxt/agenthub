@@ -35,6 +35,7 @@ import db          # noqa: E402
 import tasks       # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
 import tasks_runner as runner  # noqa: E402
+import tasks_lease as lease  # noqa: E402
 import adapters.cli_agent as cli  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
@@ -94,7 +95,7 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         self._saved = {
             "conc": tiers.MAX_CONCURRENCY,
             "sleep": tiers.LOOP_SLEEP_S,
-            "lease": getattr(runner, "TASK_LEASE_TTL_S", None),
+            "lease": getattr(lease, "TASK_LEASE_TTL_S", None),
             "start": runner._start_runner,
             "runners": dict(runner._runners),
             "active": dict(runner._ACTIVE_TASKS),
@@ -128,7 +129,7 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         tiers.MAX_CONCURRENCY = self._saved["conc"]
         tiers.LOOP_SLEEP_S = self._saved["sleep"]
         if self._saved["lease"] is not None:
-            runner.TASK_LEASE_TTL_S = self._saved["lease"]
+            lease.TASK_LEASE_TTL_S = self._saved["lease"]
         db._conn = self._saved_conn
         tasks.set_context(chat_fn=self._saved["chat_fn"])
 

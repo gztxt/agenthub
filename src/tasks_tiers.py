@@ -76,11 +76,11 @@ DEP_OK_STATUSES = ("success", "submitted")
 # ── 转移表（T-07）────────────────────────────────────────────────────
 # 反推依据：全仓 `UPDATE tasks SET status=` 写点逐一登记（2026-12-11 grep 全量）。
 # 规范转移（主干）在此；两条运维复活**故意不在表内**，统一走恢复入口
-# `tasks_runner.recover_task_status(kind=...)`，按来源区分：
+# `tasks_state.recover_task_status(kind=...)`，按来源区分：
 #   · failed→pending   （manual_retry=tasks.retry_run 人工重跑；auto_retry=执行期自动重试）
 #   · blocked→pending  （manual_retry=tasks.retry_run 人工重跑；system_recovery=runner 自愈）
 # 理由：任务书硬要求「终态无出边」；把复活写进表会让终态有出边、状态机失去收敛语义。
-# 非法转移由 tasks_runner.set_task_status 一律拒绝并抛 ValueError，不再有 shadow 放行。
+# 非法转移由 tasks_state.set_task_status 一律拒绝并抛 ValueError，不再有 shadow 放行。
 RETRY_KINDS = ("manual_retry", "system_recovery", "auto_retry")
 REVIVE_RULES = {
     ("failed", "pending"): frozenset(("manual_retry", "auto_retry")),
@@ -1013,8 +1013,8 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
     if known and exec_agent and exec_agent not in known:
         nxt_agent = pick_healthy_agent(exec_agent, known, _agent_scores())
         if nxt_agent:
-            import tasks_runner as _runner
-            _runner.recover_task_status(
+            import tasks_state as _state
+            _state.recover_task_status(
                 run_id, row["task_id"], "pending",
                 why="agent_selfheal:not_in_pool", kind="auto_retry",
                 sets=[("agent_id=?", (nxt_agent,)),
@@ -1064,8 +1064,8 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
                 prefer_agent_default=prefers_agent_default(err, reason, row.get("error")),
                 avoid_providers=avoid)
             if nxt:
-                import tasks_runner as _runner
-                _runner.recover_task_status(
+                import tasks_state as _state
+                _state.recover_task_status(
                     run_id, row["task_id"], "pending",
                     why="model_fallback:model_unusable", kind="auto_retry",
                     sets=[("model_planned=?", (nxt,)),
@@ -1098,8 +1098,8 @@ def _schedule_exec_retry(run_id: str, row: dict, err: str, reason: str,
     # ⚠ 不在这里写 agent_id / model_planned：真正的换人换模型发生在派发时的
     # `_resolve_exec_target`（它按 attempts 再算一次 escalate_target）。这里也写就等于
     # 一跳两档（2026-11-30 自我纠正）。
-    import tasks_runner as _runner
-    _runner.recover_task_status(
+    import tasks_state as _state
+    _state.recover_task_status(
         run_id, row["task_id"], "pending", why="auto_retry:escalate", kind="auto_retry",
         sets=[("attempts=?", (attempts_done + 1,)),
               ("error=?", (("%s（自动重试 %d/%d，升档 %s→%s）"

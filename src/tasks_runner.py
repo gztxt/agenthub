@@ -59,197 +59,24 @@ from tasks_snapshot import (  # noqa: F401
     _begin_file_snapshot, _finish_file_snapshot, _prune_file_snapshots,
     _restore_existing_snapshot, _snapshot_log,
 )
-
-
-def set_task_status(run_id, task_id, to, *, why="", sets=None, where_extra=None,
-                    expected_version=None, _recovery_kind=None):
-    """统一状态写入入口（T2-01 严格态）。
-
-    先读当前状态校验（`tasks_tiers` 是唯一真源）：
-    · `to` 必须在 `TASK_STATUSES` 白名单内，`why`（reason）必须非空；
-    · 普通迁移只认 `transition_ok(frm, to)`；
-    · 终态复活只认 `revive_ok(frm, to, kind)`，由 `recover_task_status` 显式传
-      `_recovery_kind`（人工重试 / 系统恢复 / 自动重试）；
-    · 非法迁移 ⇒ 记 `[task_sm]` warning 与 `task_exec/status_mismatch` 事件后
-      **抛 ValueError 且不写库**（不再有 shadow 放行分支）。
-
-    `sets=[(片段, 参数元组), ...]`：承载原 UPDATE 中 status 以外的列赋值（逐字等价搬运）。
-    `where_extra=(片段, 参数元组)`：追加的 AND 条件（如恢复路径的 `status='running'` 守卫）。
-    行不存在（SELECT 无结果）⇒ frm=None，不校验来源状态，UPDATE 影响 0 行并返回 0。
-    `expected_version`：T5-02 乐观锁条件（追加 `AND version=?`）；版本过期或行不存在
-    均返回 0，由调用方判定冲突，不在此抛错。
-    返回 `db.execute` 的影响行数。
-    """
-    if to not in _tiers.TASK_STATUSES:
-        raise ValueError("未知目标状态 run=%s task=%s to=%r" % (run_id, task_id, to))
-    why = str(why or "").strip()
-    if not why:
-        raise ValueError("状态迁移必须带 reason（why）run=%s task=%s to=%s"
-                         % (run_id, task_id, to))
-    rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
-                    (run_id, task_id))
-    frm = rows[0]["status"] if rows else None
-    if frm is not None:
-        legal = _tiers.transition_ok(frm, to)
-        if not legal and _recovery_kind is not None:
-            legal = _tiers.revive_ok(frm, to, _recovery_kind)
-        if not legal:
-            msg = _tiers.explain(frm, to)
-            if _recovery_kind is not None:
-                msg += "；恢复来源 kind=%r 不允许该复活" % (_recovery_kind,)
-            log.warning("[task_sm] 非法状态迁移 run=%s task=%s from=%s to=%s why=%s：%s",
-                        run_id, task_id, frm, to, why, msg)
-            try:
-                db.log_profile_event("task_exec", "runner", "status_mismatch", 0,
-                                     trace_id=run_id,
-                                     detail={"task": task_id, "from": frm, "to": to,
-                                             "why": why, "explain": msg,
-                                             "kind": _recovery_kind})
-            except Exception:  # noqa: BLE001 —— 留痕失败不得覆盖拒绝原因
-                pass
-            raise ValueError("非法状态转移 run=%s task=%s why=%s：%s"
-                             % (run_id, task_id, why, msg))
-    # `to` 已过 TASK_STATUSES 白名单，字面量拼接让 params 保持只含 sets 参数。
-    sql = "UPDATE tasks SET status='%s'" % to
-    params = []
-    for frag, fparams in (sets or []):
-        sql += "," + frag
-        params.extend(fparams)
-    sql += " WHERE run_id=? AND task_id=?"
-    params.extend([run_id, task_id])
-    if where_extra:
-        frag, fparams = where_extra
-        sql += " AND " + frag
-        params.extend(fparams)
-    if expected_version is not None:
-        sql += " AND version=?"
-        params.append(int(expected_version))
-    return db.execute(sql, tuple(params))
-
-
-def recover_task_status(run_id, task_id, to="pending", *, why, kind, sets=None,
-                        where_extra=None):
-    """恢复命令入口（T2-01）：人工重试 / 系统恢复 / 自动重试统一从这里走。
-
-    `kind` 必须是 `tasks_tiers.RETRY_KINDS` 之一；终态复活还须命中 `REVIVE_RULES`，
-    否则由 `set_task_status` 拒绝并抛 ValueError。普通合法迁移亦可经由本入口执行。
-    """
-    why = str(why or "").strip()
-    if not why:
-        raise ValueError("恢复命令必须带 reason（why）run=%s task=%s to=%s"
-                         % (run_id, task_id, to))
-    if kind not in _tiers.RETRY_KINDS:
-        raise ValueError("未知恢复来源 kind=%r（允许：%s）" % (kind, ", ".join(_tiers.RETRY_KINDS)))
-    return set_task_status(run_id, task_id, to, why=why, sets=sets,
-                           where_extra=where_extra, _recovery_kind=kind)
-
-# ── T2-03 持久化调度（SQLite only）：任务租约 claim / renew / reclaim ─────
-# 调度权从进程内 `live` 字典下沉到 `tasks` 表：
-#   lease_owner  持有者令牌（每次 claim 一个，pid+run+随机后缀；同进程并发 runner
-#                或同一 runner 对同一 task 的先后两次 claim 都能区分，不能只用 pid）
-#   lease_until  租约到期 epoch 秒（REAL）；到期即视为持有者已死，可被回收/重抢
-#   heartbeat_at 最近一次续租时间（ISO，排障用）
-# 抢任务 = 一条带条件的 UPDATE：`status='pending'` 且（无租约 或 租约已过期）。
-# SQLite 串行化写事务 ⇒ 并发 claim 只有一个 rowcount=1；崩溃进程的租约到期后由
-# `reclaim_expired_leases`（sweep 心跳）拉回 pending 并重拉 runner。
-TASK_LEASE_TTL_S = float(os.getenv("TASK_LEASE_TTL_S", "120"))
-TASK_LEASE_RECLAIM_LIMIT = int(os.getenv("TASK_LEASE_RECLAIM_LIMIT", "20"))
-
-
-def _lease_now(now: Optional[float] = None) -> float:
-    return float(time.time() if now is None else now)
-
-
-def _new_lease_owner(run_id: str = "") -> str:
-    seed = "%s:%d:%s" % (run_id, time.time_ns(), os.urandom(8).hex())
-    return "pid:%d:%s" % (os.getpid(), hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12])
-
-
-def claim_task(run_id, task_id, owner, *, ttl_s=None, now=None) -> bool:
-    """原子抢任务（pending → running）并落租约。True=抢到，False=被别人抢走/状态已变。
-
-    条件 UPDATE 同时校验 `status='pending'` 与 `lease_until IS NULL OR lease_until<=?`：
-    并发两个 claim 只有一个 rowcount=1；抢输的一方不写库、不得派发。
-    """
-    if not owner:
-        raise ValueError("claim_task 必须带 lease owner")
-    ts = _lease_now(now)
-    ttl = TASK_LEASE_TTL_S if ttl_s is None else float(ttl_s)
-    iso = _tiers._now()
-    try:
-        n = set_task_status(
-            run_id, task_id, "running", why="execute_run:dispatch",
-            sets=[("started_at=?", (iso,)),
-                  ("last_progress_at=?", (iso,)),
-                  ("last_cpu_ticks=NULL", ()),
-                  ("updated_at=?", (iso,)),
-                  ("lease_owner=?", (owner,)),
-                  ("lease_until=?", (ts + ttl,)),
-                  ("heartbeat_at=?", (iso,))],
-            where_extra=("status='pending' AND (lease_owner IS NULL"
-                         " OR lease_until IS NULL OR lease_until<=?)", (ts,)))
-    except ValueError:
-        return False
-    return n == 1
-
-
-def renew_lease(run_id, task_id, owner, *, ttl_s=None, now=None) -> int:
-    """续租：仅续仍归本 owner 且 status='running' 的行，返回影响行数。"""
-    if not owner:
-        return 0
-    ts = _lease_now(now)
-    ttl = TASK_LEASE_TTL_S if ttl_s is None else float(ttl_s)
-    return db.execute(
-        "UPDATE tasks SET lease_until=?,heartbeat_at=?"
-        " WHERE run_id=? AND task_id=? AND lease_owner=? AND status='running'",
-        (ts + ttl, _tiers._now(), run_id, task_id, owner))
-
-
-def release_lease(run_id, task_id, owner) -> int:
-    """任务结束（含取消/异常）释放租约；owner 不匹配时不误清别人/后一次 claim 的租约。"""
-    if not owner:
-        return 0
-    return db.execute(
-        "UPDATE tasks SET lease_owner=NULL,lease_until=NULL"
-        " WHERE run_id=? AND task_id=? AND lease_owner=?",
-        (run_id, task_id, owner))
-
-
-def reclaim_expired_leases(run_id=None, *, now=None, limit=None) -> List[Tuple[str, str]]:
-    """回收租约过期的 running 行：running → pending（system_recovery），返回被回收的行。
-
-    只回收 lease_until 非空且 <= now 的 running 行：新库/旧库未落租约的 running 行
-    不碰（由 `recover_interrupted_tasks` 的启动恢复与超时兜底负责）。
-    """
-    ts = _lease_now(now)
-    iso = _tiers._now()
-    lim = TASK_LEASE_RECLAIM_LIMIT if limit is None else int(limit)
-    sql = ("SELECT run_id,task_id FROM tasks WHERE status='running'"
-           " AND lease_until IS NOT NULL AND lease_until<=?")
-    params: list = [ts]
-    if run_id:
-        sql += " AND run_id=?"
-        params.append(run_id)
-    sql += " ORDER BY created_at LIMIT ?"
-    params.append(lim)
-    out: List[Tuple[str, str]] = []
-    for r in db.query(sql, tuple(params)):
-        try:
-            n = recover_task_status(
-                r["run_id"], r["task_id"], "pending", why="lease_expired",
-                kind="system_recovery",
-                sets=[("recovery_note=?", (RECOVERY_NOTE,)), ("error=NULL", ()),
-                      ("lease_owner=NULL", ()), ("lease_until=NULL", ()),
-                      ("heartbeat_at=NULL", ()), ("updated_at=?", (iso,))],
-                where_extra=("status='running' AND lease_until IS NOT NULL"
-                             " AND lease_until<=?", (ts,)))
-        except ValueError:
-            continue
-        if n == 1:
-            out.append((r["run_id"], r["task_id"]))
-    return out
-
-
+# ── 拆分阶段2：地基抽出（只搬运不改行为）────────────────────────────
+# 状态机/schema→tasks_state、租约→tasks_lease；核心调用走模块属性
+# （_state.X / _lease.X）钉唯一 patch 点；下列 re-export 保外部/测试
+# tasks_runner.X 兼容。值常量 TASK_LEASE_*/RECOVERY_NOTE 随迁，赋值
+# patch 须改指新模块（门面赋值不传导）；_columns_ready/_RUN_COLS_READY
+# 为同一 set 对象 re-export，禁止 rebinding（原地 clear/add 才互通）。
+import tasks_lease as _lease
+import tasks_state as _state
+from tasks_lease import (  # noqa: F401
+    TASK_LEASE_RECLAIM_LIMIT, TASK_LEASE_TTL_S, _lease_now,
+    _new_lease_owner, claim_task, reclaim_expired_leases, release_lease,
+    renew_lease,
+)
+from tasks_state import (  # noqa: F401
+    RECOVERY_NOTE, _RUN_COLS_READY, _TASK_COLUMNS_EXTRA, _columns_ready,
+    _set_desired, ensure_run_columns, ensure_task_columns,
+    recover_task_status, set_task_status,
+)
 _runners: Dict[str, asyncio.Task] = {}
 
 #: T2-06：在跑的单任务句柄 `(run_id, task_id) -> asyncio.Task`。
@@ -292,129 +119,8 @@ async def cancel_active_task(run_id: str, task_id: str, reason: str = "",
     _unregister_active(run_id, task_id, t)
     return True
 
-#: run 级「期望状态」：重启恢复只续 desired_state=running 的 run。
-#: 没有它，暂停/提交等待的 run 会在下次启动被误续跑（旧恢复只看 status='running'）。
-_RUN_COLS_READY: set = set()
-
-
-def ensure_run_columns() -> list:
-    """幂等补 `task_runs.desired_state`（存量库逐列 ALTER）。"""
-    try:
-        path = db.current_path()
-    except Exception:  # noqa: BLE001
-        path = None
-    if path in _RUN_COLS_READY and path is not None:
-        return []
-    try:
-        have = {r["name"] for r in db.query("PRAGMA table_info(task_runs)")}
-    except Exception:  # noqa: BLE001
-        return []
-    added = []
-    if "desired_state" not in have:
-        try:
-            db.execute("ALTER TABLE task_runs ADD COLUMN desired_state TEXT")
-            added.append("desired_state")
-        except Exception:  # noqa: BLE001 — 并发重复列
-            pass
-    # 2026-11-30（用户令「存档到历史任务的总结」）：run 收敛时把**结论正文**写进
-    # task_runs，不再只靠现算。三列 1:1 落在 task_runs 上，不另建表。
-    for col in ("summary_text", "summary_task_id", "summary_at"):
-        if col in have:
-            continue
-        try:
-            db.execute("ALTER TABLE task_runs ADD COLUMN %s TEXT" % col)
-            added.append(col)
-        except Exception:  # noqa: BLE001 — 并发重复列
-            pass
-    # 2026-12-17（协同 A5）：run 级截止与等待计时。
-    #   deadline_at = 本轮「允许执行」的墙钟截止（挂起时清空，恢复时重新给额）；
-    #   parked_at   = 进入等待态的时刻（超时收尸用，避免无限期挂着等人）。
-    for col in ("deadline_at", "parked_at", "summary_kind"):
-        if col in have:
-            continue
-        try:
-            db.execute("ALTER TABLE task_runs ADD COLUMN %s TEXT" % col)
-            added.append(col)
-        except Exception:  # noqa: BLE001 — 并发重复列
-            pass
-    if path is not None:
-        _RUN_COLS_READY.add(path)
-    return added
-
-
-def _set_desired(run_id: str, state: str) -> None:
-    ensure_run_columns()
-    try:
-        db.execute("UPDATE task_runs SET desired_state=? WHERE run_id=?", (state, run_id))
-    except Exception:  # noqa: BLE001 — 状态列是增强，不许带倒调度
-        pass
-
 #: 无 `usage` 时的 token 估算粒度（字符/token）。见 `_estimate_tokens`。
 TOKENS_PER_CHAR = 4
-
-#: 本文件自建的三列。`tasks.py` 的 `_TASK_COLUMNS` 不属于本任务归属范围（并行改动会打架），
-#: 所以 ALTER 放在这里，由 `ensure_task_columns()` 幂等执行。
-#:   model_sent        —— 我们**实际下发**的 model（决议面）；`model` 保持既有契约=回包观测值
-#:   tokens_estimated  —— 1 = spent_tokens 是估算值；0 = 真值（保留旧契约）
-#:   tokens_source     —— 三态：exact / estimated / unknown（超时·异常无回包=unknown）
-#:   last_fail_kind    —— 'timeout' 等失败种类；供降档决议读
-_TASK_COLUMNS_EXTRA = (
-    ("model_sent", "TEXT"),
-    ("tokens_estimated", "INTEGER DEFAULT 0"),
-    ("tokens_source", "TEXT"),
-    ("last_fail_kind", "TEXT"),
-    # 2026-11-21：模型不可用 → 自动换模型的记账面。
-    #   models_tried   = 已试过的模型（JSON 数组），防止换到重复的坏模型；
-    #   model_fallbacks= 已换模型次数，独立于 attempts（换模型不吃验证重试额度）。
-    ("models_tried", "TEXT"),
-    ("model_fallbacks", "INTEGER DEFAULT 0"),
-    # —— 心跳判据（2026-11-03 混排取证后新增）——
-    # 病根：claude-code 挂住不返回时，旧逻辑要等满 TASK_TIMEOUT_S(600s) 才升级，
-    # 且这次隐藏重试既不进 attempts 也不进 duration_ms ⇒ 统计口径系统性低估
-    # （实测 e91b24b879 的 t3 表面 35.5s，实际先吃满 600s 才升级 codex）。
-    # 心跳信号源＝子进程 CPU ticks（utime+stime，/proc/<pid>/stat 字段 11-12）。
-    # ticks 增长 ⇒ 真在干活；N 秒无增长 ⇒ 挂住，提前升级，不必等满总时长。
-    # 这避免误杀 120-590s 的合法长任务（本轮实测有 15 个成功任务跑在这个区间）。
-    ("last_progress_at", "TEXT"),
-    ("last_cpu_ticks", "INTEGER"),
-    # 2026-11-30：人工重跑 / 等待态唤醒的**派发序号**。
-    #   病根：`_command_id_for` 只带 (run,task,attempt,model)，而 `/retry`、`/resume`、
-    #   等待态唤醒都只是把 status 改回 pending，attempts 不动 ⇒ 重跑命中上一次的派发
-    #   回执 ⇒ 任务当场被写成 failed（实测 t2 点「继续执行」后 0 秒变 failed）。
-    #   这个序列只在**人工/唤醒路径** +1；重启恢复刻意不动它，以保证「重启只派一次」。
-    ("dispatch_seq", "INTEGER DEFAULT 0"),
-    # —— 2026-11-29 第三轮协同：计划契约 ——
-    # 不是「多存几个字段」，而是把《任务拆解与执行》里的五要素落到可判定的列：
-    # 产物路径、验收条件、回退、checkpoint。没有它们，success 只能靠 nonempty 文本。
-    ("title", "TEXT"),
-    ("action", "TEXT"),
-    ("role", "TEXT"),
-    ("deliverable", "TEXT"),
-    ("accept_json", "TEXT"),
-    ("rollback", "TEXT"),
-    ("checkpoint", "TEXT"),
-    ("model_class", "TEXT"),
-    ("max_minutes", "INTEGER"),
-    # 2026-12-17（协同 B2）：输入/产物分开。`files` 仍保留（兼容与文件重叠闸门），
-    # 但严格验收只看 writes/deliverable；reads 缺失不再把写类任务判死。
-    ("reads", "TEXT"),
-    ("writes", "TEXT"),
-    # T2-03 持久化调度：任务租约三列（见 claim_task / renew_lease / reclaim_expired_leases）。
-    ("lease_owner", "TEXT"),
-    ("lease_until", "REAL"),
-    ("heartbeat_at", "TEXT"),
-    # T2-06 取消/暂停原因：接口传入的 reason 持久化到任务行（终态/暂停后仍可查）。
-    ("cancel_reason", "TEXT"),
-    ("pause_reason", "TEXT"),
-    # T3-04 智能调度：任务类型 + 调度元数据 + 决策留痕（空 = 既有行为不变）。
-    ("task_type", "TEXT"),
-    ("schedule_mode", "TEXT"),
-    ("allowed_agents", "TEXT"),
-    ("required_caps", "TEXT"),
-    ("verifier_agent", "TEXT"),
-    ("schedule_reason", "TEXT"),
-)
-
 
 # 心跳判据：连续这么多秒 CPU ticks 无增长即判挂住（区别于总时长 TASK_TIMEOUT_S）。
 HEARTBEAT_STALL_S = int(os.getenv("TASK_HEARTBEAT_STALL_S", "120"))
@@ -479,39 +185,6 @@ def heartbeat_is_stalled(silent_s: float, stall_s: float,
         # 「不知道」不等于「有问题」，宁可漏杀不可误杀（误杀会打断还在干活的长任务）。
         return False
     return True
-
-#: 已确认补过列的目标库（`db.current_path()`），避免每个任务都跑一遍 PRAGMA。
-_columns_ready = set()
-
-
-def ensure_task_columns() -> list:
-    """幂等补三列：先查 `PRAGMA table_info(tasks)`，缺哪列补哪列。
-
-    返回本次**实际新增**的列名。已存在 ⇒ 不重复 ALTER、不报错；并发下另一进程刚加完
-    （SQLite 的 duplicate column name）也一律吞掉 —— 判据是「跑两遍不炸」，不是「跑一遍成功」。
-    """
-    try:
-        path = db.current_path()
-    except Exception:  # noqa: BLE001 — 旧版 db 无 current_path
-        path = None
-    if path in _columns_ready and path is not None:
-        return []
-    try:
-        have = {r["name"] for r in db.query("PRAGMA table_info(tasks)")}
-    except Exception:  # noqa: BLE001 — 库未就绪 / 无 tasks 表：交给 ensure_schema
-        return []
-    added = []
-    for col, decl in _TASK_COLUMNS_EXTRA:
-        if col in have:
-            continue
-        try:
-            db.execute("ALTER TABLE tasks ADD COLUMN %s %s" % (col, decl))
-            added.append(col)
-        except Exception:  # noqa: BLE001 — 并发重复列：视为已完成
-            pass
-    if path is not None:
-        _columns_ready.add(path)
-    return added
 
 
 def _tiercfg_mod():
@@ -793,7 +466,7 @@ def resume_expired_waits(now: Optional[str] = None) -> int:
     # 存量库可能还没补 `dispatch_seq`（新版本首次派发才 ALTER）⇒ 先幂等补齐，
     # 否则这里是**静默失败**：异常被 sweep 的 try/except 吞掉，等待态永远不会自愈。
     try:
-        ensure_task_columns()
+        _state.ensure_task_columns()
     except Exception:  # noqa: BLE001 — 补列失败走旧行为（不静默改结论）
         pass
     ph = ",".join("?" * len(_tiers.PARKED_STATUSES))
@@ -805,11 +478,11 @@ def resume_expired_waits(now: Optional[str] = None) -> int:
     resumed_runs = set()
     for r in rows:
         if int(r["wake_count"] or 0) >= _tiers.MAX_WAKES:
-            set_task_status(r["run_id"], r["task_id"], "failed", why="resume_expired_waits:max_wakes",
+            _state.set_task_status(r["run_id"], r["task_id"], "failed", why="resume_expired_waits:max_wakes",
                             sets=[("error=?", ("等待超时（已唤醒 %d 次仍无输入）" % _tiers.MAX_WAKES,)),
                                   ("finished_at=?", (now,)), ("updated_at=?", (now,))])
         else:
-            set_task_status(r["run_id"], r["task_id"], "pending", why="resume_expired_waits:wake",
+            _state.set_task_status(r["run_id"], r["task_id"], "pending", why="resume_expired_waits:wake",
                             sets=[("error=NULL", ()), ("wait_until=NULL", ()),
                                   ("wake_count=COALESCE(wake_count,0)+1", ()),
                                   ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
@@ -877,7 +550,7 @@ def _arm_deadline(run_id: str) -> None:
     if _tiers.RUN_DEADLINE_S <= 0:
         return
     try:
-        ensure_run_columns()
+        _state.ensure_run_columns()
         rows = db.query("SELECT deadline_at FROM task_runs WHERE run_id=?", (run_id,))
         if not rows or str(rows[0].get("deadline_at") or "").strip():
             return
@@ -928,7 +601,7 @@ def _fail_open_run(run_id: str, reason: str, stop_reason: str) -> int:
             " AND status NOT IN ('success','failed','blocked','cancelled')",
             (run_id,))
         for r in rows:
-            n += set_task_status(
+            n += _state.set_task_status(
                 run_id, r["task_id"], "failed", why="fail_open_run:%s" % stop_reason,
                 sets=[("error=?", (reason[:500],)), ("finished_at=?", (now,)),
                       ("updated_at=?", (now,))],
@@ -952,7 +625,7 @@ def _fail_open_run(run_id: str, reason: str, stop_reason: str) -> int:
 
 
 def _start_runner(run_id: str):
-    _set_desired(run_id, "running")
+    _state._set_desired(run_id, "running")
     _arm_deadline(run_id)
     old = _runners.get(run_id)
     if old and not old.done():
@@ -1439,7 +1112,7 @@ async def _settle_self_failure(run_id: str, row: dict, result: dict, attempts_do
         else:
             # §7-①：复核走**线程**（`to_thread`）而非就地同步调用 —— 否则协程从不 yield，
             # 置下的 `verifying` 在 DB 上没人读得到。
-            set_task_status(run_id, row["task_id"], "verifying", why="settle_self_failure:verify",
+            _state.set_task_status(run_id, row["task_id"], "verifying", why="settle_self_failure:verify",
                             sets=[("verify_started_at=?", (_tiers._now(),)),
                                   ("updated_at=?", (_tiers._now(),))])
             v0 = asyncio.get_event_loop().time()
@@ -1476,7 +1149,7 @@ async def _settle_self_failure(run_id: str, row: dict, result: dict, attempts_do
         #   `verdict` 必须 NULL**」，而 P0-b 闸门 `test_verdict_null_on_self_reported_failure`
         #   钉着这一条。所以本条修复**不写 `verdict`**（保持 NULL），复核结论落 `verify_reason`
         #   + `mismatch` 事件 —— 目的（**不再静默**）达到了，且不破别人的契约。
-        set_task_status(run_id, row["task_id"], "failed", why="settle_self_failure:fail",
+        _state.set_task_status(run_id, row["task_id"], "failed", why="settle_self_failure:fail",
                         sets=[("error=?", (err,)), ("verify_reason=?", (reason,)),
                               ("verify_ms=?", (verify_ms,)), ("duration_ms=?", (dur,)),
                               ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
@@ -1591,7 +1264,7 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
     """
     # ④ **执行者不自证**：先 verifying，再由 verifier 独立判产物（P0-3 主判据）。
     kind = row.get("verify_kind") or verifier.DEFAULT_KIND
-    set_task_status(run_id, row["task_id"], "verifying", why="verify_and_settle:verify",
+    _state.set_task_status(run_id, row["task_id"], "verifying", why="verify_and_settle:verify",
                     sets=[("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
                           ("updated_at=?", (_tiers._now(),)),
                           ("verify_started_at=?", (_tiers._now(),))])
@@ -1680,7 +1353,7 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
                 pass
         need_review = decision["review"]
         if decision["accept"]:
-            set_task_status(run_id, row["task_id"], "success", why="verify_and_settle:pass",
+            _state.set_task_status(run_id, row["task_id"], "success", why="verify_and_settle:pass",
                             sets=[("output=?", (out,)), ("duration_ms=?", (dur,)),
                                   ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
                                   ("model=?", (used_model,)), ("verdict=?", (verdict["status"],)),
@@ -1692,7 +1365,7 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
             # need_review 时这里就是「verifier 过了但判定说答非所问」——原因写进
             # verify_reason（它此时必为 NULL），让复核的人知道**不是** verifier 失败。
             reason = decision["reason"]
-            set_task_status(run_id, row["task_id"], "submitted", why="verify_and_settle:review",
+            _state.set_task_status(run_id, row["task_id"], "submitted", why="verify_and_settle:review",
                             sets=[("output=?", (out,)), ("duration_ms=?", (dur,)),
                                   ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
                                   ("model=?", (used_model,)), ("verdict=?", (verdict["status"],)),
@@ -1730,7 +1403,7 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
             err = (err + "；预算不足未自动重试：" + _budget_why)[:500]
         if _tiers.should_retry(verdict["status"], verdict.get("repairable"),
                                attempts_done) and _allow_retry:
-            set_task_status(run_id, row["task_id"], "pending", why="verify_and_settle:auto_retry",
+            _state.set_task_status(run_id, row["task_id"], "pending", why="verify_and_settle:auto_retry",
                             sets=[("attempts=?", (attempts_done + 1,)),
                                   ("error=?", (("%s（自动重试 %d/%d，升档 %s）"
                                                  % (err, attempts_done + 1, _tiers.MAX_AUTO_RETRY,
@@ -1755,7 +1428,7 @@ async def _verify_and_settle(run_id: str, row: dict, result: dict, attempts_done
                             tokens=spent_tokens, artifact_refs=artifact_refs,
                             external_run_id=_external_run_id(result))
             return
-        set_task_status(run_id, row["task_id"], "failed", why="verify_and_settle:fail",
+        _state.set_task_status(run_id, row["task_id"], "failed", why="verify_and_settle:fail",
                         sets=[("error=?", (err,)), ("duration_ms=?", (dur,)),
                               ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
                               ("model=?", (used_model,)), ("verdict=?", (verdict["status"],)),
@@ -1802,7 +1475,7 @@ def _apply_schedule(run_id: str, row: dict) -> bool:
                              detail={"task": row["task_id"], "error": err,
                                      "skipped": dec.get("skipped") or {}})
         try:
-            set_task_status(run_id, row["task_id"], "failed", why="schedule_failed",
+            _state.set_task_status(run_id, row["task_id"], "failed", why="schedule_failed",
                             sets=[("error=?", ("schedule_failed: " + err,)),
                                   ("schedule_reason=?", (err,)),
                                   ("finished_at=?", (now,)),
@@ -1839,7 +1512,7 @@ async def _run_task(run_id: str, row: dict):
     # 观测三列在 `_execute_run` 入口补过一次；直调 `_run_task` 的路径（L0 用例、恢复）
     # 没有那一步，这里再幂等补一次（已补过 ⇒ 只读一次 PRAGMA，代价可忽略）。
     try:
-        ensure_task_columns()
+        _state.ensure_task_columns()
     except Exception:  # noqa: BLE001
         pass
     # 生产派发路径已由 `_execute_run` 置 running；直调 `_run_task`（恢复/L0 用例）
@@ -1847,12 +1520,12 @@ async def _run_task(run_id: str, row: dict):
     _cur = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
                     (run_id, row["task_id"]))
     if _cur and _cur[0].get("status") == "pending":
-        set_task_status(run_id, row["task_id"], "running", why="run_task:direct_entry",
+        _state.set_task_status(run_id, row["task_id"], "running", why="run_task:direct_entry",
                         sets=[("started_at=?", (_tiers._now(),)),
                               ("updated_at=?", (_tiers._now(),))])
     chat_fn = _tiers._ctx.get("chat_fn")
     if not chat_fn:
-        set_task_status(run_id, row["task_id"], "failed", why="run_task:no_chat_fn",
+        _state.set_task_status(run_id, row["task_id"], "failed", why="run_task:no_chat_fn",
                         sets=[("error=?", ("chat 引擎未就绪",)),
                               ("updated_at=?", (_tiers._now(),))])
         return
@@ -1908,7 +1581,7 @@ async def _run_task(run_id: str, row: dict):
             else:
                 _err = ("重启恢复：外部动作已派发（command 回执命中，state=%s），"
                         "跳过以避免重复对外动作；请核对现场后决定是否重跑" % _rstate)
-        set_task_status(run_id, row["task_id"], "failed", why="run_task:command_receipt",
+        _state.set_task_status(run_id, row["task_id"], "failed", why="run_task:command_receipt",
                         sets=[("error=?", (_err,)),
                               ("finished_at=?", (_tiers._now(),)),
                               ("updated_at=?", (_tiers._now(),))])
@@ -1981,7 +1654,7 @@ async def _run_task(run_id: str, row: dict):
             # §7-②：等待**必须有期限**（旧实现不写期限 ⇒ 无人叫醒就永久悬空）
             deadline = (datetime.now(timezone.utc)
                         + timedelta(seconds=_tiers.WAIT_RESUME_S)).isoformat()
-            set_task_status(run_id, row["task_id"], waiting, why="run_task:parked",
+            _state.set_task_status(run_id, row["task_id"], waiting, why="run_task:parked",
                             sets=[("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
                                   ("model=?", (used_model,)), ("wait_until=?", (deadline,)),
                                   ("wake_count=COALESCE(wake_count,0)", ()),
@@ -1999,7 +1672,7 @@ async def _run_task(run_id: str, row: dict):
         # ② 预算：超限一律 failed（不静默放过）。
         over = _tiers.budget_exceeded(row, dur, spent_tokens)
         if over:
-            set_task_status(run_id, row["task_id"], "failed", why="run_task:budget",
+            _state.set_task_status(run_id, row["task_id"], "failed", why="run_task:budget",
                             sets=[("error=?", ("预算耗尽: " + over,)),
                                   ("spent_ms=?", (dur,)), ("spent_tokens=?", (spent_tokens,)),
                                   ("model=?", (used_model,)), ("finished_at=?", (_tiers._now(),)),
@@ -2067,7 +1740,7 @@ async def _run_task(run_id: str, row: dict):
                             artifact_refs=_attempt_refs(snap_ctx))
             _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
-        set_task_status(run_id, row["task_id"], "failed", why="run_task:timeout",
+        _state.set_task_status(run_id, row["task_id"], "failed", why="run_task:timeout",
                         sets=[("error=?", (_err,)), ("spent_ms=?", (_tout * 1000,)),
                               ("model=NULL", ()), ("model_sent=?", (exec_model,)),
                               ("tokens_estimated=0", ()), ("tokens_source='unknown'", ()),
@@ -2094,7 +1767,7 @@ async def _run_task(run_id: str, row: dict):
                             artifact_refs=_attempt_refs(snap_ctx))
             _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
-        set_task_status(run_id, row["task_id"], "failed", why="run_task:exception",
+        _state.set_task_status(run_id, row["task_id"], "failed", why="run_task:exception",
                         sets=[("error=?", (_err,)), ("tokens_source='unknown'", ()),
                               ("finished_at=?", (_tiers._now(),)),
                               ("updated_at=?", (_tiers._now(),))])
@@ -2107,7 +1780,7 @@ async def _execute_run(run_id: str):
     # 缺陷3/4/2 的三个观测列由本模块自建（不动 tasks.py 的列清单，避免并行改动打架）。
     # 必须在本轮任何 UPDATE 之前补上，否则第一次 ``_fix_retry_columns`` 会静默失败。
     try:
-        ensure_task_columns()
+        _state.ensure_task_columns()
     except Exception:  # noqa: BLE001 — 补列失败不得让整条 run 起不来
         pass
     sem = asyncio.Semaphore(_tiers.MAX_CONCURRENCY)
@@ -2115,7 +1788,7 @@ async def _execute_run(run_id: str):
     # T2-03：本 runner 实例的租约令牌（task_id -> 每次 claim 的唯一 token）。
     # 必须每次 claim 唯一：旧协程被 cancel 后其 finally 才执行，若与新一轮 claim
     # 共用同一 owner，会把新租约误释放。
-    lease_base = _new_lease_owner(run_id)
+    lease_base = _lease._new_lease_owner(run_id)
     lease_seq = [0]
     lease_tokens: Dict[str, str] = {}
     # task_id -> (上轮 cpu_ticks, 采样时刻, 上轮 io_bytes)，心跳判据用（T-10 起三元组）。
@@ -2161,7 +1834,7 @@ async def _execute_run(run_id: str):
                     continue
                 if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
                     # T2-01：blocked→pending 是终态复活，经恢复命令走 system_recovery。
-                    recover_task_status(
+                    _state.recover_task_status(
                         run_id, r["task_id"], "pending", why="blocked_revive",
                         kind="system_recovery",
                         sets=[("error=NULL", ()), ("finished_at=NULL", ()),
@@ -2190,7 +1863,7 @@ async def _execute_run(run_id: str):
                 # 2026-11-27（T3）：run 收敛即回填真实成本。放 return 前最后一步 ——
                 # 账本写入与 hub 记账有秒级错位，由后台线程等几秒再读，绝不阻塞收尾。
                 try:
-                    _set_desired(run_id, "done")
+                    _state._set_desired(run_id, "done")
                     # 2026-12-17（A5）：收敛即撤截止；已跑完的 run 不再被 sweep 二次收尸。
                     db.execute("UPDATE task_runs SET deadline_at=NULL,parked_at=NULL"
                                " WHERE run_id=?", (run_id,))
@@ -2217,7 +1890,7 @@ async def _execute_run(run_id: str):
                     continue
                 deps = json.loads(r["deps"] or "[]")
                 if any(status.get(d) in ("failed", "blocked", "cancelled") for d in deps):
-                    set_task_status(run_id, r["task_id"], "blocked", why="execute_run:upstream_failed",
+                    _state.set_task_status(run_id, r["task_id"], "blocked", why="execute_run:upstream_failed",
                                     sets=[("error=?", ("上游失败",)),
                                           ("finished_at=?", (_tiers._now(),)),
                                           ("updated_at=?", (_tiers._now(),))])
@@ -2230,7 +1903,7 @@ async def _execute_run(run_id: str):
                     # 避免与 parked/submitted 的挂起逻辑打架。
                     r_over = _tiers.run_budget_exceeded(run_id)
                     if r_over:
-                        set_task_status(run_id, r["task_id"], "failed", why="execute_run:run_budget",
+                        _state.set_task_status(run_id, r["task_id"], "failed", why="execute_run:run_budget",
                                         sets=[("error=?", ("run 预算耗尽: " + r_over,)),
                                               ("finished_at=?", (_tiers._now(),)),
                                               ("updated_at=?", (_tiers._now(),))])
@@ -2244,7 +1917,7 @@ async def _execute_run(run_id: str):
                     # 标成 running，避免下面 `not live` 把它误判成 pending 悬挂。
                     lease_seq[0] += 1
                     claim_token = "%s#%d" % (lease_base, lease_seq[0])
-                    if not claim_task(run_id, r["task_id"], claim_token):
+                    if not _lease.claim_task(run_id, r["task_id"], claim_token):
                         status[r["task_id"]] = "running"
                         r["status"] = "running"
                         continue
@@ -2294,7 +1967,7 @@ async def _execute_run(run_id: str):
                                 pass
                             # T2-03：任务结束/被取消即释放本次 claim 的租约（按 token 守卫）。
                             try:
-                                release_lease(run_id, row["task_id"], tok)
+                                _lease.release_lease(run_id, row["task_id"], tok)
                             except Exception:  # noqa: BLE001 — 释放失败不得带倒调度循环
                                 pass
                     _new_atask = asyncio.create_task(guarded())
@@ -2321,7 +1994,7 @@ async def _execute_run(run_id: str):
                         tok_rn = lease_tokens.get(tid)
                         if tok_rn:
                             try:
-                                renew_lease(run_id, tid, tok_rn)
+                                _lease.renew_lease(run_id, tid, tok_rn)
                             except Exception:  # noqa: BLE001 — 续租失败不得带倒调度
                                 pass
                         pid = pid_by_task.get("task-%s-%s" % (run_id, tid))
@@ -2417,7 +2090,7 @@ async def _execute_run(run_id: str):
                     # T2-01：逐行经统一入口 pending→failed，保留 status='pending' 守卫。
                     now_hang = _tiers._now()
                     for tid in pend:
-                        set_task_status(
+                        _state.set_task_status(
                             run_id, tid, "failed", why="execute_run:hanging_unschedulable",
                             sets=[("error=?", ("无法调度(疑似悬挂)",)),
                                   ("updated_at=?", (now_hang,))],
@@ -2426,7 +2099,7 @@ async def _execute_run(run_id: str):
                 if awaiting:
                     # 只剩待复核产物、没有待跑的活 ⇒ 收敛（保留 submitted 供人工 accept/reject）
                     try:
-                        _set_desired(run_id, "done")
+                        _state._set_desired(run_id, "done")
                     except Exception:  # noqa: BLE001
                         pass
                 return
@@ -2461,24 +2134,6 @@ async def _execute_run(run_id: str):
         raise
 
 
-#: 重启恢复注记（2026-11-01，照 DeepSeek dsh-superagent `docs/003-execution.md:144-152`）。
-#:
-#: 为什么改：旧实现启动时无条件 `running → failed`（'服务重启恢复:标记中断'），把
-#: **服务重启**与**任务失败**混成同一件事 —— 一次重启等于把当时所有在跑的活判死，
-#: 且不留现场提示，重跑只能从零开始。dsh 的做法是：中断的 Assignment 以
-#: "host restarted" 结束，新 Assignment **带一条 recovery note**，明确要求执行者
-#: 先查自己的目录、git 历史与外部系统，再重复任何对外动作。
-#:
-#: 代价（dsh 原文同样承认）：重启那一刻可能已经产生了副作用，恢复重跑有**重复对外动作**
-#: 的风险。用「注记 + 让执行者先核对现场」换「不静默丢活」，这是有意识的取舍，不是遗漏。
-RECOVERY_NOTE = (
-    "服务重启打断了上一次执行。先核对现场再继续：检查你的工作目录（未提交/未完成的改动）、"
-    "git 历史与外部系统（GitHub / CI / 已经发出的消息）当前状态，判断上次实际做到哪一步。"
-    "核对完成之前，不要重复任何对外动作（提交、推送、发消息、改线上配置）；"
-    "已经做完的沿用结果，不要从头重做。"
-)
-
-
 def recover_interrupted_tasks() -> int:
     """启动时把被重启打断的 `running` 拉回 `pending`，写恢复注记并重新拉起 runner。
 
@@ -2492,8 +2147,8 @@ def recover_interrupted_tasks() -> int:
        一遍「先核对现场」，把注记稀释成噪音。若这次又崩在中途，下一次启动会重新写入
        一条新注记 —— 因为恢复是按 `status='running'` 重新生成的，不依赖旧值。
     """
-    ensure_run_columns()
-    ensure_task_columns()
+    _state.ensure_run_columns()
+    _state.ensure_task_columns()
     rows = db.query("SELECT run_id, task_id FROM tasks WHERE status='running'")
     now = _tiers._now()
     runs = set()
@@ -2510,8 +2165,8 @@ def recover_interrupted_tasks() -> int:
     if not rows and not runs:
         return 0
     for r in rows:
-        set_task_status(r["run_id"], r["task_id"], "pending", why="recover_interrupted",
-                        sets=[("recovery_note=?", (RECOVERY_NOTE,)), ("error=NULL", ()),
+        _state.set_task_status(r["run_id"], r["task_id"], "pending", why="recover_interrupted",
+                        sets=[("recovery_note=?", (_state.RECOVERY_NOTE,)), ("error=NULL", ()),
                               ("lease_owner=NULL", ()), ("lease_until=NULL", ()),
                               ("heartbeat_at=NULL", ()),
                               ("updated_at=?", (now,))],
@@ -2738,7 +2393,7 @@ def _enforce_run_deadlines() -> int:
     两个阈值都可置 0 关闭（保持旧行为：不杀）。
     """
     try:
-        ensure_run_columns()
+        _state.ensure_run_columns()
     except Exception:  # noqa: BLE001
         return 0
     handled = 0
@@ -2823,7 +2478,7 @@ async def sweep_stale_tasks():
                     else _tiers.TASK_HARD_TIMEOUT_S
                 cutoff = datetime.now(timezone.utc).timestamp() - (budget_s + 120)
                 if started < cutoff:
-                    set_task_status(r["run_id"], r["task_id"], "failed", why="sweep_stale:timeout",
+                    _state.set_task_status(r["run_id"], r["task_id"], "failed", why="sweep_stale:timeout",
                                     sets=[("error=?", ("超时兜底",)),
                                           ("finished_at=?", (_tiers._now(),)),
                                           ("updated_at=?", (_tiers._now(),))])
@@ -2833,7 +2488,7 @@ async def sweep_stale_tasks():
             # T2-03：租约过期回收（持租 runner 崩溃/失联）⇒ running 拉回 pending 并续跑。
             # 放在「超时兜底」之后、「续跑」之前：先由上面按墙钟收尸，再回收失联租约。
             try:
-                reclaimed = reclaim_expired_leases()
+                reclaimed = _lease.reclaim_expired_leases()
                 if reclaimed:
                     rid_set = {rid for rid, _ in reclaimed}
                     for rid, tid in reclaimed:

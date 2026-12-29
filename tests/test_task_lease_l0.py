@@ -29,6 +29,7 @@ import db                      # noqa: E402
 import tasks                   # noqa: E402
 import tasks_tiers as tiers    # noqa: E402
 import tasks_runner as runner  # noqa: E402
+import tasks_lease as lease  # noqa: E402
 
 
 class _Base(unittest.TestCase):
@@ -44,7 +45,7 @@ class _Base(unittest.TestCase):
             "run_task": runner._run_task,
             "loop_sleep": tiers.LOOP_SLEEP_S,
             "max_conc": tiers.MAX_CONCURRENCY,
-            "ttl": runner.TASK_LEASE_TTL_S,
+            "ttl": lease.TASK_LEASE_TTL_S,
         }
         runner._start_runner = lambda rid: None
         tiers.LOOP_SLEEP_S = 0.01
@@ -58,7 +59,7 @@ class _Base(unittest.TestCase):
         runner._run_task = self._saved["run_task"]
         tiers.LOOP_SLEEP_S = self._saved["loop_sleep"]
         tiers.MAX_CONCURRENCY = self._saved["max_conc"]
-        runner.TASK_LEASE_TTL_S = self._saved["ttl"]
+        lease.TASK_LEASE_TTL_S = self._saved["ttl"]
         runner._agent_gates.clear()
         tiers._ctx.pop("chat_fn", None)
 
@@ -307,7 +308,7 @@ class TestLoopIntegration(_Base):
         return asyncio.run(tasks._execute_run(run_id))
 
     def test_execute_run_claims_renews_and_releases(self):
-        runner.TASK_LEASE_TTL_S = 0.05
+        lease.TASK_LEASE_TTL_S = 0.05
         self._insert_run("r1")
         self._insert("r1", "t1")
         seen = {}

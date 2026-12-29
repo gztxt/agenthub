@@ -24,6 +24,7 @@ sys.path.insert(0, str(_REPO / "src"))
 import db  # noqa: E402
 import tasks  # noqa: E402
 import tasks_runner as r  # noqa: E402
+import tasks_state as state  # noqa: E402
 import tasks_tiers as tiers  # noqa: E402
 import tiercfg  # noqa: E402
 
@@ -224,7 +225,7 @@ class TestColumnDdl(unittest.TestCase):
 
     def test_ensure_is_idempotent_shape(self):
         # 已存在该列 ⇒ 不 ALTER；返回新增列表
-        with mock.patch.object(r, "db") as m:
+        with mock.patch.object(state, "db") as m:
             m.current_path.return_value = "/tmp/never.db"
             m.query.return_value = [{"name": c} for c, _ in r._TASK_COLUMNS_EXTRA]
             added = r.ensure_task_columns()
@@ -237,7 +238,7 @@ class TestEnsureTaskColumnsRealDB(_TmpDB):
     _auto_cols = False   # 这一组要验「补列」本身，setUp 不能替它先补
 
     def test_adds_all_declared_columns(self):
-        r._columns_ready.clear()
+        state._columns_ready.clear()
         # tasks.ensure_schema 不管这些观测列 ⇒ 第一次必须真的补出来
         added = r.ensure_task_columns()
         declared = [c for c, _ in r._TASK_COLUMNS_EXTRA]
@@ -252,11 +253,11 @@ class TestEnsureTaskColumnsRealDB(_TmpDB):
             self.assertIn(c, cols, "缺列 %s" % c)
 
     def test_second_run_no_error_no_duplicate(self):
-        r._columns_ready.clear()
+        state._columns_ready.clear()
         r.ensure_task_columns()
-        r._columns_ready.clear()          # 逼它真的再查一遍 PRAGMA + 再尝试一次
+        state._columns_ready.clear()          # 逼它真的再查一遍 PRAGMA + 再尝试一次
         r.ensure_task_columns()
-        r._columns_ready.clear()
+        state._columns_ready.clear()
         self.assertEqual(r.ensure_task_columns(), [])   # 第三遍：无新增、无异常
         names = [x["name"] for x in db.query("PRAGMA table_info(tasks)")]
         self.assertEqual(len(names), len(set(names)), "重复 ALTER 导致列重复")

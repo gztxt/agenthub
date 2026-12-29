@@ -691,7 +691,7 @@
                             <button class="btn ghost sm" onclick="memArchList()" title="刷新归档列表">
                                 <svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
                         </div>
-                        <div class="hint" id="memArchHint" style="margin:2px 0 6px">展开后加载…</div>
+                        <div class="hint mb6" id="memArchHint">展开后加载…</div>
                         <div class="sp-bd box flush tscroll bt">
                             <div class="sp-list" id="memArchList"></div>
                         </div>
@@ -719,7 +719,7 @@
                                     <button class="btn ghost sm" onclick="loadMemories()" title="刷新本页列表">
                                         <svg class="i xs" aria-hidden="true"><use href="#i-refresh"/></svg></button>
                                 </div>
-                                <div class="hint" id="memListHint" style="margin:2px 0 6px">展开后加载…</div>
+                                <div class="hint mb6" id="memListHint">展开后加载…</div>
                                 <div class="sp-bd box flush tscroll bt">
                                     <div class="sp-list" id="memList"></div>
                                 </div>
@@ -744,7 +744,7 @@
                                 <div class="sp-sub">L2 · 近 30 天工作记忆</div>
                                 <div class="hint mb6" id="l2Status">未加载</div>
                                 <textarea class="doc" id="l2content" readonly placeholder="（尚无生成内容）"></textarea>
-                                <div class="hint" style="margin:6px 0">手写补充 manual（自动重建不覆盖）：</div>
+                                <div class="hint mt6 mb6">手写补充 manual（自动重建不覆盖）：</div>
                                 <textarea class="doc" id="l2manual" style="min-height:80px" oninput="mxDocDirty('l2')"></textarea>
                                 <div class="toolbar" style="margin-top:8px;margin-bottom:0">
                                     <button class="btn sm" onclick="saveDoc('l2', this)">保存</button>
@@ -758,7 +758,7 @@
                                 <div class="hint mb6" id="l3Status">未加载</div>
                                 <textarea class="doc" id="l3content" placeholder="人工确认后写入的稳定长期偏好（草稿→确认制）"
                                           oninput="mxDocDirty('l3')"></textarea>
-                                <div class="hint" style="margin:6px 0">手写补充 manual：</div>
+                                <div class="hint mt6 mb6">手写补充 manual：</div>
                                 <textarea class="doc" id="l3manual" style="min-height:80px" oninput="mxDocDirty('l3')"></textarea>
                                 <div class="toolbar" style="margin-top:8px;margin-bottom:0">
                                     <button class="btn sm" onclick="saveDoc('l3', this)">保存</button>
@@ -2263,7 +2263,7 @@
          ?v= 由 scripts/build_hubjs.sh 按产物内容 md5 同步，勿手改。 -->
     <script>
     (function () {
-      var HUB_SRC = '/static/hub.js?v=c9faaf1f';
+      var HUB_SRC = '/static/hub.js?v=ba03bafd';
       var gate = document.getElementById('loginGate');
       var form = document.getElementById('loginGateForm');
       var err = document.getElementById('loginGateErr');

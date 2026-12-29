@@ -490,6 +490,11 @@ const NAV_SUB_KINDS = [['gateway', '网关'], ['service', '服务'], ['tool', '�
 /* 2026-11-20 用户令：'magpie 统一' 从系统组删除（网关 magpie 卡的 panel 已等价，同页两份）。 */
 const SYS_PAGES = [['ports', '端口', 'share'],
                    ['kb', '知识库', 'book'],
+                   /* 2026-12-29 用户令：记忆中心此前只有工作流快捷条/Ctrl+K，
+                      与知识库同属「Agent 记忆与知识」归系统组、紧随知识库；
+                      图标 database 与工作流快捷条同图标（test_nav_icons 白名单
+                      已含 database），健康点 HLTH_PAGE 本已含 memory。 */
+                   ['memory', '记忆中心', 'database'],
                    /* 2026-12-29 用户令：技能中心/MCP 服务器此前只有 Ctrl+K 入口，
                       与知识库同属「Agent 能力与工具」归系统组。图标 star/wrench
                       sprite 已有且系统组内未占用。 */

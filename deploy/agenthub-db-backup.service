@@ -1,0 +1,8 @@
+[Unit]
+Description=AgentHub DB backup + integrity check
+After=agenthub.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/fs/1000/ftp/技术文档/agenthub
+ExecStart=/usr/bin/python3 scripts/db_backup.py

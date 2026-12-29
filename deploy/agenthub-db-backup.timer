@@ -1,0 +1,10 @@
+[Unit]
+Description=AgentHub DB daily backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

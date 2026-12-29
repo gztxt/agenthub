@@ -34,6 +34,7 @@ import dispatch_artifacts as dart  # noqa: E402
 import tasks                    # noqa: E402
 import tasks_gate as gate
 import tasks_runner as runner   # noqa: E402
+import tasks_settle as settle_mod  # noqa: E402  拆分阶段4 patch 点
 import tasks_tiers as tiers     # noqa: E402
 
 
@@ -123,7 +124,7 @@ class TestTimeoutRetryBranch(_Base):
         async def chat(agent_id, message, tag):
             return {"success": True, "response": "recovered answer", "model": "stub-model"}
         tiers.set_context(chat_fn=chat)
-        with mock.patch.object(runner, "_verify_and_settle", new=self._pass_verify):
+        with mock.patch.object(settle_mod, "_verify_and_settle", new=self._pass_verify):
             asyncio.run(runner._run_task("r1", self._row("t1")))
         row = self._row("t1")
         self.assertEqual("success", row["status"])
@@ -192,18 +193,18 @@ class TestCrashAfterFileWrite(unittest.TestCase):
         self.target = self.repo / "work" / "tmpdemo" / "target.txt"
         self.target.write_text("before-task\n", encoding="utf-8")
         self._saved_conn = db._conn
-        self._saved = (dart.ROOT, dart.WORK, runner._artifact_cwd)
+        self._saved = (dart.ROOT, dart.WORK, settle_mod._artifact_cwd)
         db.init_db(self.tmp / "t.db")
         tasks.ensure_schema()
         runner.ensure_task_columns()
         dart.ROOT = str(self.repo)
         dart.WORK = str(self.repo / "work")
-        runner._artifact_cwd = lambda: str(self.repo)
+        settle_mod._artifact_cwd = lambda: str(self.repo)
         self.addCleanup(self._restore)
 
     def _restore(self):
         db._conn = self._saved_conn
-        dart.ROOT, dart.WORK, runner._artifact_cwd = self._saved
+        dart.ROOT, dart.WORK, settle_mod._artifact_cwd = self._saved
         tiers._ctx.pop("chat_fn", None)
 
     def test_crash_after_file_write_replay_marks_unknown_and_restores_bytes(self):

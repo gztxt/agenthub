@@ -27,6 +27,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db               # noqa: E402
 import tasks            # noqa: E402
 import tasks_runner as runner  # noqa: E402
+import tasks_settle as settle_mod  # noqa: E402  拆分阶段4 patch 点
 import tasks_tiers as tiers    # noqa: E402
 
 
@@ -137,7 +138,7 @@ class TestRecoveryReplayOneAction(_Base):
 
         with mock.patch.object(tiers, "TASK_RETRIEVAL", False), \
              mock.patch.object(tiers, "TASK_SKILL_INJECT", False), \
-             mock.patch.object(runner, "_verify_and_settle", new=noop_verify), \
+             mock.patch.object(settle_mod, "_verify_and_settle", new=noop_verify), \
              mock.patch.object(runner, "_resolve_exec_target", new=resolve), \
              mock.patch.object(runner, "_start_runner", side_effect=lambda rid: None):
             # 生命周期 1：正常派发，随后被服务重启打断

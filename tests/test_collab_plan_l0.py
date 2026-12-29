@@ -20,6 +20,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 
 import tasks_dag as dag  # noqa: E402
 import tasks_runner as runner  # noqa: E402
+import tasks_settle as settle_mod  # noqa: E402  拆分阶段4 patch 点
 import verifier  # noqa: E402
 import cost_backfill  # noqa: E402
 import datetime  # noqa: E402
@@ -90,11 +91,11 @@ class TestSynthesisPin(unittest.TestCase):
 class TestAcceptCheck(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="l0accept-"))
-        self._old = runner._artifact_cwd
-        runner._artifact_cwd = lambda: str(self.tmp)
+        self._old = settle_mod._artifact_cwd
+        settle_mod._artifact_cwd = lambda: str(self.tmp)
 
     def tearDown(self):
-        runner._artifact_cwd = self._old
+        settle_mod._artifact_cwd = self._old
 
     def _row(self, accept):
         return {"accept_json": json.dumps(accept, ensure_ascii=False),

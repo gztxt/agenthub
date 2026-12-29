@@ -29,6 +29,7 @@ import db                       # noqa: E402
 import tasks                    # noqa: E402
 import tasks_gate as gate  # noqa: E402
 import tasks_runner as runner   # noqa: E402
+import tasks_settle as settle_mod  # noqa: E402  拆分阶段4 patch 点
 import tasks_tiers as tiers     # noqa: E402
 
 
@@ -202,7 +203,7 @@ class TestDuplicateDetection(_Base):
             return {"success": True, "response": "answer"}
 
         tiers.set_context(chat_fn=chat)
-        with mock.patch.object(runner, "_verify_and_settle", new=self._pass_verify):
+        with mock.patch.object(settle_mod, "_verify_and_settle", new=self._pass_verify):
             asyncio.run(runner._run_task("r1", self._row("t1")))
             # simulate crash restart: status running attempts unchanged, same command_id
             row = self._row("t1")
@@ -237,7 +238,7 @@ class TestCrashUnknownReplay(_Base):
 
     def _replay_after_crash(self, prev_state):
         calls = self._run_with_chat([{"success": True, "response": "answer"}])
-        with mock.patch.object(runner, "_verify_and_settle", new=self._pass_verify):
+        with mock.patch.object(settle_mod, "_verify_and_settle", new=self._pass_verify):
             asyncio.run(runner._run_task("r1", self._row("t1")))
             row = self._row("t1")
             cmd = runner._command_id_for("r1", row)
@@ -260,7 +261,7 @@ class TestCrashUnknownReplay(_Base):
 
     def test_replay_of_unknown_twice_stays_unknown(self):
         calls = self._run_with_chat([{"success": True, "response": "answer"}])
-        with mock.patch.object(runner, "_verify_and_settle", new=self._pass_verify):
+        with mock.patch.object(settle_mod, "_verify_and_settle", new=self._pass_verify):
             asyncio.run(runner._run_task("r1", self._row("t1")))
             row = self._row("t1")
             cmd = runner._command_id_for("r1", row)
@@ -275,7 +276,7 @@ class TestCrashUnknownReplay(_Base):
 
     def test_replay_of_terminal_completed_not_promoted(self):
         calls = self._run_with_chat([{"success": True, "response": "answer"}])
-        with mock.patch.object(runner, "_verify_and_settle", new=self._pass_verify):
+        with mock.patch.object(settle_mod, "_verify_and_settle", new=self._pass_verify):
             asyncio.run(runner._run_task("r1", self._row("t1")))
             row = self._row("t1")
             cmd = runner._command_id_for("r1", row)
@@ -290,7 +291,7 @@ class TestCrashUnknownReplay(_Base):
 
     def test_replay_of_failed_keeps_failed(self):
         calls = self._run_with_chat([{"success": True, "response": "answer"}])
-        with mock.patch.object(runner, "_verify_and_settle", new=self._pass_verify):
+        with mock.patch.object(settle_mod, "_verify_and_settle", new=self._pass_verify):
             asyncio.run(runner._run_task("r1", self._row("t1")))
             row = self._row("t1")
             cmd = runner._command_id_for("r1", row)

@@ -32,6 +32,7 @@ import dispatch_artifacts as dart  # noqa: E402
 import execsem     # noqa: E402
 import tasks       # noqa: E402
 import tasks_runner as runner  # noqa: E402
+import tasks_settle as settle_mod  # noqa: E402  拆分阶段4 patch 点
 import tasks_tiers as tiers    # noqa: E402
 
 
@@ -139,8 +140,8 @@ class _Base(unittest.TestCase):
         self._saved_work = dart.WORK
         dart.ROOT = str(self.repo)
         dart.WORK = str(self.repo / "work")
-        self._saved_cwd = runner._artifact_cwd
-        runner._artifact_cwd = lambda: str(self.repo)
+        self._saved_cwd = settle_mod._artifact_cwd
+        settle_mod._artifact_cwd = lambda: str(self.repo)
         self.calls = []
         self.addCleanup(self._restore)
 
@@ -148,7 +149,7 @@ class _Base(unittest.TestCase):
         db._conn = self._saved_conn
         tiers.MAX_CONCURRENCY, tiers.LOOP_SLEEP_S, tiers.AUTO_ACCEPT = self._saved
         runner._start_runner = self._saved_start
-        runner._artifact_cwd = self._saved_cwd
+        settle_mod._artifact_cwd = self._saved_cwd
         dart.ROOT = self._saved_root
         dart.WORK = self._saved_work
         tasks.set_context(chat_fn=None)

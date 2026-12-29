@@ -150,7 +150,9 @@ def main() -> int:
     ap.add_argument("--no-bump", action="store_true", help="不推进版本（只评估）")
     args = ap.parse_args()
 
-    db.init_db(Path(args.db) if args.db else config.db_path)
+    # 轻打开：不跑迁移段抢 hub 写锁；60s busy_timeout 等锁止血（见 db.init_db）
+    db.init_db(Path(args.db) if args.db else config.db_path,
+               migrate=False, busy_timeout_ms=60000)
     dataset.ensure_schema()
     ds_id = _resolve(dataset, args.dataset)
     summary = asyncio.run(run_eval(ds_id, split=args.split, limit=args.limit,

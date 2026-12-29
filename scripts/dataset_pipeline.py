@@ -163,7 +163,9 @@ def main() -> int:
     ap.add_argument("--db", default=None, help="SQLite 路径（默认 config.db_path）")
     args = ap.parse_args()
 
-    db.init_db(Path(args.db) if args.db else config.db_path)
+    # 轻打开：不跑迁移段抢 hub 写锁；60s busy_timeout 等锁止血（见 db.init_db）
+    db.init_db(Path(args.db) if args.db else config.db_path,
+               migrate=False, busy_timeout_ms=60000)
     dataset.ensure_schema()
 
     trajs = _load_trajectories(args.source)

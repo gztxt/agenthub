@@ -31,7 +31,7 @@ DRAWERS = ["detailDrawer", "skillDocDrawer"]   # v0.13.43：设置抽屉已拆�
 
 
 def _html():
-    return TPL.read_text(encoding="utf-8")
+    return TPL.read_text(encoding="utf-8") + chr(10) + (TPL.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 
 
 def _git_blob(rev, path):

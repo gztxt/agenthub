@@ -17,7 +17,7 @@ BOOT = ROOT / "static" / "hub" / "01-core-boot.js"
 class TestHomeStats(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tpl = TPL.read_text(encoding="utf-8")
+        cls.tpl = TPL.read_text(encoding="utf-8") + chr(10) + (TPL.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         cls.js = BOOT.read_text(encoding="utf-8")
 
     def test_grid_shrinks_not_cropped_at_320(self):

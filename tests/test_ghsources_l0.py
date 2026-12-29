@@ -470,7 +470,7 @@ class TestFrontendWiring(unittest.TestCase):
     """设置页「仓库源」+ 项目页分组渲染的四件套（HTML id / JS 函数 / 无 inline onclick）。"""
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
 
     def test_settings_source_ids_and_actions(self):
@@ -552,7 +552,7 @@ class TestTabbedGroups(unittest.TestCase):
     """
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
 
     def test_css_and_settings_container(self):

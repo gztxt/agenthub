@@ -13,7 +13,7 @@ POLL = ROOT / "static" / "hub" / "02-nav-and-poll.js"
 class TestTerminalUi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tpl = TPL.read_text(encoding="utf-8")
+        cls.tpl = TPL.read_text(encoding="utf-8") + chr(10) + (ROOT / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         cls.cards = CARDS.read_text(encoding="utf-8")
         cls.ws = WS.read_text(encoding="utf-8")
         cls.poll = POLL.read_text(encoding="utf-8")

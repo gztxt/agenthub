@@ -114,7 +114,7 @@ class TestActivitySingleSource(unittest.TestCase):
 class TestActivityWiring(unittest.TestCase):
     def setUp(self):
         self.s = _src(ACT)
-        self.tpl = TPL.read_text(encoding="utf-8")
+        self.tpl = TPL.read_text(encoding="utf-8") + chr(10) + (TPL.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.nav = _src(NAV)
 
     def test_header_slot_exists(self):

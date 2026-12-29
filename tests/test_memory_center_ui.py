@@ -12,7 +12,7 @@ WS = ROOT / "static" / "hub" / "04-terminal-ws.js"
 class TestMemoryCenterUi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tpl = TPL.read_text(encoding="utf-8")
+        cls.tpl = TPL.read_text(encoding="utf-8") + chr(10) + (ROOT / "static" / "hub.css").read_text(encoding="utf-8")  # T3 外提
         cls.js = WS.read_text(encoding="utf-8") + "\n" + (ROOT / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
 
     def test_truncation_copy_shows_total_and_limit(self):

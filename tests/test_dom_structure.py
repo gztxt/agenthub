@@ -166,7 +166,7 @@ class TestNavAccordionA11y(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = HUB.read_text(encoding="utf-8")
-        cls.css = TPL.read_text(encoding="utf-8")
+        cls.css = TPL.read_text(encoding="utf-8") + chr(10) + (TPL.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 
     def _rule(self, sel):
         """从模板里取一条选择器对应的 CSS 规则体（首个命中）。"""

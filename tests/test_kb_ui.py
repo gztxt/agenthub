@@ -11,7 +11,7 @@ WS = ROOT / "static" / "hub" / "23-kb-ports.js"  # T-30 第二段：kb 分节迁
 class TestKbUi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tpl = TPL.read_text(encoding="utf-8")
+        cls.tpl = TPL.read_text(encoding="utf-8") + chr(10) + (TPL.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         cls.js = WS.read_text(encoding="utf-8")
 
     def test_search_debounce(self):

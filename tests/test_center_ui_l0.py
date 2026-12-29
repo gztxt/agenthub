@@ -22,7 +22,7 @@ sys.path.insert(0, str(_REPO))
 class TestCenterUi(unittest.TestCase):
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
         self.boot = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
         self.w04 = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并产物读法（04 只剩终端段+声明）
@@ -242,7 +242,7 @@ class TestMemoryLegacyMerged(unittest.TestCase):
     """
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.w04 = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并产物读法（04 只剩终端段+声明）
         self.w01 = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
         self.w05 = (_REPO / "static" / "hub" / "05-chat-and-history.js").read_text(encoding="utf-8")
@@ -305,7 +305,7 @@ class TestUnifiedArchiveUi(unittest.TestCase):
     """
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.w04 = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：合并产物读法（04 只剩终端段+声明）
         self.w01 = (_REPO / "static" / "hub" / "01-core-boot.js").read_text(encoding="utf-8")
         start = self.html.index('id="page-memory"')

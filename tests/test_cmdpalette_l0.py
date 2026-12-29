@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HUB = ROOT / "static" / "hub"
-TM = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+TM = (ROOT / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (ROOT / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 
 
 def read(name):

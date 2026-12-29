@@ -44,7 +44,7 @@ class _WorkflowNavCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.slice = _SLICE.read_text(encoding="utf-8")
-        cls.html = _HTML.read_text(encoding="utf-8")
+        cls.html = _HTML.read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # T3 外提
         cls.hubjs = _HUBJS.read_text(encoding="utf-8")
         cls.nav05 = _NAV05.read_text(encoding="utf-8")
 

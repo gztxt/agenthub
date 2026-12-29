@@ -31,7 +31,7 @@ from pathlib import Path
 from _narrow_media import block_containing
 
 _REPO = Path(__file__).resolve().parents[1]
-HTML = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+HTML = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 
 #: 断点唯一取值（分档偏好不变量③：与 static/hub/01-core-boot.js 的 matchMedia 同值）
 BREAKPOINT = 767          # int，别带单位：带 px 会在 int() 上炸（本文件第一版就是这么炸的）

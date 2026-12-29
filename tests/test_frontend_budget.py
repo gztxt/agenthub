@@ -65,7 +65,8 @@ MAX_BUNDLE = 836_000
 # 2026-12-21（v0.13.256）：#page-tokenmon 页面骨架（两栏：数据源/概览 + 五视图），
 # 实测 index 355,398 B（+3,224 B）⇒ 352,400 → 356,500（留 ~1.1KB 余量）。
 # 2026-12-29 同上：还原缩进后 index.html 实测 360,511 B ⇒ 356,500 → 361,000。
-MAX_INDEX = 361_000
+# 2026-12-29 T3 外提 CSS 后 index 实测 186,504 B ⇒ 361,000 → 195,000（留 ~8.5KB）
+MAX_INDEX = 195_000
 # 2026-12-13（借鉴台）：新增分片 static/hub/19-borrow.js（16,648 B，四阶段工作流 + 列表/详情渲染），
 # 实测 762,877 B。这是**产品结构增量**（一个完整功能页），不是顺手加样式；766,000 仍留 ~3.1KB 余量。
 # 2026-12-13（UI 重排）：按功能模块重写该分片（入口/任务列表/五 tab 工作区 + 目标切换），
@@ -86,10 +87,14 @@ MAX_INDEX = 361_000
 # 2026-12-29（v0.13.262 提交时）：index.html <style> 曾整块去缩进以守本预算，
 # 经核验判定为以可读性/blame 换体积的错误取舍，还原正常缩进后实测 142,356 字符
 # ⇒ 141,000 → 142,500（留 ~150 字符余量）。外提 CSS（T3）仍是正解，届时应大幅下调。
-MAX_INLINE_STYLE = 142_500
+# 2026-12-29 T3 外提完成：内联 <style> 已清零搬至 static/hub.css，
+# 本预算改守「不得回潮」：只允许极小内联块（首屏几何类），142,500 → 2,000。
+MAX_INLINE_STYLE = 2_000
+# hub.css 体积预算防膨胀：外提实测 174,166 B，留 ~6KB 余量
+MAX_STYLESHEET_BYTES = 180_000
 # 2026-11-12 实测：script src=7、stylesheet=1、onclick=86、setInterval=17
 MAX_SCRIPT_SRC = 7
-MAX_STYLESHEET = 1
+MAX_STYLESHEET = 2   # 2026-12-29 T3：xterm.css + hub.css
 MAX_INLINE_ONCLICK = 86
 MAX_SETINTERVAL = 11   # 剥注释后的真实调用数（2026-11-12 实测 11；注释里的字样不算）
 # 2026-12-14（T-30 第二段）：分片 17 → 21（新增 21-chat/22-skill/23-kb/24-collab 四分片；ls_guard 清单与 DESIGN 同步）。
@@ -120,6 +125,11 @@ class TestFrontendBudget(unittest.TestCase):
         self.assertLessEqual(self.inline_style, MAX_INLINE_STYLE,
                              "内联 <style> %d 字符超出预算 %d —— T3 已把外提写进计划"
                              % (self.inline_style, MAX_INLINE_STYLE))
+
+    def test_stylesheet_size_budget(self):
+        n = (REPO / "static" / "hub.css").stat().st_size
+        self.assertLessEqual(n, MAX_STYLESHEET_BYTES,
+                             "static/hub.css %d B 超出预算 %d B" % (n, MAX_STYLESHEET_BYTES))
 
     def test_first_paint_request_budget(self):
         scripts = len(re.findall(r"<script[^>]+src=", self.html))

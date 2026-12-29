@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TASKS_PY = (ROOT / "src" / "tasks.py").read_text(encoding="utf-8")
 S04 = (ROOT / "static" / "hub.js").read_text(encoding="utf-8")  # T-30 第二段：currentRunGoal 声明留 04、函数在 24，改合并读法
-HTML = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+HTML = (ROOT / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (ROOT / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 
 
 class TestGoalSource(unittest.TestCase):

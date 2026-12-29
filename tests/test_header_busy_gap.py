@@ -37,7 +37,7 @@ import unittest
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[1]
-HTML_RAW = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+HTML_RAW = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 
 #: 分隔符两侧允许的最大水平 margin（v0.13.90 起它是"不抢眼"的省略件，不是装饰）。
 SEP_MARGIN_MAX = 1.0

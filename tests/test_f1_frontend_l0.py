@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 HUB = ROOT / "static" / "hub"
-TM = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+TM = (ROOT / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (ROOT / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 JS01 = (HUB / "01-core-boot.js").read_text(encoding="utf-8")
 JS05 = (HUB / "05-chat-and-history.js").read_text(encoding="utf-8")
 JS06 = (HUB / "06-manager-tasks.js").read_text(encoding="utf-8")

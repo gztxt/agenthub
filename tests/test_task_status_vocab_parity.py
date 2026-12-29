@@ -103,7 +103,7 @@ class TestVocabParity(unittest.TestCase):
                          "色档 %s 在 index.html 里没有 .stat-pill.<tone> 规则 ⇒ 徽章会静默无样式" % bad)
 
     def test_tone_classes_actually_defined_in_css(self):
-        css = INDEX_HTML.read_text(encoding="utf-8")
+        css = INDEX_HTML.read_text(encoding="utf-8") + chr(10) + (INDEX_HTML.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         for tone in PILL_TONES:
             with self.subTest(tone=tone):
                 self.assertRegex(css, r"\.stat-pill\.%s\b" % tone)

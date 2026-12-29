@@ -15,7 +15,11 @@ v0.13.222 把协同页的窄屏块排到全局块之前后，那个假设失效 
 两者都 raise，不再静默取第一个。
 """
 
+import pathlib
 import re
+
+# 2026-12-29 T3 外提：样式已搬至 static/hub.css，判卷对象 = 传入文本 + hub.css
+_HUB_CSS = pathlib.Path(__file__).resolve().parents[1] / "static" / "hub.css"
 
 BREAKPOINT = 767
 

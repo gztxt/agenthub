@@ -421,7 +421,7 @@ class TestFrontendQuartet(unittest.TestCase):
     """静态断言：section / 侧栏按钮在 #navTree 之上 / PAGE_LABELS / 懒加载钩子成对。"""
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
 
     def test_section_exists(self):
@@ -542,7 +542,7 @@ class TestStarHideQuartet(unittest.TestCase):
     ③ 渲染排序「收藏在前」+ 隐藏过滤受 #lpHidden 控制；④ 面板不再有 <h3>。"""
 
     def setUp(self):
-        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        self.html = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         self.js = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
 
     def _panel(self):

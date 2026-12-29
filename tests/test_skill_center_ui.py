@@ -23,7 +23,7 @@ INDEX = _REPO / "templates" / "index.html"
 HUBJS = _REPO / "static" / "hub" / "22-skill-center.js"  # T-30 第二段（2026-12-14）：技能中心分节迁入 22
 CORE = _REPO / "static" / "hub" / "01-core-boot.js"
 
-HTML = INDEX.read_text(encoding="utf-8")
+HTML = INDEX.read_text(encoding="utf-8") + chr(10) + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # T3 外提
 JS = HUBJS.read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub" / "20-memory-page.js").read_text(encoding="utf-8")
 COREJS = CORE.read_text(encoding="utf-8")
 

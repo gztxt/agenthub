@@ -53,7 +53,7 @@ class TestTermTouchAuthUrlGates(unittest.TestCase):
 
     def test_b1_term_container_has_no_inset(self):
         """#termEl / .term-body 一旦有 padding/border，FitAddon 会多算一行、底部被裁。"""
-        html = (REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        html = (REPO / "templates" / "index.html").read_text(encoding="utf-8") + "\n" + (REPO / "static" / "hub.css").read_text(encoding="utf-8")
         for sel in (r"#termEl", r"\.term-body"):
             for m in re.finditer(r"(^|\n)\s*" + sel + r"\s*\{([^}]*)\}", html):
                 decl = m.group(2)
@@ -67,7 +67,7 @@ class TestTermTouchAuthUrlGates(unittest.TestCase):
     def test_b2_touchaction_only_appears_in_narrow_media(self):
         """touch-action 是本批唯一允许碰 #termEl 的属性，且只能挂在 767px 窄屏档里 ——
         宽屏加它会改变桌面滚轮/选择行为（那正是「宽屏零回归」要守的）。"""
-        html = (REPO / "templates" / "index.html").read_text(encoding="utf-8")
+        html = (REPO / "templates" / "index.html").read_text(encoding="utf-8") + "\n" + (REPO / "static" / "hub.css").read_text(encoding="utf-8")
         hits = [ln for ln in html.splitlines() if "touch-action" in ln]
         assert hits, "触摸层 CSS 不见了"
         for ln in hits:

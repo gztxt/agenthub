@@ -27,7 +27,7 @@ from pathlib import Path
 from _narrow_media import block_containing
 
 _REPO = Path(__file__).resolve().parents[1]
-_HTML_RAW = (_REPO / "templates" / "index.html").read_text(encoding="utf-8")
+_HTML_RAW = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + "\n" + (_REPO / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
 _JS_RAW = (_REPO / "static" / "hub" / "06-manager-tasks.js").read_text(encoding="utf-8")
 _HUBJS_RAW = (_REPO / "static" / "hub.js").read_text(encoding="utf-8")
 

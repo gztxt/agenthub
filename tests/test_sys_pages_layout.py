@@ -66,9 +66,9 @@ def _css(html):
     这类自律声明，正则 `@media[^{]*{` 会从那里一路吞到文件尾（实测把半份模板当成
     一档断点名）—— 判卷对象必须是样式块本身。
     """
-    start = html.index("<style>") + len("<style>")
-    end = html.index("</style>")
-    return re.sub(r"/\*.*?\*/", "", html[start:end], flags=re.S)
+    # 2026-12-29 T3 外提：样式在 static/hub.css
+    css = (_REPO / "static" / "hub.css").read_text(encoding="utf-8")
+    return re.sub(r"/\*.*?\*/", "", css, flags=re.S)
 
 
 def _sections(html):

@@ -65,7 +65,7 @@ class SidebarStaticInvariants(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = _text(HUB)
-        cls.html = _text(TPL)
+        cls.html = _text(TPL) + chr(10) + (TPL.parents[1] / "static" / "hub.css").read_text(encoding="utf-8")  # 2026-12-29 T3 外提：样式判卷含 hub.css
         cls.body = _init_sidebar_body(cls.js)
 
     def test_pref_key_is_partitioned_by_viewport(self):

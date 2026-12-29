@@ -10,11 +10,11 @@
               提升至 #6b6b6b = 5.33:1（on 白）/ 4.72:1（on 画布），全部达标。
            ③ 边框 --border #cfcfcf 仅 1.56:1，是框体唯一的分隔手段。提升至 #c9c9c9。 */
         :root {
-            --canvas: #ededed;               /* 页面底：浅灰画布，承托内容框 */
+            --canvas: #f0f0ef;               /* 页面底：浅灰画布，承托内容框 */
             --bg: #ffffff;                   /* 内容面：卡片 / 输入 / 表格 / 代码块 */
             --surface: #ffffff;              /* 内容框（原 #f7f7f7 —— 与画布同色是本次主要修复点） */
             --surface-2: #f4f4f5;            /* 框内次级块：助手气泡 / hover / 代码 */
-            --field: #f4f4f5;                /* 输入控件填充：白卡上靠浅灰填充显形，不再只靠描边 */
+            --field: #fafafa;                /* 输入控件填充：白卡上靠浅灰填充显形，不再只靠描边 */
             --border: #c9c9c9; --divider: #e5e5e5; --line: #c9c9c9;
             /* ── hallmark 审计补丁 2026-09-26（M2/M6）：把此前散落在 pi-web 内嵌条里的字面色收进 token。
                取值与原字面量逐字相同（#e0e0e0 / #eeeeee）⇒ 渲染零变化，只是不再绕过 :root。
@@ -42,7 +42,7 @@
             --focus-line: #1111118c;   /* 输入框聚焦描边：55% 黑（原 45% 实测仅 3.45:1，偏弱） */
             --focus-ring: #1111111a;   /* 键盘焦点光环：10% 黑 */
             --w1: #0000000f; --w2: #0000001a; --w3: #00000029;   /* 黑色透明度分级 */
-            --shadow: #0000001f; --shadow-lg: #00000045; --mask: #00000059;
+            --shadow: #0000001f; --shadow-lg: #00000029; --mask: #00000059;
             /* ── v0.8.0 语义色：UI 骨架保持灰阶，色相只发给「成功 / 告警 / 危险」三种语义 ──
                取值约束：低饱和 + 白底对比度 ≥ 5:1（WCAG AA 正文），不在边框/背景/文字上滥用 */
             --ok: #2f7a4f;    --ok-soft: #2f7a4f14;    --ok-border: #2f7a4f45;      /* 5.2:1 */
@@ -70,6 +70,7 @@
                          'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
             --font-mono: 'JetBrains Mono', 'Sarasa Mono SC', ui-monospace, SFMono-Regular,
                          Menlo, Consolas, 'Liberation Mono', monospace;
+            --fs-2xs:  12px;   /* 表头/微标签（Phase2） */
             --fs-xs:   13px;   /* 角标 / 端口 / 状态字 —— 全站最小字号 */
             --fs-sm:   14px;   /* 辅助说明、次要按钮、表头 */
             --fs-base: 15px;   /* 正文基准：表格 / 输入 / 导航项 / 气泡 */
@@ -77,7 +78,7 @@
             --fs-lg:   18px;   /* 面板 h3、弹窗标题 */
             --fs-xl:   22px;   /* 页级标题 h2 */
             --fs-2xl:  28px;   /* 统计数字 */
-            --lh-tight: 1.35; --lh-base: 1.7; --lh-loose: 1.85;   /* 中文行高比西文松 */
+            --lh-tight: 1.35; --lh-base: 1.6; --lh-table: 1.5; --lh-loose: 1.85;   /* 中文行高比西文松 */
             /* ── 图标系统：单一 SVG sprite（24 网格 / 1.9 描边），四档尺寸 ── */
             --ico-xs: 14px; --ico-sm: 16px; --ico-md: 18px; --ico-lg: 22px; --ico-xl: 26px;
             /* Task 1（2026-11-05）：M3 导航图标 24dp 档——侧栏导航行图标专用，
@@ -132,8 +133,9 @@
             /* Phase1 token 收口（2026-12-29）：圆角/阴影/动效/z-index 只准引用 token */
             --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-pill: 999px;
             --sh-sm: 0 1px 2px rgb(17 17 17 / .05);
-            --sh-md: 0 8px 24px var(--shadow-lg);
-            --sh-lg: 0 16px 48px var(--shadow-lg);
+            --sh-md: 0 8px 24px rgb(17 17 17 / .10);
+            --sh-lg: 0 16px 48px rgb(17 17 17 / .16);
+            --sh-drawer: -8px 0 24px rgb(17 17 17 / .12);
             --shadow-strong: rgba(0,0,0,.45);
             --dur-fast: 120ms; --dur-base: 180ms; --dur-slow: 240ms;
             --ease-out: cubic-bezier(.22,1,.36,1);
@@ -308,7 +310,7 @@
                        统一到 40px（与分组标题 .nav-acc-head 同高），触控目标也够 */
                     min-height: 40px; }
         .nav-item:hover, .side-item:hover { background: var(--hover); color: var(--text-1); }
-        .nav-item.on, .side-item.on { background: var(--sel-bg); border-color: var(--sel-border); color: var(--text-1); font-weight: 600; }
+        .nav-item.on, .side-item.on { background: var(--sel-bg); border-color: var(--sel-border); color: var(--text-1); font-weight: 600; box-shadow: inset 2px 0 0 var(--text-1); }
         .nav-item.on:hover, .side-item.on:hover { background: var(--sel-bg-hover); border-color: var(--sel-border-hover); }
         .nav-item.on .nav-port { color: var(--text-2); }
         /* 2026-11-07 用户裁定：选中只靠整行高亮（.on 背景），最左竖线指示条删除。 */
@@ -474,7 +476,7 @@
            1400px，剩余宽度全成右侧空白（实测 2560 视口：main x=240 w=1400 right=1640 ⇒
            空白 920px）。要的是"随窗口长"，所以宽度只由 flex: 1 决定。
            若将来要限阅读宽度，只能加在正文段落层，不能加在框架层。 */
-        main { --main-pad-y: 4.8px; --main-pad-x: 6.4px;
+        main { --main-pad-y: 6px; --main-pad-x: 6px;
                flex: 1; min-width: 0;
                padding: var(--main-pad-y) var(--main-pad-x);
                display: flex; flex-direction: column; overflow: hidden; }
@@ -595,11 +597,15 @@
 
         /* ── 表格/卡片通用 ── */
         .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 16px; margin-bottom: 16px; }
-        .panel h3 { font-size: var(--fs-lg); line-height: var(--lh-tight); margin-bottom: 12px; color: var(--info); }
+        .panel h3 { font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); margin-bottom: 12px; color: var(--info); }
         .tscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-        table { width: 100%; border-collapse: collapse; font-size: var(--fs-base); line-height: var(--lh-base); }
-        th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--divider); }
-        th { color: var(--muted); font-weight: 500; font-size: var(--fs-base); white-space: nowrap; }
+        table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); line-height: var(--lh-table); }
+        th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--divider); }
+        tbody tr:last-child td { border-bottom: 0; }
+        td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+        tbody td:first-child { font-weight: 500; }
+        .tbl-compact th, .tbl-compact td { padding: 6px 10px; }
+        th { color: var(--muted); font-weight: 600; font-size: var(--fs-2xs); letter-spacing: .04em; white-space: nowrap; position: sticky; top: 0; background: var(--surface); box-shadow: inset 0 -1px var(--divider); }
         tr:hover td { background: var(--row-hover); }
         .tag { display: inline-block; padding: 2px 10px; border-radius: var(--r-pill); font-size: var(--fs-sm); background: var(--surface-2); color: var(--text-2); }
         /* 分类去色：靠明度 + 边框虚实区分（实线/虚线/反色块） */
@@ -618,7 +624,7 @@
         .mem-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .9fr) minmax(0, .9fr); gap: 16px; }
         @media (max-width: 1100px) { .mem-grid { grid-template-columns: minmax(0, 1fr); } }
         .mem-list { max-height: 420px; overflow-y: auto; }
-        .mem-item { border-bottom: 1px solid var(--divider); padding: 10px 2px; font-size: var(--fs-base); line-height: var(--lh-base); display: flex; justify-content: space-between; gap: 8px; }
+        .mem-item { border-bottom: 1px solid var(--divider); padding: 8px 2px; font-size: var(--fs-base); line-height: var(--lh-base); display: flex; justify-content: space-between; gap: 8px; }
         .mem-item p { flex: 1; word-break: break-word; }
         /* 技能描述走 mdInline（仅行内白名单：**粗体** / `行内代码`），
            样式必须跟这里配套 —— 否则 <strong>/<code> 会以「未设样式的行内元素」出现，
@@ -631,7 +637,7 @@
         textarea.doc { width: 100%; min-height: 130px; font-size: var(--fs-base); line-height: var(--lh-base); }
         textarea[readonly] { color: var(--text-2); background: var(--surface-2); }
 
-        .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+        .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
         /* v0.13.35：勾选框必须排除——本规则是拉伸搜索框的，但原写法命中工具栏
            里所有 input，checkbox 被 flex:1 + min-width:180px 撑成一条宽块，
            文字被推到 180px 外 ⇒ 用户报「勾选框宽度太大、贴不上文字」。 */
@@ -1288,7 +1294,7 @@
             justify-content: center; padding: 16px; background: var(--bg); }
         #loginGate .lg-card { width: min(360px, 100%); background: var(--surface);
             border: 1px solid var(--border); border-radius: var(--r-lg);
-            box-shadow: 0 20px 60px var(--shadow-lg); padding: 22px; }
+            box-shadow: var(--sh-lg); padding: 22px; }
         #loginGate .lg-brand { display: flex; align-items: center; gap: 8px;
             font-weight: 600; font-size: var(--fs-lg); }
         #loginGate .lg-sub { color: var(--text-2); font-size: var(--fs-sm); margin: 4px 0 6px; }
@@ -1302,7 +1308,7 @@
         .modal .row input { flex: 1; }
 
         /* ── 实体详情/设置抽屉（右侧滑出）── */
-        #detailDrawer, #skillDocDrawer, #skillCatalogDrawer { position: fixed; top: 0; right: -440px; width: min(400px, 92vw); height: 100vh; background: var(--surface); border-left: 1px solid var(--border); box-shadow: -8px 0 24px var(--shadow-lg); transition: right var(--dur-slow); z-index: var(--z-drawer); padding: 18px; overflow-y: auto; }
+        #detailDrawer, #skillDocDrawer, #skillCatalogDrawer { position: fixed; top: 0; right: -440px; width: min(400px, 92vw); height: 100vh; background: var(--surface); border-left: 1px solid var(--border); box-shadow: var(--sh-drawer); transition: right var(--dur-slow); z-index: var(--z-drawer); padding: 18px; overflow-y: auto; }
         #detailDrawer.on, #skillDocDrawer.on, #skillCatalogDrawer.on { right: 0; }
         .token-box { font-family: var(--font-mono); font-size: var(--fs-sm); word-break: break-all; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; margin: 8px 0; }
         /* ── 设置面板（v0.13.41 起；v0.13.43：宿主由抽屉换成正文页 ────────────
@@ -1614,7 +1620,7 @@
                窄屏不再有独立差异项。 */
             #sideMask.on { display: block; position: fixed; inset: 0; background: var(--mask); z-index: var(--z-mask); }
             /* 窄屏基准 8px/8px ×0.4（v0.13.97）—— 与宽屏各自基准同比，不是同一个绝对值 */
-            main { max-width: 100%; margin: 0; flex: 1; min-width: 0; --main-pad-y: 3.2px; --main-pad-x: 3.2px; }
+            main { max-width: 100%; margin: 0; flex: 1; min-width: 0; --main-pad-y: 4px; --main-pad-x: 4px; }
             .home-stat { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             select { max-width: 100%; }
             .toolbar input, .toolbar select { min-width: 0; }

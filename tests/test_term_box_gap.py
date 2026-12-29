@@ -42,8 +42,8 @@ HTML = (_REPO / "templates" / "index.html").read_text(encoding="utf-8") + "\n" +
 BREAKPOINT = 767
 
 #: 收窄后的基准（= 原值 ×0.4）。宽屏原 12/16、窄屏原 8/8。
-WIDE = {"y": "4.8px", "x": "6.4px"}
-NARROW = {"y": "3.2px", "x": "3.2px"}
+WIDE = {"y": "6px", "x": "6px"}  # 2026-12-29 Phase2 间距尺度归并（原4.8/6.4小数）
+NARROW = {"y": "4px", "x": "4px"}  # 2026-12-29 Phase2 归并（原3.2小数）
 
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)

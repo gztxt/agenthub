@@ -421,8 +421,15 @@ async function _apiApproval(path, o, data) {
   }
   return d2;
 }
+
+/* Phase3：签名守卫——html 无变化跳过重绘；api 取消——opt.signal 透传 fetch，
+   opt.page=true 时绑当前页 AbortController，切页自动取消在途请求。 */
+function setHtml(el, html) { if (!el || el._h === html) return false; el._h = html; el.innerHTML = html; return true; }
+let _pageAbort = null;
 async function api(path, opt) {
   const o = Object.assign({ credentials: 'same-origin' }, opt || {});
+  if (o.page && _pageAbort && !o.signal) o.signal = _pageAbort.signal;
+  delete o.page;
   /* body 是字符串时默认补 JSON Content-Type；已有显式头不覆盖。 */
   if (typeof o.body === 'string') {
     const hs = Object.assign({}, o.headers || {});
@@ -694,6 +701,8 @@ function go(page) {
     page = 'classroom';
   }
   curPage = page;
+  if (_pageAbort) _pageAbort.abort();
+  _pageAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   if (window.closeUserModal) closeUserModal();   // 导航即清用户授权模态（抽屉那条只管窄屏，模态无条件清）
   // ② 导航即清浮层（只在窄屏强制：桌面上抽屉是右侧常驻面板，收掉反而影响操作）
   if (window.isNarrow && window.closeDrawers && isNarrow() && overlayAnyOpen()) closeDrawers();

@@ -347,7 +347,7 @@ function resRenderList() {
             '</div>' +
         '</div>';
     }
-    listEl.innerHTML = html;
+    setHtml(listEl, html);
     bindResourceActions(listEl);
 }
 

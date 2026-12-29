@@ -2019,3 +2019,17 @@
             #page-borrow .sp-col:last-child > .sp-card > .sp-bd {
                 flex: 0 1 auto; max-height: min(60vh, 560px); overflow: auto; }
         }
+
+        /* Phase3 动效/空态/性能（2026-12-29）：只动 transform/opacity/颜色 */
+        @keyframes pageIn { from { opacity: 0; transform: translateY(4px); } }
+        section.page.on { animation: pageIn var(--dur-base) var(--ease-out); }
+        @keyframes popIn { from { opacity: 0; transform: scale(.98); } }
+        .modal-mask.on .modal, .modal-mask.on .modal-box { animation: popIn var(--dur-base) var(--ease-out); }
+        .empty-state { padding: 32px 16px; text-align: center; color: var(--muted); font-size: var(--fs-sm); }
+        .empty-state .btn { margin-top: 12px; }
+        :focus-visible { outline: 2px solid var(--focus-line); outline-offset: 2px; }
+        section.page.sys, .msgs, .cb-scroll { scrollbar-gutter: stable; }
+        .panel { content-visibility: auto; contain-intrinsic-size: auto 240px; }
+        @media (prefers-reduced-motion: reduce) {
+            section.page.on, .modal-mask.on .modal, .modal-mask.on .modal-box { animation: none; }
+        }

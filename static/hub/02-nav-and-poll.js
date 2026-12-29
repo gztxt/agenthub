@@ -124,13 +124,13 @@ function renderChatSide() {
   if (!AGENTS.length) { boxBusy('chatAgents', '加载 Agent 列表…'); loadAgents().then(renderChatSide); return; }
   // 显示有Web UI可嵌入的实体（agent + 有embed entry的实体）
   const list = AGENTS.filter(a => a.kind === 'agent' || (a.entries || []).some(e => e.type === 'embed'));
-  side.innerHTML = list.map(a => {
+  setHtml(side, list.map(a => {
     const hasEmbed = (a.entries || []).some(e => e.type === 'embed');
     const badge = a.status === 'running' ? 'running' : (a.status === 'installed' ? 'installed' : 'stopped');
     const icon = hasEmbed ? ico('monitor', 'xs') : '';
     return '<div class="item' + (a.id === chatPick ? ' on' : '') + '" onclick="pickChatEntity(\'' + a.id + '\')">' +
       '<span>' + escapeHtml(a.name) + '</span>' + (icon ? '<span class="kindtag">' + icon + '</span>' : '') + '<span class="s-badge ' + badge + '" style="position:static"></span></div>';
-  }).join('');
+  }).join(''))
   applyChatMode();
 }
 

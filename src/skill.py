@@ -68,78 +68,82 @@ import writeauth
 log = logging.getLogger("hub.skill")
 router = APIRouter(prefix="/api/skill", tags=["skill"])
 
+# 2026-12-29 可移植性A：家目录用 pwd 取真实值（不随 HOME 环境漂移，hermetic 假 HOME 下仍指本机真实目录；换用户自动跟随）
+import pwd as _pwd
+_HOME_DIR = _pwd.getpwuid(os.getuid()).pw_dir
+
 # ── 技能目录白名单（可用 SKILL_DIRS_JSON 整体覆盖；测试靠猴补本字典把根指到 tmp）──
 _DEFAULT_DIRS: Dict[str, str] = {
-    "claude": "/home/gztxt/.claude/skills",
-    "pi": "/home/gztxt/.pi/agent/skills",
+    "claude": _HOME_DIR + "/.claude/skills",
+    "pi": _HOME_DIR + "/.pi/agent/skills",
     "techdocs": "/fs/1000/ftp/技术文档/skills",
-    "superpowers": "/home/gztxt/.pi/agent/git/github.com/obra/superpowers/skills",
+    "superpowers": _HOME_DIR + "/.pi/agent/git/github.com/obra/superpowers/skills",
     # v0.13.26 批2：56 号文档实测的另外三个技能发现点。~/.agents/skills 是
     # codex 等共享发现点（39 项，含与 claude/superpowers 重名的软链）；
     # ~/.codex/skills 与 ~/.workbuddy/skills 是各自工具链的私有发现点。
     # _dedup 按 realpath 合并同源条目（软链只当别名列），不会重复计数。
-    "agents": "/home/gztxt/.agents/skills",
-    "codex": "/home/gztxt/.codex/skills",
-    "workbuddy": "/home/gztxt/.workbuddy/skills",
+    "agents": _HOME_DIR + "/.agents/skills",
+    "codex": _HOME_DIR + "/.codex/skills",
+    "workbuddy": _HOME_DIR + "/.workbuddy/skills",
     # v0.13.127 PT-20261019-01：codebuddy 只读路由。该目录是
     # `scripts/skill_visibility_sync.py` 明写的禁改面目标——禁的是**写**，
     # 加只读路由不触线。不登记的理由曾「省一个 empty 行」，但真代价是：
     # codebuddy 哪天装了技能，hub 列表**静默看不见**（比空目录难发现得多）。
     # 2026-10-19 实测：1 条（crawl4ai 软链 → 技术文档/crawl4ai，经 ARCHIVE_ROOTS
     # 进白名单）——内容只经软链到达，本地副本形态由 L1 用例钉住。
-    "codebuddy": "/home/gztxt/.codebuddy/skills",
+    "codebuddy": _HOME_DIR + "/.codebuddy/skills",
     # 2026-10-19 补登：`~/.qwenpaw/config.json:1074` 的 skillPaths 明写
-    # "/home/gztxt/.qwenpaw/skills" ⇒ **真发现点**，此前漏登记导致 qwenpaw 那一路
+    # _HOME_DIR + "/.qwenpaw/skills" ⇒ **真发现点**，此前漏登记导致 qwenpaw 那一路
     # 完全不可见（aidev 四件套在该路建了软链，agent 自己读得到、hub 却数不到）。
     # 该路条目全是软链指回 techdocs，`_dedup` 按 realpath 合并后只作 routes 别名，
     # 不增加 total；补这一路的意义是「可见性归属正确」，不是「技能变多」。
-    "qwenpaw": "/home/gztxt/.qwenpaw/skills",
+    "qwenpaw": _HOME_DIR + "/.qwenpaw/skills",
 
     # ── v0.13.66 D1：补齐 13 路实测发现点。条数是 2026-10-03 `find -maxdepth 3` 实测，
     # 登记时**不猜**：「目录在但 0 条」与「目录不存在」由 /status 的 state 四态分开说，
     # 两者都是事实，不允许代码把空目录当正常路、把缺目录当正常路。
-    "hermes": "/home/gztxt/.hermes/skills",                      # 110 · config.yaml 声明的是 skills-hot（实测 0 条），实际消费这一路
-    "hermes-agent": "/home/gztxt/.hermes/hermes-agent/skills",  # 58 · 上游内置仓，与 hermes 重叠由 _dedup 按 realpath 归一
-    "hermes-web": "/home/gztxt/.hermes-web-ui/.ekko/skills",    # 22
-    "jcode": "/home/gztxt/.jcode/skills",                        # 56
-    "grok": "/home/gztxt/.grok/skills",                          # 1
-    "grok-bundled": "/home/gztxt/.grok/bundled/skills",          # 9
-    "picoclaw": "/home/gztxt/.picoclaw/workspace/skills",        # 8
-    "qoder": "/home/gztxt/.qoder/security/skills",               # 1
-    "qoderwake": "/home/gztxt/.qoderwake/resources/builtin-skills",        # 11
-    "qoderwake-shadow": "/home/gztxt/.qoderwake/run/shadow-skills",       # 1
-    "qoderwake-cli": "/home/gztxt/.qoderwake/qodercli/security-resources/security-scan/skills",  # 1
+    "hermes": _HOME_DIR + "/.hermes/skills",                      # 110 · config.yaml 声明的是 skills-hot（实测 0 条），实际消费这一路
+    "hermes-agent": _HOME_DIR + "/.hermes/hermes-agent/skills",  # 58 · 上游内置仓，与 hermes 重叠由 _dedup 按 realpath 归一
+    "hermes-web": _HOME_DIR + "/.hermes-web-ui/.ekko/skills",    # 22
+    "jcode": _HOME_DIR + "/.jcode/skills",                        # 56
+    "grok": _HOME_DIR + "/.grok/skills",                          # 1
+    "grok-bundled": _HOME_DIR + "/.grok/bundled/skills",          # 9
+    "picoclaw": _HOME_DIR + "/.picoclaw/workspace/skills",        # 8
+    "qoder": _HOME_DIR + "/.qoder/security/skills",               # 1
+    "qoderwake": _HOME_DIR + "/.qoderwake/resources/builtin-skills",        # 11
+    "qoderwake-shadow": _HOME_DIR + "/.qoderwake/run/shadow-skills",       # 1
+    "qoderwake-cli": _HOME_DIR + "/.qoderwake/qodercli/security-resources/security-scan/skills",  # 1
     # qoder-alpha 的扩展目录名是**内容哈希**（42d23c0fa380），升级即变 ⇒ 写死必然有一天
     # 变成 missing。登记 glob 让它跟着升级走。
-    "qoder-alpha": "/home/gztxt/.qoder-alpha/extensions/*/skills",         # 2 · glob，命中随版本变
+    "qoder-alpha": _HOME_DIR + "/.qoder-alpha/extensions/*/skills",         # 2 · glob，命中随版本变
     # ⚠ opencode 是**已证伪的假发现点**（B3，2026-10-03）：opencode 1.18.34 二进制字面量
     # GA="skills/**/SKILL.md" / SA="{skill,skills}/**/SKILL.md" 配 bA=".claude"、xA=".agents"，
     # 且 opencode.json 无 skills 键 ⇒ opencode 自己扫的是**项目本地** .claude/skills 与
     # .agents/skills（见 _LOCAL_ROOTS_REL），本目录不被它读取。hub 侧仍能扫到 3 条
     # （全是软链指回 techdocs，dedup 后不重复计数）——那是 hub 的可见性，不是 opencode 的。
     # 保留占位只为「将来真装了技能」可见；详见 ROUTE_NOTES 与 /status 每路 note。
-    "opencode": "/home/gztxt/.config/opencode/skill",             # 3 · 假发现点（B3 证伪），hub 可见 ≠ opencode 读
+    "opencode": _HOME_DIR + "/.config/opencode/skill",             # 3 · 假发现点（B3 证伪），hub 可见 ≠ opencode 读
 }
 
 # ── v0.13.66 D1：明确排除的目录。**排除是结论，必须能被面板读到理由**——
 # 军规「禁把 SKIP 当 PASS」在目录层的形态就是：不能悄悄少收，得说清少收了什么、为什么。
 # 桶只有五类：marketplace 缓存 / 安装暂存 / 备份 / 快照 / 厂商同源副本。
 EXCLUDED_DIRS: Dict[str, str] = {
-    "/home/gztxt/.codex/.tmp/plugins": "marketplace 缓存：按需安装的来源，不是自动加载发现点（504 项）",
-    "/home/gztxt/.workbuddy/connectors-marketplace": "marketplace 缓存（716 项）",
-    "/home/gztxt/.codebuddy/plugins/marketplaces": "marketplace 缓存（171 项）",
-    "/home/gztxt/.grok/marketplace-cache": "marketplace 缓存（72 项）",
-    "/home/gztxt/.claude/plugins/marketplaces": "marketplace 缓存（41 项）",
-    "/home/gztxt/.qoderwake/.tmp": "安装暂存（install.* 0700），装完即弃的中间态",
-    "/home/gztxt/.qoderwake/runtime-resources": "厂商同源副本：与 resources/builtin-skills 同为 11 条但 realpath 不同，软链去重压不下去，收进来等于把 11 条报成 22 条",
-    "/home/gztxt/.qoderwake/runtime-generations": "厂商同源副本：generation 槽 A/B 各 11 条，与 resources/builtin-skills 同源",
-    "/home/gztxt/.qoder-alpha/extensions/*/*/_/skills": "扩展内 mcp/sdk 隔离副本（6 份 × 2 条），与同扩展的 skills/ 同源副本，但 realpath 不同",
-    "/home/gztxt/.hermes/hermes-agent/optional-skills": "上游可选仓（150 项），默认不自动加载",
-    "/home/gztxt/.claude/projects": "会话工程目录，非技能（946 项）",
+    _HOME_DIR + "/.codex/.tmp/plugins": "marketplace 缓存：按需安装的来源，不是自动加载发现点（504 项）",
+    _HOME_DIR + "/.workbuddy/connectors-marketplace": "marketplace 缓存（716 项）",
+    _HOME_DIR + "/.codebuddy/plugins/marketplaces": "marketplace 缓存（171 项）",
+    _HOME_DIR + "/.grok/marketplace-cache": "marketplace 缓存（72 项）",
+    _HOME_DIR + "/.claude/plugins/marketplaces": "marketplace 缓存（41 项）",
+    _HOME_DIR + "/.qoderwake/.tmp": "安装暂存（install.* 0700），装完即弃的中间态",
+    _HOME_DIR + "/.qoderwake/runtime-resources": "厂商同源副本：与 resources/builtin-skills 同为 11 条但 realpath 不同，软链去重压不下去，收进来等于把 11 条报成 22 条",
+    _HOME_DIR + "/.qoderwake/runtime-generations": "厂商同源副本：generation 槽 A/B 各 11 条，与 resources/builtin-skills 同源",
+    _HOME_DIR + "/.qoder-alpha/extensions/*/*/_/skills": "扩展内 mcp/sdk 隔离副本（6 份 × 2 条），与同扩展的 skills/ 同源副本，但 realpath 不同",
+    _HOME_DIR + "/.hermes/hermes-agent/optional-skills": "上游可选仓（150 项），默认不自动加载",
+    _HOME_DIR + "/.claude/projects": "会话工程目录，非技能（946 项）",
     "/fs/1000/ftp/技术文档/snapshots": "快照（664 项）",
     "/fs/1000/ftp/技术文档/全量备份": "备份（247 项）",
-    "/home/gztxt/Hermes-backup": "备份（125 项）",
-    "/home/gztxt/.pi-upgrade-backup": "升级备份（2 项）",
+    _HOME_DIR + "/Hermes-backup": "备份（125 项）",
+    _HOME_DIR + "/.pi-upgrade-backup": "升级备份（2 项）",
 }
 
 

@@ -308,7 +308,7 @@ def verify_password(pw: str, stored: str) -> bool:
 # 密码不写进代码/配置（凭据不落盘军规）——首次启动时若 gztxt 用户不存在，
 # 按**环境变量** HUB_SUPERADMIN_PW 建；未设则建一个「强制首登改密」占位
 # （pw_hash=空串，登录端点拒绝空密码，须先用现有 .env token 走改密端点设一次）。
-SUPERADMIN_USER = "gztxt"
+SUPERADMIN_USER = _os.getenv("AGENTHUB_SUPERADMIN", "gztxt")  # 2026-12-29 可移植性A：env 可覆盖，默认保兼容
 
 
 def _env_file() -> Path:

@@ -19,6 +19,11 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
+# 2026-12-29 可移植性A：工作区根 env 可覆盖，默认保本机现值
+import os as _os_portab
+_WS = _os_portab.getenv("AGENTHUB_WORKSPACE", "/fs/1000/ftp/技术文档")
+
+
 LAN_HOST_NOTE = "loopback 地址由前端按访问主机名改写"
 
 # ── 外框统一注入代理（用户 09-20 选定方案 b）──────────────────────
@@ -476,7 +481,7 @@ PROFILES: List[dict] = [
      "detect": {"proc": [r"(^|/)claude( |$)", r"claude\.js", "@anthropic-ai/claude-code"]},
      "cli": "claude", "port": None,
      "ui": None,
-     "terminal": {"cmd": "claude", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "claude", "cwd": _WS},
      "chat": {"adapter": "claude"},
      "desc": "Anthropic 编码 Agent（CLI/TUI）；对话经 CCR；"
               "（v0.13.80 起 CloudCLI 独立原生界面已拆出为 cloudcli 子菜单，"
@@ -502,7 +507,7 @@ PROFILES: List[dict] = [
      # 一律走 hub 桥，身份只认 hub 会话 ⇒ 全链只有一个登录页。
      # 2026-11-11 第二批：该规则已推广到**所有**原生界面（见 embed_proxy_targets 的
      # browser_entry / main.py 的监听面），pi 不再是特例。
-     "terminal": {"cmd": "pi", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "pi", "cwd": _WS},
      "chat": None,
      # 2026-10-24 按需拉起，**2026-10-28 用户又改回常驻**（PT-20261028-02）：
      # 报障「pi 无法用 IP:30141 直接拉起，必须先到 agenthub 点，hub 挂了就全挂」
@@ -530,7 +535,7 @@ PROFILES: List[dict] = [
     {"id": "omp", "name": "oh-my-pi (omp)", "kind": "agent",
      "detect": {"proc": [r"(^|/)omp( |$)", r"@oh-my-pi/pi-coding-agent"]},
      "cli": None, "port": None, "ui": None,
-     "terminal": {"cmd": "/home/gztxt/.local/bin/omp", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "/home/gztxt/.local/bin/omp", "cwd": _WS},
      "chat": None,
      "desc": "oh-my-pi：Pi 的 coding-first 分支（v18.12.6），TUI 按需拉起；模型走 "
              "~/.omp/agent/models.yml（provider ccr → CCR :3456）。增量能力："
@@ -572,7 +577,7 @@ PROFILES: List[dict] = [
      # 让 lanUrl 的改写结果在任何网络都能落地：只有能连上的地址才配被改写。
      "ui_pin_host": False,
      "terminal": {"cmd": "/home/gztxt/.local/bin/dsh --profile tui",
-                  "cwd": "/fs/1000/ftp/技术文档"},
+                  "cwd": _WS},
      "chat": None,
      "desc": "DeepSeek Harness：Web UI :3080 按需启动 systemctl --user start dsh"
              "（2026-10-24 起不长驻；dsh-ts4/ts6 转发单元 enabled 且 WantedBy=dsh.service，"
@@ -582,7 +587,7 @@ PROFILES: List[dict] = [
     {"id": "jcode", "name": "JCode", "kind": "agent",
      "detect": {"proc": [r"(^|/)jcode( |$)"]},
      "cli": "jcode", "port": None, "ui": None,
-     "terminal": {"cmd": "jcode", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "jcode", "cwd": _WS},
      "chat": {"adapter": "jcode"},
      "desc": "编码 Agent（CLI/TUI），可终端拉起或经 CCR 对话"},
     {"id": "codex", "name": "Codex CLI", "kind": "agent",
@@ -606,7 +611,7 @@ PROFILES: List[dict] = [
      # （0.170.0）⇒ hub 与终端跑的是**两个版本**。改绝对路径后与终端口径一致。
      # ⚠️ 依赖：wrapper 的 REAL 默认 ~/.npm-global/bin/codex（可用 CODEX_REAL_BIN 覆盖）。
      #    删掉 npm-global 那份会让 hub 的 codex 一起失效（wrapper exit 127）。
-     "terminal": {"cmd": "/home/gztxt/.local/bin/codex --no-alt-screen", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "/home/gztxt/.local/bin/codex --no-alt-screen", "cwd": _WS},
      "chat": None,
      "desc": "OpenAI Codex CLI（TUI），经 CCR :3456（~/.codex/config.toml 托管 profile）→ 原生终端会话"},
     {"id": "hermes", "name": "Hermes", "kind": "agent",
@@ -618,7 +623,7 @@ PROFILES: List[dict] = [
     {"id": "grok", "name": "Grok CLI", "kind": "agent",
      "detect": {"proc": [r"(^|/)grok( |$)", r"(^|/)grok-native( |$)"]},
      "cli": "grok", "port": None, "ui": None,
-     "terminal": {"cmd": "grok", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "grok", "cwd": _WS},
      "chat": None,
      "desc": "xAI Grok CLI（native TUI）；默认模型经本机网关 :3425（magpie）" +
              "（~/.grok/config.toml [models].default）→ 原生终端会话"},
@@ -630,7 +635,7 @@ PROFILES: List[dict] = [
      # 服务 PATH 不含 ~/.local/bin，magpie agy run 找不到 agy。wrapper 前置 PATH 后 exec
      # magpie agy run（自带 GEMINI_API_KEY/GOOGLE_GEMINI_BASE_URL + --settings + --model），
      # agy 走本机 :3425，无需 Google 登录。精简 PATH 实测 --version 回 1.5.24。
-     "terminal": {"cmd": "/home/gztxt/.local/bin/agy-magpie", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "/home/gztxt/.local/bin/agy-magpie", "cwd": _WS},
      "chat": None,
      "desc": "Antigravity CLI（agy 1.5.24）；TUI 即原生界面，终端经 magpie agy run 走本机网关 :3425"
              "（无需 Google 登录）→ 原生终端会话"},
@@ -659,7 +664,7 @@ PROFILES: List[dict] = [
      "bridge_cookie_file": os.path.expanduser("~/.config/codebuddy-web.secret"),
      # 终端入口走 CODEBUDDY_CLI（默认 ~/.local/bin/codebuddy，2.181.0）：绝对路径
      # 对服务进程 PATH 与 term.py 的 `which(cmd[0])` 都是最稳口径。
-     "terminal": {"cmd": CODEBUDDY_CLI, "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": CODEBUDDY_CLI, "cwd": _WS},
      "chat": None,
      "desc": "WorkBuddy 包内捆绑 CLI（`codebuddy --serve`）的遥控 Web 界面 :35431" +
              "（" + LAN_HOST_NOTE + "）→ 原生会话；终端会话走 ~/.local/bin/codebuddy"
@@ -681,7 +686,7 @@ PROFILES: List[dict] = [
                 "proc": [r"(^|/)qoderwake( |$)", "qodercli-wake"]},
      "cli": "qodercli", "port": 19820, "ui": "http://127.0.0.1:19820",
      "terminal": {"cmd": "/home/gztxt/.local/bin/qodercli",
-                  "cwd": "/fs/1000/ftp/技术文档"},
+                  "cwd": _WS},
      "chat": None,
      "desc": "Qoder 云端 Agent 本地宿主：Web UI :19820 按需启动 "
              "systemctl --user start QoderWake（2026-10-24 起不长驻；原 "
@@ -709,7 +714,7 @@ PROFILES: List[dict] = [
      "cli": "opencode", "port": 4096, "ui": "http://127.0.0.1:4096",
      "bridge_secret": os.path.expanduser("~/.config/opencode-ui.secret"),
      "bridge_basic_user": "opencode",
-     "terminal": {"cmd": "opencode", "cwd": "/fs/1000/ftp/技术文档"},
+     "terminal": {"cmd": "opencode", "cwd": _WS},
      "chat": None,
      "desc": "OpenCode v2.5.0：TUI 终端按需拉起；原生 Web 界面 :4096 由卡片「启动原生界面」"
              "按需起（`opencode serve --hostname 0.0.0.0 --port 4096`，服务端口令取自"
@@ -731,7 +736,7 @@ PROFILES: List[dict] = [
      "detect": {"proc": [r"(^|/)picoclaw( |$)", r"picoclaw-launcher"]},
      "cli": "picoclaw", "port": 18800, "ui": "http://127.0.0.1:18800",
      "terminal": {"cmd": "/vol1/tools/picoclaw-0.3.1/picoclaw agent",
-                  "cwd": "/fs/1000/ftp/技术文档"},
+                  "cwd": _WS},
      "chat": None,
      # 与 codebuddy 同款：桥把这枚 Cookie 注给上游，dashboard 不再二次登录。
      # 值随 launcher 进程变化 ⇒ 每次经卡片拉起都会由脚本重写（见 UI_RECIPES.start）。
@@ -761,7 +766,7 @@ PROFILES: List[dict] = [
      "detect": {"proc": [r"nanobot-gateway", r"venv/bin/nanobot( |$)"]},
      "cli": "nanobot", "port": 18880, "ui": "http://127.0.0.1:18880",
      "terminal": {"cmd": "/vol1/tools/nanobot-0.4.2/venv/bin/nanobot agent",
-                  "cwd": "/fs/1000/ftp/技术文档"},
+                  "cwd": _WS},
      "chat": None,
      "desc": "nanobot：HKUDS 的轻量 Python Agent（v0.4.2，MIT）。终端 `nanobot agent` "
              "按需拉起；原生 WebUI :18880 由卡片「启动原生界面」拉起"
@@ -780,7 +785,7 @@ PROFILES: List[dict] = [
      "detect": {"proc": [r"zcode-web/bin/zcode\.mjs", r"zcode\.cjs"]},
      "cli": "zcode", "port": 3030, "ui": "http://127.0.0.1:3030",
      "terminal": {"cmd": "/home/gztxt/.local/bin/zcode",
-                  "cwd": "/fs/1000/ftp/技术文档"},
+                  "cwd": _WS},
      "chat": None,
      "desc": "ZCode（Z.AI 编码 Agent）：原生 Web 界面 :3030 由卡片「启动原生界面」"
              "按需起（官方 `zcode --web` 等价入口，源码仓 runner，不长驻）；"
@@ -1005,7 +1010,7 @@ def _dynamic_cli_agents(gate: bool = True) -> List[dict]:
             "kind": "agent",
             "detect": {"proc": [rf"(^|/){re.escape(name)}( |$)"]},
             "cli": name, "port": None, "ui": None,
-            "terminal": {"cmd": name, "cwd": "/fs/1000/ftp/技术文档"},
+            "terminal": {"cmd": name, "cwd": _WS},
             "chat": None, "dynamic": True,
             "desc": f"CLI Agent（自动发现：{path}）→ 原生终端会话"})
     cache["ts"] = now

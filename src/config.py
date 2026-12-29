@@ -133,8 +133,14 @@ class Config:
         env_key = os.getenv("HUB_GATEWAY_OPENAI_KEY", "")
         if env_key:
             return env_key
+        # 2026-12-29 可移植性B：隐蔽回退改为显式开关。
+        # HUB_GATEWAY_KEY_FILE 指定文件；未设时默认仍读旧路径保兼容，
+        # 设为 "none" 则禁用文件回退（新装建议显式设 HUB_GATEWAY_OPENAI_KEY）。
+        key_file = os.getenv("HUB_GATEWAY_KEY_FILE", "")
+        if key_file == "none":
+            return self.gateway_token
         import re
-        p = Path.home() / ".config" / "jcode" / "provider-ccr.env"
+        p = Path(key_file) if key_file else Path.home() / ".config" / "jcode" / "provider-ccr.env"
         if p.is_file():
             try:
                 m = re.search(r"JCODE_PROVIDER_CCR_API_KEY=(\S+)", p.read_text())

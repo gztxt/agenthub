@@ -43,6 +43,11 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Dict, List, Optional, Tuple
 
+# 2026-12-29 可移植性A：工作区根 env 可覆盖，默认保本机现值
+import os as _os_portab
+_WS = _os_portab.getenv("AGENTHUB_WORKSPACE", "/fs/1000/ftp/技术文档")
+
+
 #: 原生界面配方：一条记录同时回答「界面在哪」「怎么起」「探活打哪」。
 #: 键是 agent id；`url` 为空表示地址由画像自己算（dsh 的 token 是进程级随机）。
 UI_RECIPES: Dict[str, dict] = {
@@ -83,8 +88,8 @@ UI_RECIPES: Dict[str, dict] = {
     #   而按需 agent 停着是常态 ⇒ 桥永久锁回环（PT-20261102 的同一形态）。
     "opencode": {"url": "http://127.0.0.1:4096", "port": 4096,
                  "start": {"cmd": ["/bin/bash",
-                                   "/fs/1000/ftp/技术文档/agenthub/scripts/opencode-ui-start.sh"],
-                           "cwd": "/fs/1000/ftp/技术文档", "port": 4096,
+                                   _WS + "/agenthub/scripts/opencode-ui-start.sh"],
+                           "cwd": _WS, "port": 4096,
                            "bind": "0.0.0.0"},
                  "label": "OpenCode"},
     # zcode（2026-10-25 实测 + 官方文档核对）：官方 CLI **发行包**自带 Web 模式
@@ -97,11 +102,11 @@ UI_RECIPES: Dict[str, dict] = {
     # 否则非回环地址会自动生成 token，嵌页 401。
     "zcode": {"url": "http://127.0.0.1:3030", "port": 3030,
               "start": {"cmd": ["node",
-                                "/fs/1000/ftp/技术文档/zcode/dist/zcode-web/bin/zcode.mjs",
+                                _WS + "/zcode/dist/zcode-web/bin/zcode.mjs",
                                 "--web", "--host", "0.0.0.0", "--port", "3030",
-                                "--workspace", "/fs/1000/ftp/技术文档",
+                                "--workspace", _WS,
                                 "--no-open", "--no-token"],
-                        "cwd": "/fs/1000/ftp/技术文档", "port": 3030},
+                        "cwd": _WS, "port": 3030},
               "label": "ZCode"},
     # codebuddy：常驻豁免（WorkBuddy 小程序通道依赖它），所以有界面但**没有起法**。
     # resident=True 是给闸门的判据：常驻项允许 start 为空。
@@ -118,8 +123,8 @@ UI_RECIPES: Dict[str, dict] = {
     # 白名单源 200。dashboard 口令仍在（桥用 upstream_cookie_file 免手输）。
     "picoclaw": {"url": "http://127.0.0.1:18800", "port": 18800,
                  "start": {"cmd": ["/bin/bash",
-                                   "/fs/1000/ftp/技术文档/agenthub/scripts/picoclaw-ui-start.sh"],
-                           "cwd": "/fs/1000/ftp/技术文档", "port": 18800},
+                                   _WS + "/agenthub/scripts/picoclaw-ui-start.sh"],
+                           "cwd": _WS, "port": 18800},
                  "label": "PicoClaw"},
     # reasonix（2026-10-25 实测 `reasonix web --help` + 起进程）：真 Web UI（`/` 回
     # text/html、title=Reasonix），默认 `-addr 127.0.0.1:8787`。但默认 `auth: token`，
@@ -129,7 +134,7 @@ UI_RECIPES: Dict[str, dict] = {
     "reasonix": {"url": "http://127.0.0.1:8787", "port": 8787,
                  "start": {"cmd": ["reasonix", "web", "--addr", "0.0.0.0:8787",
                                    "--no-open"],
-                           "cwd": "/fs/1000/ftp/技术文档", "port": 8787},
+                           "cwd": _WS, "port": 8787},
                  "url_token_re": r"#token=([A-Za-z0-9_\-]{8,})",
                  "url_token_log": "ui-start/reasonix.log",
                  "label": "Reasonix"},
@@ -142,8 +147,8 @@ UI_RECIPES: Dict[str, dict] = {
     # secret 落在 config.json、跨重启稳定，脚本每次拉起后把它打进 ui-start 日志供这里抓取。
     "nanobot": {"url": "http://127.0.0.1:18880", "port": 18880,
                 "start": {"cmd": ["/bin/bash",
-                                  "/fs/1000/ftp/技术文档/agenthub/scripts/nanobot-ui-start.sh"],
-                          "cwd": "/fs/1000/ftp/技术文档", "port": 18880},
+                                  _WS + "/agenthub/scripts/nanobot-ui-start.sh"],
+                          "cwd": _WS, "port": 18880},
                 "url_token_re": r"bootstrapSecret=([A-Za-z0-9_\-]{16,})",
                 "url_token_log": "ui-start/nanobot.log",
                 "url_token_fmt": "{url}/#/?bootstrapSecret={token}",
@@ -166,7 +171,7 @@ UI_RECIPES: Dict[str, dict] = {
     # `--no-open` 必带。不带 --host 只绑回环，外网面交给 hub 桥（与 pi 同口径）。
     "kimi": {"url": "http://127.0.0.1:58627", "port": 58627,
              "start": {"cmd": ["kimi", "web", "--port", "58627", "--no-open"],
-                       "cwd": "/fs/1000/ftp/技术文档", "port": 58627},
+                       "cwd": _WS, "port": 58627},
              "url_token_re": r"#token=([A-Za-z0-9_\\-]{8,})",
              "url_token_log": "ui-start/kimi.log",
              "label": "Kimi Web"},
@@ -178,10 +183,10 @@ UI_RECIPES: Dict[str, dict] = {
     # 端口由内核随机分配 ⇒ 用 web.json 现读，不写死。
     "freehand": {"url": "http://127.0.0.1:8199", "port": 8199,
                  "start": {"cmd": ["/bin/bash",
-                                   "/fs/1000/ftp/技术文档/agenthub/scripts/freehand-ui-start.sh"],
-                           "cwd": "/fs/1000/ftp/技术文档", "port": 8199,
+                                   _WS + "/agenthub/scripts/freehand-ui-start.sh"],
+                           "cwd": _WS, "port": 8199,
                            "bind": "127.0.0.1", "dynamic_port_file":
-                           "/fs/1000/ftp/技术文档/tools/freehand/home/web.json"},
+                           _WS + "/tools/freehand/home/web.json"},
                  "url_token_re": r"\?token=([A-Za-z0-9_\-]{8,})",
                  "url_token_log": "ui-start/freehand.log",
                  "label": "Freehand Web"},

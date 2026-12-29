@@ -874,7 +874,7 @@ VERSION = "0.13.264"
 #      （socat 127.0.0.1:3080 → 192.168.5.102:3080，PartOf/WantedBy=dsh.service），
 #      与既有 `dsh-ts4`/`dsh-ts6` 同形 ⇒ 回环 / LAN / Tailscale 三网各有一层转发，
 #      三处 localhost 语义一致，dsh 本体绑定一动不动。`ui_pin_host` 置 False。
-#   ③ 判据：四地址（127.0.0.1 / 192.168.5.102 / 100.117.232.62 / [fd7a:…]）×
+#   ③ 判据：四地址（127.0.0.1 / 192.168.5.102 / <旧tailnet-IP> / [fd7a:…]）×
 #      单元 + HTTP 全绿（`~/bin/service-health-check.sh` 新增 dsh-lo 两条）；
 #      影子实例 `/api/agents` 的 dsh entry 不再带 pin_host、self_addrs 含三网地址。
 #      回归 `tests/test_net_url.py::DshCardAddressAdaptiveTest` 两例钉住防回退。

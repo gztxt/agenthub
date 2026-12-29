@@ -66,5 +66,51 @@ class TestPragma(unittest.TestCase):
         self.assertEqual(int(self.p("synchronous")), 1)
 
 
+
+class TestLightOpen(unittest.TestCase):
+    """migrate=False 轻打开（2026-12-29 dataset-sync locked 修复）。
+
+    离线脚本与运行中的 hub 同库：完整 init_db 的迁移段无条件拿写锁，
+    撞锁即 `database is locked`。轻打开只 connect + PRAGMA。
+    """
+
+    def setUp(self):
+        self._saved = db._conn
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="hublight-")) / "t.db"
+
+    def tearDown(self):
+        try:
+            db._conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        db._conn = self._saved
+
+    def test_light_open_creates_no_schema(self):
+        """全新路径轻打开不建表——证明迁移段被跳过（不拿 DDL 写锁）。"""
+        db.init_db(self.tmp, migrate=False, busy_timeout_ms=60000)
+        tables = {r[0] for r in db._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertNotIn("memories", tables)
+
+    def test_light_open_busy_timeout_60s(self):
+        db.init_db(self.tmp, migrate=False, busy_timeout_ms=60000)
+        got = db._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertEqual(int(got), 60000)
+
+    def test_light_open_skips_backfill_full_init_backfills(self):
+        """轻打开不回填 memory_id（无 UPDATE 写事务）；完整 init 仍回填，
+        且计数短路后二次完整 init 不报错（0 待回填跳过 UPDATE）。"""
+        db.init_db(self.tmp)
+        db.add_memory("探针", "fact", "test", None)
+        db._conn.execute("UPDATE memories SET memory_id='' WHERE source='test'")
+        db._conn.commit()
+        db.init_db(self.tmp, migrate=False, busy_timeout_ms=60000)
+        got = db.query("SELECT memory_id FROM memories WHERE source='test'")
+        self.assertEqual(got[0]["memory_id"], "")
+        db.init_db(self.tmp)
+        got = db.query("SELECT memory_id FROM memories WHERE source='test'")
+        self.assertTrue(got[0]["memory_id"].startswith("mem-"))
+        db.init_db(self.tmp)  # 计数为 0 短路，幂等
+
 if __name__ == "__main__":
     unittest.main()

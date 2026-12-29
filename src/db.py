@@ -346,7 +346,18 @@ def add_missing_columns(table: str, columns) -> list:
     return added
 
 
-def init_db(path: Path) -> None:
+def init_db(path: Path, *, migrate: bool = True,
+            busy_timeout_ms: int = 5000) -> None:
+    """打开主库。migrate=True（默认，hub 主进程）：完整迁移段。
+
+    migrate=False（离线脚本轻打开，2026-12-29 dataset-sync 修复）：只 connect
+    + PRAGMA，跳过 wal_checkpoint / executescript(SCHEMA) / 补列 / 回填 UPDATE。
+    原因：离线脚本与运行中的 hub 同库，完整 init_db 的无条件写事务抢写锁，
+    busy_timeout 内拿不到即 `database is locked` 退出（近 7 天 dataset-sync
+    5 次死于此）。轻打开不拿写锁；脚本自身的表由各自 ensure_schema 建。
+    前提：库已由 hub 完整 init 过（生产库恒成立）；全新空库轻打开不建表。
+    busy_timeout_ms：离线脚本传 60000 止血（等锁而非撞锁退出）。
+    """
     global _conn
     path.parent.mkdir(parents=True, exist_ok=True)
     _conn = sqlite3.connect(str(path), check_same_thread=False)
@@ -363,9 +374,11 @@ def init_db(path: Path) -> None:
     #   synchronous：实测 2=FULL。WAL 下每次 commit 等 fsync，而本机是 NAS；
     #     本库装的是 telemetry/画像/聊天记录（非不可丢数据），NORMAL 是 WAL 的推荐搭配。
     #     ⚠ 这是耐久语义的取舍：断电时可能丢最后几个已提交事务（库不会坏）。
-    _conn.execute("PRAGMA busy_timeout=5000")
+    _conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     _conn.execute("PRAGMA foreign_keys=ON")
     _conn.execute("PRAGMA synchronous=NORMAL")
+    if not migrate:
+        return
     # WAL 实测长期不回落（生产主库 1.1MB 而 -wal 4.0MB），原因是**没有任何 checkpoint 触发点**。
     # 只在启动时收一次：运行期做 TRUNCATE 会与写者抢锁，而 hub 有 4 个后台循环在写。
     # 失败绝不打断启动 —— checkpoint 是优化，不是正确性前提。
@@ -422,9 +435,15 @@ def init_db(path: Path) -> None:
             ("expires_at", "TEXT"),
         ):
             _add_column_if_missing(_conn, "memories", _col, _decl)
-        _conn.execute(
-            "UPDATE memories SET memory_id='mem-' || CAST(id AS TEXT) "
-            "WHERE memory_id IS NULL OR memory_id=''")
+        # 计数短路：无待回填行时不发 UPDATE —— 即使 0 行命中也要拿写锁，
+        # 与离线脚本/后台 loop 撞锁（dataset-sync locked 根因之一）。
+        _pending = _conn.execute(
+            "SELECT COUNT(*) FROM memories "
+            "WHERE memory_id IS NULL OR memory_id=''").fetchone()[0]
+        if _pending:
+            _conn.execute(
+                "UPDATE memories SET memory_id='mem-' || CAST(id AS TEXT) "
+                "WHERE memory_id IS NULL OR memory_id=''")
         _conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_memory_id "
                       "ON memories(memory_id) WHERE memory_id IS NOT NULL")
         _conn.execute("CREATE INDEX IF NOT EXISTS idx_mem_arch_dedup "

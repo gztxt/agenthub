@@ -29,6 +29,7 @@ import tasks            # noqa: E402
 import tasks_runner as runner  # noqa: E402
 import tasks_dispatch as dispatch_mod  # noqa: E402  拆分阶段5 patch 点
 import tasks_settle as settle_mod  # noqa: E402  拆分阶段4 patch 点
+import tasks_recovery as recovery_mod  # noqa: E402  拆分阶段6 patch 点
 import tasks_tiers as tiers    # noqa: E402
 
 
@@ -141,7 +142,7 @@ class TestRecoveryReplayOneAction(_Base):
              mock.patch.object(tiers, "TASK_SKILL_INJECT", False), \
              mock.patch.object(settle_mod, "_verify_and_settle", new=noop_verify), \
              mock.patch.object(dispatch_mod, "_resolve_exec_target", new=resolve), \
-             mock.patch.object(runner, "_start_runner", side_effect=lambda rid: None):
+             mock.patch.object(recovery_mod, "_start_runner", side_effect=lambda rid: None):
             # 生命周期 1：正常派发，随后被服务重启打断
             asyncio.run(runner._run_task("r1", self._row("t1")))
             self.assertEqual(1, counter["n"], "首次派发应产生 1 次外部动作")

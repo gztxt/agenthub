@@ -62,8 +62,9 @@ class TestNoUndefinedGlobals(unittest.TestCase):
     """A1 的根因是「引用未定义变量 + 异常被吞」。静态扫描防止同类再犯。"""
 
     def test_runner_has_no_undefined_module_names(self):
-        # 拆分阶段5：派发簇迁 tasks_dispatch，同防线扩扫新文件
-        for fname in ("tasks_runner.py", "tasks_dispatch.py"):
+        # 拆分阶段5/6：派发/恢复/孤儿簇迁出，同防线扩扫新文件
+        for fname in ("tasks_runner.py", "tasks_dispatch.py",
+                      "tasks_recovery.py", "tasks_orphan.py"):
             with self.subTest(file=fname):
                 self._assert_no_undefined(fname)
 

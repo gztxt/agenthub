@@ -27,6 +27,7 @@ import db      # noqa: E402
 import tasks   # noqa: E402
 import tasks_tiers as tiers    # noqa: E402 —— 常量定义处（打桩必须打在原件）
 import tasks_runner as runner  # noqa: E402 —— _start_runner 定义处
+import tasks_recovery as recovery_mod  # noqa: E402  拆分阶段6 patch 点（resume 路径）
 
 
 class _Base(unittest.TestCase):
@@ -325,9 +326,9 @@ class TestWaitingSelfHeal(_Base):
         db.execute("UPDATE tasks SET status='waiting_input',wait_until=?,wake_count=0"
                    " WHERE task_id='t1'", (self.PAST,))
         started = []
-        saved = runner._start_runner
-        runner._start_runner = lambda rid: started.append(rid)
-        self.addCleanup(lambda: setattr(tasks, "_start_runner", saved))
+        saved = recovery_mod._start_runner
+        recovery_mod._start_runner = lambda rid: started.append(rid)
+        self.addCleanup(lambda: setattr(recovery_mod, "_start_runner", saved))
         n = tasks.resume_expired_waits(now="2026-01-01T00:00:00+00:00")
         self.assertEqual(1, n)
         r = self._row("t1")

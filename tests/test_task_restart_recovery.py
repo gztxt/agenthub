@@ -29,6 +29,7 @@ sys.path.insert(0, str(_REPO / "tests"))
 import db      # noqa: E402
 import tasks   # noqa: E402
 import tasks_runner as runner  # noqa: E402
+import tasks_recovery as recovery_mod  # noqa: E402  拆分阶段6 patch 点
 
 
 class _Base(unittest.TestCase):
@@ -41,7 +42,7 @@ class _Base(unittest.TestCase):
         self.addCleanup(self._restore)
         # 拦掉真实 runner：本文件只验「有没有被叫」，不真跑调度循环。
         self.started = []
-        self._patch = mock.patch.object(runner, "_start_runner",
+        self._patch = mock.patch.object(recovery_mod, "_start_runner",
                                         side_effect=lambda rid: self.started.append(rid))
         self._patch.start()
         self.addCleanup(self._patch.stop)

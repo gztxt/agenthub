@@ -114,7 +114,27 @@ from tasks_dispatch import (  # noqa: F401
     _accepts_kwarg, _apply_schedule, _attach_retrieval, _call_chat,
     _chat_arity, _prepare_prompt, _resolve_exec_target, _third_param_name,
 )
-_runners: Dict[str, asyncio.Task] = {}
+# ── 拆分阶段6：清扫/恢复抽出（只搬运不改行为）──────────────────────
+# 等待唤醒/续跑判定/截止/启动恢复/周期收尸→tasks_recovery，孤儿进程
+# 清扫→tasks_orphan；sweep_stale_tasks 为编排胶水留门面，核心调用走
+# 模块属性（_rec.X / _orphan.X）钉唯一 patch 点；下列 re-export 保
+# 外部/测试 tasks_runner.X 兼容（tasks.py from-import sweep_stale_tasks/
+# resume_expired_waits/_runners 靠此）。_runners 为同一 dict 对象
+# re-export，禁止 rebinding；_start_runner 本体留门面并注入
+# tasks_recovery（恢复路径 patch 改指该模块，门面赋值不传导）；
+# ORPHAN_SWEEP_LIMIT/_PROFILE_MATCH_CACHE 随孤儿簇迁，同理。
+import tasks_orphan as _orphan
+import tasks_recovery as _rec
+from tasks_orphan import (  # noqa: F401
+    ORPHAN_SWEEP_LIMIT, _KILLABLE_PROFILE_KINDS, _PROFILE_MATCH_CACHE,
+    _killable_profile_id, _parse_tag_owner, _read_proc_identity,
+    _tag_belongs_to_run, _term_pid, sweep_orphan_processes,
+)
+from tasks_recovery import (  # noqa: F401
+    _arm_deadline, _enforce_run_deadlines, _fail_open_run,
+    _run_deadline_passed, _runners, backfill_token_sources,
+    recover_interrupted_tasks, resume_expired_waits, runs_needing_runner,
+)
 
 #: T2-06：在跑的单任务句柄 `(run_id, task_id) -> asyncio.Task`。
 #: 供单任务取消/暂停精确定位（不取消整个 runner），由 _run_task 的 guarded 清理。
@@ -156,178 +176,10 @@ async def cancel_active_task(run_id: str, task_id: str, reason: str = "",
     _unregister_active(run_id, task_id, t)
     return True
 
-def resume_expired_waits(now: Optional[str] = None) -> int:
-    """§7-② **自愈**：把过期的等待态推到下一步。返回被处理的行数。
-
-    · 未到唤醒上限 ⇒ 重新排队（pending）+ 拉起 runner（自愈，不靠人记得调 `/resume`）；
-    · 到上限 ⇒ `failed`（`等待超时（已唤醒 N 次仍无输入）`）—— 「等不来」如实失败，
-      而不是无限期地当一个看似正常的中间态。
-    """
-    now = now or _tiers._now()
-    # 存量库可能还没补 `dispatch_seq`（新版本首次派发才 ALTER）⇒ 先幂等补齐，
-    # 否则这里是**静默失败**：异常被 sweep 的 try/except 吞掉，等待态永远不会自愈。
-    try:
-        _state.ensure_task_columns()
-    except Exception:  # noqa: BLE001 — 补列失败走旧行为（不静默改结论）
-        pass
-    ph = ",".join("?" * len(_tiers.PARKED_STATUSES))
-    rows = db.query("SELECT run_id, task_id, wake_count FROM tasks"
-                    " WHERE status IN (%s) AND wait_until IS NOT NULL AND wait_until <= ?" % ph,
-                    (*_tiers.PARKED_STATUSES, now))
-    if not rows:
-        return 0
-    resumed_runs = set()
-    for r in rows:
-        if int(r["wake_count"] or 0) >= _tiers.MAX_WAKES:
-            _state.set_task_status(r["run_id"], r["task_id"], "failed", why="resume_expired_waits:max_wakes",
-                            sets=[("error=?", ("等待超时（已唤醒 %d 次仍无输入）" % _tiers.MAX_WAKES,)),
-                                  ("finished_at=?", (now,)), ("updated_at=?", (now,))])
-        else:
-            _state.set_task_status(r["run_id"], r["task_id"], "pending", why="resume_expired_waits:wake",
-                            sets=[("error=NULL", ()), ("wait_until=NULL", ()),
-                                  ("wake_count=COALESCE(wake_count,0)+1", ()),
-                                  ("dispatch_seq=COALESCE(dispatch_seq,0)+1", ()),
-                                  ("updated_at=?", (now,))])
-            resumed_runs.add(r["run_id"])
-    for rid in resumed_runs:
-        _start_runner(rid)
-    return len(rows)
-
-
-def runs_needing_runner() -> list:
-    """有活干、期望在跑、但**没有活着的 runner 协程**的 run（自愈候选）。
-
-    为什么需要（2026-11-30）：`_execute_run` 是 fire-and-forget 协程，一次未捕获
-    异常（DB 忙 / 适配器意外）就让它静默死掉，而 run 行的 `desired_state` 仍是
-    `running`、任务仍是 pending/running ⇒ 没有任何路径会重新拉起它。用户侧看到的
-    就是「协同任务中途不跑了，也不自己继续」，只能重启 hub 或手点重试。
-
-    只认 `desired_state='running'`：正常收敛的 run 在 return 前被置 `done`；暂停/取消、
-    等待态分别是 `paused`/`cancelled`/`waiting`，都不在自愈面内（重启也不续）。
-    """
-    try:
-        rows = db.query(
-            "SELECT DISTINCT t.run_id FROM tasks t JOIN task_runs r ON r.run_id=t.run_id"
-            " WHERE t.status IN ('pending','running')"
-            " AND COALESCE(r.desired_state,'')='running'")
-    except Exception:  # noqa: BLE001 — 旧库/列缺失：不自愈也不报错
-        return []
-    out = {r["run_id"] for r in rows}
-    # 另一种停摆：run 已收敛（desired_state=done）但仍有 `上游失败` 的 blocked 行，
-    # 而它们的依赖现在全部交付（人工 accept / 修复重跑之后）。只靠循环内复活救不了 ——
-    # 收尾后那个循环已经不在了。这里按**数据现状**找出它们并重拉一次：
-    # 真的还有上游失败 ⇒ 重拉的循环会立即重新置 blocked，不会假绿。
-    try:
-        blocked = db.query("SELECT t.run_id,t.task_id,t.deps,COALESCE(r.desired_state,'') ds"
-                           " FROM tasks t LEFT JOIN task_runs r ON r.run_id=t.run_id"
-                           " WHERE t.status='blocked' AND t.error='上游失败'")
-        if blocked:
-            st = {(r["run_id"], r["task_id"]): r["status"]
-                  for r in db.query("SELECT run_id,task_id,status FROM tasks")}
-            for r in blocked:
-                if r.get("ds") in ("paused", "cancelled"):
-                    continue   # 人主动停的 run 不擅自拉起
-                deps = json.loads(r["deps"] or "[]")
-                if deps and all(st.get((r["run_id"], d)) in _tiers.DEP_OK_STATUSES
-                                for d in deps):
-                    out.add(r["run_id"])
-    except Exception:  # noqa: BLE001 — 增强路径：解析/查询失败就当没发现
-        pass
-    live_out = []
-    for rid in out:
-        t = _runners.get(rid)
-        if t is not None and not t.done():
-            continue
-        live_out.append(rid)
-    return live_out
-
-
-def _arm_deadline(run_id: str) -> None:
-    """给 run 装一个墙钟截止（已装则不重装）。
-
-    2026-12-17（协同 A5）：只在「开始/恢复执行」时装。挂起时清空、恢复时重给，
-    这样等人/等审批的时间不计入执行预算（否则 2 小时一到就把合法等待杀了）。
-    """
-    if _tiers.RUN_DEADLINE_S <= 0:
-        return
-    try:
-        _state.ensure_run_columns()
-        rows = db.query("SELECT deadline_at FROM task_runs WHERE run_id=?", (run_id,))
-        if not rows or str(rows[0].get("deadline_at") or "").strip():
-            return
-        db.execute("UPDATE task_runs SET deadline_at=?,parked_at=NULL WHERE run_id=?",
-                   (_tiers.deadline_from(_tiers._now()), run_id))
-    except Exception as e:  # noqa: BLE001 — 截止是护栏，写不进去不得带倒拉起
-        log.warning("[deadline] run=%s 装截止失败：%s: %s", run_id, type(e).__name__, e)
-
-
-def _run_deadline_passed(run_id: str) -> bool:
-    """当前 run 是否已过执行截止。读不到 ⇒ False（判不了不杀）。"""
-    try:
-        rows = db.query("SELECT deadline_at FROM task_runs WHERE run_id=?", (run_id,))
-    except Exception:  # noqa: BLE001
-        return False
-    if not rows:
-        return False
-    return _tiers.deadline_passed(rows[0].get("deadline_at"))
-
-
-def _fail_open_run(run_id: str, reason: str, stop_reason: str) -> int:
-    """把一条 run 的未终态任务收尸为 failed，并落显式 stop_reason。返回改动行数。
-
-    只用于「run 级不可继续」的两种情况：执行截止、等待超时。任务级失败仍走
-    `set_task_status`；这里逐行经统一入口收尸（T2-01），保留逐任务状态守卫。
-    """
-    now = _tiers._now()
-    # 已全终态的 run **不动**：它可能只是 runner 死在收尾前（任务都成功），
-    # 这种情况下写 stop_reason=deadline 会把「成功」误标成超时。
-    try:
-        open_n = int(db.query(
-            "SELECT COUNT(*) c FROM tasks WHERE run_id=?"
-            " AND status NOT IN ('success','failed','blocked','cancelled')",
-            (run_id,))[0]["c"] or 0)
-    except Exception:  # noqa: BLE001
-        open_n = 1
-    if not open_n:
-        try:
-            db.execute("UPDATE task_runs SET desired_state='done',deadline_at=NULL,"
-                       "parked_at=NULL WHERE run_id=?", (run_id,))
-        except Exception:  # noqa: BLE001
-            pass
-        return 0
-    n = 0
-    try:
-        rows = db.query(
-            "SELECT task_id FROM tasks WHERE run_id=?"
-            " AND status NOT IN ('success','failed','blocked','cancelled')",
-            (run_id,))
-        for r in rows:
-            n += _state.set_task_status(
-                run_id, r["task_id"], "failed", why="fail_open_run:%s" % stop_reason,
-                sets=[("error=?", (reason[:500],)), ("finished_at=?", (now,)),
-                      ("updated_at=?", (now,))],
-                where_extra=("status NOT IN ('success','failed','blocked','cancelled')", ()))
-    except Exception as e:  # noqa: BLE001
-        log.warning("[deadline] run=%s 收尸失败：%s: %s", run_id, type(e).__name__, e)
-        return 0
-    try:
-        db.execute("UPDATE task_runs SET desired_state='done',stop_reason=?,"
-                   "deadline_at=NULL,parked_at=NULL WHERE run_id=?", (stop_reason, run_id))
-        db.log_profile_event("task_run", "runner", stop_reason, 0, trace_id=run_id,
-                             detail={"run": run_id, "reason": reason[:200], "failed": n})
-    except Exception:  # noqa: BLE001 — 留痕失败不得带倒收尸
-        pass
-    try:
-        import run_summary as _rs
-        _rs.persist(run_id)
-    except Exception:  # noqa: BLE001
-        pass
-    return n
-
 
 def _start_runner(run_id: str):
     _state._set_desired(run_id, "running")
-    _arm_deadline(run_id)
+    _rec._arm_deadline(run_id)
     old = _runners.get(run_id)
     if old and not old.done():
         return  # 已在跑
@@ -336,6 +188,9 @@ def _start_runner(run_id: str):
     t.add_done_callback(lambda _f: _runners.pop(run_id, None))
 
 
+# 阶段6：恢复簇（resume/recover）在 tasks_recovery 内按同名全局解析
+# 拉起入口，门面在此注入本体；patch 该路径须改指 tasks_recovery。
+_rec._start_runner = _start_runner
 
 
 async def _run_task(run_id: str, row: dict):
@@ -632,14 +487,14 @@ async def _execute_run(run_id: str):
         while True:
             # 2026-12-17（协同 A5）：执行截止在**派发之前**判。放循环顶而不是只在
             # sweep 里判：sweep 是 30s 心跳，期间还能再派 1~2 个新任务出去。
-            if _run_deadline_passed(run_id):
+            if _rec._run_deadline_passed(run_id):
                 # 先取消在跑的协程：不取消的话，收尸后它们仍可能写 success，
                 # 且子进程无人回收（与 `_enforce_run_deadlines` 的 runner.cancel 同效）。
                 for _task in live.values():
                     _task.cancel()
                 live.clear()
                 lease_tokens.clear()
-                _fail_open_run(run_id, "run 执行超时（TASK_RUN_DEADLINE_S=%ds），未终态任务中止"
+                _rec._fail_open_run(run_id, "run 执行超时（TASK_RUN_DEADLINE_S=%ds），未终态任务中止"
                                % _tiers.RUN_DEADLINE_S, "deadline")
                 return
             rows = db.query("SELECT * FROM tasks WHERE run_id=? ORDER BY created_at", (run_id,))
@@ -964,328 +819,12 @@ async def _execute_run(run_id: str):
         raise
 
 
-def recover_interrupted_tasks() -> int:
-    """启动时把被重启打断的 `running` 拉回 `pending`，写恢复注记并重新拉起 runner。
-
-    返回被恢复的 task 数。三条设计约束：
-
-    ① **只动 `running`**：`pending` 本来就没派发、`waiting_*` 是主动让出槽位，都不需要
-       恢复注记；`verifying`/`submitted` 已有产物，重跑会浪费钱。
-    ② **必须重新拉起 runner**：旧实现把所有行推到终态，run 自然收敛；改成 pending 之后
-       若不起 runner，run 就永远停在那儿 —— 从「静默判死」变成「静默挂死」，更糟。
-    ③ **注记单次使用**（由 `_run_task` 拼完 prompt 后清空）：否则每次自动重试都会重复
-       一遍「先核对现场」，把注记稀释成噪音。若这次又崩在中途，下一次启动会重新写入
-       一条新注记 —— 因为恢复是按 `status='running'` 重新生成的，不依赖旧值。
-    """
-    _state.ensure_run_columns()
-    _state.ensure_task_columns()
-    rows = db.query("SELECT run_id, task_id FROM tasks WHERE status='running'")
-    now = _tiers._now()
-    runs = set()
-    # 2026-11-29：只恢复 desired_state=running 的 run（旧实现只动 running 行，
-    # 「拆完还没派发就重启」的 pending 任务永远没人拉）。暂停/提交等待不续。
-    try:
-        for r in db.query(
-                "SELECT DISTINCT t.run_id FROM tasks t JOIN task_runs r ON r.run_id=t.run_id"
-                " WHERE t.status IN ('pending','running','verifying')"
-                " AND COALESCE(r.desired_state,'')='running'"):
-            runs.add(r["run_id"])
-    except Exception:  # noqa: BLE001 — 列不存在/旧库：保持旧行为
-        pass
-    if not rows and not runs:
-        return 0
-    for r in rows:
-        _state.set_task_status(r["run_id"], r["task_id"], "pending", why="recover_interrupted",
-                        sets=[("recovery_note=?", (_state.RECOVERY_NOTE,)), ("error=NULL", ()),
-                              ("lease_owner=NULL", ()), ("lease_until=NULL", ()),
-                              ("heartbeat_at=NULL", ()),
-                              ("updated_at=?", (now,))],
-                        where_extra=("status='running'", ()))
-        runs.add(r["run_id"])
-    for rid in runs:
-        _start_runner(rid)
-    return len(rows)
-
-
-# ── 孤儿进程周期清扫（T-11B）─────────────────────────────────────────
-#: 单轮最多处置的孤儿候选数：防一轮扫到长尾、把 sweep 心跳拖死。剩下的下轮继续。
-ORPHAN_SWEEP_LIMIT = 20
-
-_KILLABLE_PROFILE_KINDS = ("agent", "gateway", "service", "tool", "memory")
-_PROFILE_MATCH_CACHE: Dict[str, Any] = {"ts": 0.0, "profiles": []}
-
-
-def _tag_belongs_to_run(tag: str, run_id: str) -> bool:
-    """进程登记 tag 是否属于 run：现行 `task-<run>-<task>`，兼容旧 `<run>/<task>`。"""
-    if not tag or not run_id:
-        return False
-    return (tag == run_id or tag.startswith("task-%s-" % run_id)
-            or tag.startswith("%s/" % run_id))
-
-
-def _parse_tag_owner(tag: str) -> str:
-    """从 tag 粗解属主 run（仅用于日志/trace；活跃判定用 `_tag_belongs_to_run`
-    对活跃集逐个匹配，不靠这个粗解——run/task 名里带 `-` 时粗解会错位）。"""
-    tag = str(tag or "")
-    if tag.startswith("task-") and "-" in tag[5:]:
-        return tag[5:].rsplit("-", 1)[0]
-    if "/" in tag:
-        return tag.split("/", 1)[0]
-    return ""
-
-
-def _read_proc_identity(pid: int, proc_root: str = "/proc") -> Optional[dict]:
-    """读 `/proc/<pid>/{comm,cmdline}`；读不到（已退出/无权限）⇒ None。"""
-    try:
-        with open(os.path.join(proc_root, str(pid), "comm"), "r") as fh:
-            comm = fh.read().strip()
-        with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as fh:
-            cmdline = fh.read().replace(b"\0", b" ").decode(errors="ignore")[:300]
-    except OSError:
-        return None
-    return {"comm": comm, "cmdline": cmdline}
-
-
-def _killable_profile_id(comm: str, cmdline: str) -> str:
-    """按 resources kill 同口径做画像归类：进程 comm/cmdline 命中某个可杀画像
-    （kind ∈ agent/gateway/service/tool/memory）的 /proc 模式才返回画像 id。
-    MainThread 通用名必须有 cmdline 佐证（与 resources._collect/kill、profiles 同口径）。
-    归类不出 ⇒ 空串（处置时跳过，不猜）。画像表 30s 缓存，避免逐候选重查。"""
-    now_mono = time.monotonic()
-    profs = _PROFILE_MATCH_CACHE.get("profiles") or []
-    if now_mono - float(_PROFILE_MATCH_CACHE.get("ts") or 0) > 30 or not profs:
-        try:
-            import profiles as _profiles  # 延迟导入：runner 在依赖链底端
-            profs = _profiles.all_profiles(include_blocked=True)
-        except Exception:  # noqa: BLE001 — 归类面不可用 ⇒ 不处置（fail-closed 于杀戮）
-            return ""
-        _PROFILE_MATCH_CACHE.update({"ts": now_mono, "profiles": profs})
-    for p in profs:
-        if p.get("kind") not in _KILLABLE_PROFILE_KINDS:
-            continue
-        for rx in ((p.get("detect") or {}).get("proc") or []):
-            pat = re.compile(rx)
-            if not (pat.search(comm or "") or pat.search(cmdline or "")):
-                continue
-            if rx == "MainThread" and ".ccr" not in (cmdline or "") \
-                    and "claude-code-router" not in (cmdline or ""):
-                continue
-            return str(p.get("id") or "")
-    return ""
-
-
-def _term_pid(pid: int) -> bool:
-    """信号处置（先 TERM）：与 cli_agent.reap_orphans 同形——TERM 整个进程组，
-    组拿不到就单杀 pid。进程已不存在 ⇒ False（reap 同口径不记 killed）。"""
-    try:
-        pgid = os.getpgid(pid)
-    except Exception:  # noqa: BLE001
-        pgid = pid
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-        return True
-    except ProcessLookupError:
-        return False
-    except Exception:  # noqa: BLE001
-        try:
-            os.kill(pid, signal.SIGTERM)
-            return True
-        except Exception:  # noqa: BLE001
-            return False
-
-
-def sweep_orphan_processes(*, live=None, active_runs=None, identity_of=None,
-                           profile_of=None, term_of=None, now_mono=None,
-                           limit: int = ORPHAN_SWEEP_LIMIT,
-                           min_age_s: Optional[float] = None) -> dict:
-    """周期清扫孤儿进程：属主 run 不在活跃集、且过 resources kill 同口径护栏的，
-    才 TERM。任一护栏不过即跳过并记原因；本函数不抛错（调用方在 sweep 心跳里）。
-
-    数据源：现行 live 登记 `_cli_agent.live_processes()`（pid/tag/t0）与活跃 run 集
-    `_runners`（还有活协程的 run）。属主判定按 tag 对活跃集逐个匹配
-    （`task-<run>-<task>`）。处置护栏（缺一不可，顺序即代码序）：
-      ① pid ∈ 本轮采集集合（live 快照）且 pid 合法、非自身；
-      ② 属主可解（tag 非空）且属主不在活跃集；
-      ③ 年龄护栏：登记 t0 可得且年龄 ≤ min_age_s（默认 reap 同值 120s）⇒ 太年轻跳过
-         （刚拉起、登记与活跃集有并发窗口时不误杀）；t0 不可得则不以此拦；
-      ④ 现场校归属：重读 /proc comm/cmdline，读不到跳过；
-      ⑤ 画像归类：comm/cmdline 命中可杀画像 /proc 模式（MainThread 佐证同 resources 口径）；
-      ⑥ TERM（`_term_pid`，进程组 TERM，同 reap）。
-    单轮最多处置 `limit` 个孤儿候选（活跃属主条目只是便宜跳过、不占额度），
-    超出计 truncated、下轮再扫——防长尾拖死心跳。
-    每轮有 killed/skipped 时落一条既有事件面 `task_run/reap_orphans`
-    （execsem.STATUS_MAP 已登记，不新增事件名）；全空轮不落（同 reap_orphans 旧口径）。
-    测试面：live/active_runs/identity_of/profile_of/term_of/now_mono 全可注入，
-    测试用伪造登记 + 假 term_of，绝不 signal 真实 PID。
-    """
-    result: Dict[str, Any] = {"killed": [], "skipped": [], "scanned": 0,
-                              "active_skipped": 0, "truncated": 0,
-                              "limit": int(limit)}
-    try:
-        entries = list(live) if live is not None else _cli_agent.live_processes()
-        if active_runs is None:
-            active = {rid for rid, t in list(_runners.items())
-                      if t is not None and not t.done()}
-        else:
-            active = set(active_runs)
-        if identity_of is None:
-            identity_of = _read_proc_identity
-        if profile_of is None:
-            profile_of = _killable_profile_id
-        if term_of is None:
-            term_of = _term_pid
-        if min_age_s is None:
-            min_age_s = float(getattr(_cli_agent, "REAP_MIN_AGE_S", 120.0))
-        if now_mono is None:
-            now_mono = time.monotonic()
-        collected = {e.get("pid") for e in entries if isinstance(e, dict)}
-        handled = 0
-        for e in entries:
-            if not isinstance(e, dict):
-                continue
-            result["scanned"] = int(result["scanned"]) + 1
-            pid = e.get("pid")
-            tag = str(e.get("tag") or "")
-            owner_hit = next((r for r in active if _tag_belongs_to_run(tag, r)), "")
-            if owner_hit:
-                result["active_skipped"] = int(result["active_skipped"]) + 1
-                continue
-            if handled >= int(limit):
-                result["truncated"] = int(result["truncated"]) + 1
-                continue
-            handled += 1
-            owner = _parse_tag_owner(tag)
-
-            def _skip(reason: str) -> None:
-                result["skipped"].append({"pid": pid, "reason": reason, "owner": owner})
-
-            if pid not in collected or not isinstance(pid, int) or pid <= 1 \
-                    or pid == os.getpid():
-                _skip("pid_not_collected")
-                continue
-            if not owner:
-                _skip("no_owner_tag")
-                continue
-            t0 = e.get("t0")
-            if isinstance(t0, (int, float)) and (now_mono - float(t0)) < min_age_s:
-                _skip("too_young")
-                continue
-            try:
-                ident = identity_of(pid)
-            except Exception:  # noqa: BLE001
-                ident = None
-            if not ident:
-                _skip("proc_unreadable")
-                continue
-            try:
-                prof = profile_of(ident.get("comm", ""), ident.get("cmdline", ""))
-            except Exception:  # noqa: BLE001
-                prof = ""
-            if not prof:
-                _skip("no_killable_profile")
-                continue
-            try:
-                ok = bool(term_of(pid))
-            except Exception:  # noqa: BLE001
-                ok = False
-            if not ok:
-                _skip("term_failed")
-                continue
-            result["killed"].append(pid)
-            try:
-                _cli_agent._LIVE.pop(pid, None)
-            except Exception:  # noqa: BLE001
-                pass
-        if result["killed"] or result["skipped"]:
-            first_owner = (result["skipped"][0]["owner"] if result["skipped"]
-                           else _parse_tag_owner(
-                               next((str(x.get("tag") or "") for x in entries
-                                     if x.get("pid") in result["killed"]), "")))
-            db.log_profile_event(
-                "task_run", "runner", "reap_orphans", 0,
-                trace_id=first_owner or None,
-                detail={"killed": result["killed"], "skipped": result["skipped"],
-                        "scanned": result["scanned"],
-                        "active_skipped": result["active_skipped"],
-                        "truncated": result["truncated"],
-                        "sweep": "orphan_cycle"})
-    except Exception as e:  # noqa: BLE001 — 周期清扫不得带倒 sweep 心跳
-        result["error"] = "%s: %s" % (type(e).__name__, e)
-        log.warning("[orphan-sweep] 清扫失败：%s", result["error"])
-    return result
-
-def _enforce_run_deadlines() -> int:
-    """周期执行 run 级截止 / 等待超时收尸。返回处理的 run 数。
-
-    2026-12-17（协同 A5）。两个入口共用 `_fail_open_run`：
-      · `desired_state='running'` 且 `deadline_at` 已过 ⇒ stop_reason=deadline；
-      · `desired_state='waiting'` 且 `parked_at` 超过 RUN_PARKED_MAX_S ⇒ parked_timeout。
-    两个阈值都可置 0 关闭（保持旧行为：不杀）。
-    """
-    try:
-        _state.ensure_run_columns()
-    except Exception:  # noqa: BLE001
-        return 0
-    handled = 0
-    now = _tiers._now()
-    try:
-        rows = db.query("SELECT run_id FROM task_runs WHERE desired_state='running'"
-                        " AND deadline_at IS NOT NULL AND deadline_at<=?", (now,))
-    except Exception:  # noqa: BLE001
-        rows = []
-    for r in rows:
-        rid = r["run_id"]
-        t = _runners.get(rid)
-        if t is not None and not t.done():
-            t.cancel()
-            _runners.pop(rid, None)
-        _fail_open_run(rid, "run 执行超时（TASK_RUN_DEADLINE_S=%ds），未终态任务中止"
-                       % _tiers.RUN_DEADLINE_S, "deadline")
-        handled += 1
-    if _tiers.RUN_PARKED_MAX_S > 0:
-        cutoff = (datetime.now(timezone.utc)
-                  - timedelta(seconds=_tiers.RUN_PARKED_MAX_S)).isoformat()
-        try:
-            wait = db.query("SELECT run_id FROM task_runs WHERE desired_state='waiting'"
-                            " AND parked_at IS NOT NULL AND parked_at<=?", (cutoff,))
-        except Exception:  # noqa: BLE001
-            wait = []
-        for r in wait:
-            rid = r["run_id"]
-            _fail_open_run(rid, "等待外部输入超时（TASK_RUN_PARKED_MAX_S=%ds），已收尸"
-                           % _tiers.RUN_PARKED_MAX_S, "parked_timeout")
-            handled += 1
-    return handled
-
-
-def backfill_token_sources(limit: int = 500) -> int:
-    """把存量行的 `tokens_source` 按 `tokens_estimated` 回填（幂等，只补 NULL）。
-
-    2026-12-17（B4）：实测 36 行全为 NULL，`/stats` 只能靠 tokens_estimated 组合回退；
-    两套判据长期并存必漂移。这里只做一次机械回填（不改金额、不改状态）。
-    """
-    try:
-        rows = db.query("SELECT run_id,task_id,COALESCE(tokens_estimated,0) est"
-                        " FROM tasks WHERE tokens_source IS NULL LIMIT ?", (int(limit),))
-    except Exception:  # noqa: BLE001
-        return 0
-    n = 0
-    for r in rows:
-        src = "estimated" if int(r.get("est") or 0) else "exact"
-        try:
-            n += db.execute("UPDATE tasks SET tokens_source=? WHERE run_id=? AND task_id=?"
-                            " AND tokens_source IS NULL", (src, r["run_id"], r["task_id"]))
-        except Exception:  # noqa: BLE001
-            continue
-    return n
-
-
 async def sweep_stale_tasks():
     """服务启动恢复 + 周期兜底：打断的 running 拉回 pending，running 超时→failed。"""
-    recover_interrupted_tasks()
+    _rec.recover_interrupted_tasks()
     # 2026-12-17（B4）：存量行的 token 三态一次性回填（只补 NULL，幂等）。
     try:
-        backfill_token_sources()
+        _rec.backfill_token_sources()
     except Exception:  # noqa: BLE001
         pass
     while True:
@@ -1314,7 +853,7 @@ async def sweep_stale_tasks():
                                           ("updated_at=?", (_tiers._now(),))])
             # §7-②：等待态自愈（过期唤醒 / 到顶失败）——挂在这里是为了共用这个已有的心跳，
             # 不为等待态另起一个 loop。
-            resume_expired_waits()
+            _rec.resume_expired_waits()
             # T2-03：租约过期回收（持租 runner 崩溃/失联）⇒ running 拉回 pending 并续跑。
             # 放在「超时兜底」之后、「续跑」之前：先由上面按墙钟收尸，再回收失联租约。
             try:
@@ -1332,18 +871,18 @@ async def sweep_stale_tasks():
             # 2026-12-17（A5）：run 级截止 / 等待超时。先自愈再收尸：刚好在边界上的
             # 等待态应该有机会被唤醒一次，而不是直接判死。
             try:
-                _enforce_run_deadlines()
+                _rec._enforce_run_deadlines()
             except Exception:  # noqa: BLE001 — 护栏失败不得带倒心跳循环
                 pass
             # T-11B：孤儿进程周期清扫挂在同一 30s 心跳（不另起 loop）；
             # 函数自带护栏/上限/不抛错，这里照旧 try 兜底。
             try:
-                sweep_orphan_processes()
+                _orphan.sweep_orphan_processes()
             except Exception:  # noqa: BLE001
                 pass
             # 2026-11-30：runner 协程静默死掉 ⇒ 自动续跑。与上面「超时兜底」同一个心跳，
             # 不另起 loop；已有活着的 runner 的 run 不会被重复拉起（runs_needing_runner 过滤）。
-            for rid in runs_needing_runner():
+            for rid in _rec.runs_needing_runner():
                 _start_runner(rid)
                 db.log_profile_event("task_run", "sweep", "runner_revive", None,
                                      trace_id=rid, detail={"run": rid})

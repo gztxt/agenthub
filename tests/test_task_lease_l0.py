@@ -31,6 +31,7 @@ import tasks_tiers as tiers    # noqa: E402
 import tasks_gate as gate  # noqa: E402
 import tasks_runner as runner  # noqa: E402
 import tasks_lease as lease  # noqa: E402
+import tasks_recovery as recovery_mod  # noqa: E402  拆分阶段6 patch 点
 
 
 class _Base(unittest.TestCase):
@@ -290,6 +291,9 @@ class TestStartupRecovery(_Base):
     def test_recover_interrupted_clears_lease_and_requeues(self):
         started = []
         runner._start_runner = started.append
+        _saved_rec_start = recovery_mod._start_runner
+        recovery_mod._start_runner = started.append
+        self.addCleanup(setattr, recovery_mod, "_start_runner", _saved_rec_start)
         self._insert_run("r1")
         self._insert("r1", "t1")
         self.assertTrue(runner.claim_task("r1", "t1", "ownerA", ttl_s=600, now=1000.0))

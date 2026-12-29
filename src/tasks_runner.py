@@ -42,6 +42,24 @@ import resilience
 
 log = logging.getLogger(__name__)
 
+# ── 拆分阶段1：叶子簇抽出（只搬运不改行为）──────────────────────────
+# 快照→tasks_snapshot、回执→tasks_receipt；核心调用走模块属性
+# （_snap.X / _rcpt.X）钉唯一 patch 点；下列 re-export 保外部/测试
+# tasks_runner.X 兼容。值常量 RECEIPT_* 随迁，赋值 patch 须改指新模块。
+import tasks_receipt as _rcpt
+import tasks_snapshot as _snap
+from tasks_receipt import (  # noqa: F401
+    RECEIPT_BUSY_RETRY_DELAYS_S, RECEIPT_MANUAL_CHECK_FROM, RECEIPT_STATES,
+    RECEIPT_TERMINAL_STATES, RECEIPT_TRANSITIONS, _command_id_for,
+    _receipt_best_effort, _receipt_error_is_busy, _receipt_finish_for_task,
+    claim_command, manual_check_receipt, receipt_duplicates, receipt_get,
+    receipt_state, receipt_succeeded, set_receipt_state,
+)
+from tasks_snapshot import (  # noqa: F401
+    _begin_file_snapshot, _finish_file_snapshot, _prune_file_snapshots,
+    _restore_existing_snapshot, _snapshot_log,
+)
+
 
 def set_task_status(run_id, task_id, to, *, why="", sets=None, where_extra=None,
                     expected_version=None, _recovery_kind=None):
@@ -231,147 +249,6 @@ def reclaim_expired_leases(run_id=None, *, now=None, limit=None) -> List[Tuple[s
             out.append((r["run_id"], r["task_id"]))
     return out
 
-
-# ── T-09A 单文件写类任务快照/恢复（窄版）─────────────────────────────
-# 判据在 dispatch_artifacts.resolve_single_deliverable（deliverable 恰好一个
-# 仓内普通文件）；判据外一律 snapshot_skipped 且不恢复。事件名全部登记在
-# execsem.STATUS_MAP["task_exec"/"task_run"]，不许出现未映射词。
-def _snapshot_log(row, run_id, status, detail, dur=0, source="task_exec"):
-    try:
-        db.log_profile_event(source, (row or {}).get("agent_id") or "runner",
-                             status, dur,
-                             trace_id=(row or {}).get("trace_id") or run_id,
-                             detail=detail)
-    except Exception as e:  # noqa: BLE001 —— 记账失败不得带倒任务/收尾
-        log.warning("[snapshot] 事件记账失败：%s: %s", type(e).__name__, e)
-
-
-def _begin_file_snapshot(run_id: str, row: dict) -> dict:
-    """派发前快照（仅判据成立时）；任何失败只记事件、**不阻断派发**。
-
-    与 T-11「回执失败不派发」是两码事：回执守对外动作不重复（准入闸），
-    快照只是失败补偿（增强层）——增强层挂了不能连任务一起砍。
-    """
-    ctx = {"ok": False, "target": "", "snap_path": "", "sha256": "",
-           "size": 0, "reason": ""}
-    try:
-        target, reason = _dart.resolve_single_deliverable(
-            row.get("deliverable") or "")
-    except Exception:  # noqa: BLE001 —— 解析层不抛错给派发
-        target, reason = "", "unparseable"
-    ctx["reason"] = reason
-    ctx["target"] = target
-    if reason != "ok":
-        _snapshot_log(row, run_id, "snapshot_skipped",
-                      {"task": row.get("task_id"),
-                       "snapshot": "skipped_out_of_scope", "reason": reason,
-                       "deliverable": str(row.get("deliverable") or "")[:300]})
-        return ctx
-    snap = _dart.snapshot_one_file(target, run_id, row.get("task_id"))
-    ctx.update({k: snap.get(k, ctx.get(k)) for k in
-                ("ok", "snap_path", "sha256", "size", "reason")})
-    if snap.get("ok"):
-        _snapshot_log(row, run_id, "snapshot_ok",
-                      {"task": row.get("task_id"), "snapshot": "ok",
-                       "path": target, "snap_path": snap.get("snap_path"),
-                       "sha256": snap.get("sha256"), "size": snap.get("size")})
-    else:
-        _snapshot_log(row, run_id, "snapshot_failed",
-                      {"task": row.get("task_id"), "snapshot": "failed",
-                       "path": target, "reason": snap.get("reason")})
-    return ctx
-
-
-def _finish_file_snapshot(run_id: str, row: dict, ctx, force_status=None):
-    """终态收尾：success/submitted 只记 kept（**绝不恢复**，防误回滚成功产物）；
-
-    failed/blocked 恢复快照；pending 表示已排自动重试——先恢复再让下一轮
-    重新快照，否则下一轮快照到的就是失败残留文件，原件永久丢失。
-    """
-    if not ctx or not ctx.get("ok"):
-        return
-    status = force_status
-    if status is None:
-        try:
-            rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
-                            (run_id, row["task_id"]))
-            status = rows[0]["status"] if rows else ""
-        except Exception:  # noqa: BLE001
-            return
-    if status in ("success", "submitted"):
-        _snapshot_log(row, run_id, "snapshot_kept",
-                      {"task": row.get("task_id"), "snapshot": "kept",
-                       "status": status, "path": ctx.get("target"),
-                       "snap_path": ctx.get("snap_path"),
-                       "sha256": ctx.get("sha256"), "size": ctx.get("size")})
-        return
-    if status not in ("failed", "blocked", "pending", "cancelled"):
-        return
-    res = _dart.restore_one_file(ctx.get("snap_path") or "", ctx.get("target") or "")
-    if res.get("ok"):
-        _snapshot_log(row, run_id, "restore_ok",
-                      {"task": row.get("task_id"), "restore": "ok",
-                       "status": status, "path": ctx.get("target"),
-                       "snap_path": ctx.get("snap_path"),
-                       "sha256_before": res.get("sha256_before"),
-                       "sha256_after": res.get("sha256_after"),
-                       "sha256_snapshot": ctx.get("sha256")})
-    else:
-        _snapshot_log(row, run_id, "restore_failed",
-                      {"task": row.get("task_id"), "restore": "failed",
-                       "status": status, "path": ctx.get("target"),
-                       "snap_path": ctx.get("snap_path"),
-                       "reason": res.get("reason"),
-                       "sha256_before": res.get("sha256_before"),
-                       "sha256_after": res.get("sha256_after")})
-
-
-def _restore_existing_snapshot(run_id: str, row: dict, status: str):
-    """无本轮 ctx 时按canonical 路径找快照并恢复（claim 命中回放、上游失败转 blocked）。
-
-    判据同 _begin：deliverable 须恰好一个仓内路径（文件缺失也认，恢复可重建）；
-    快照文件不在盘上 ⇒ 什么也不做（没有成功快照就没有可恢复的原件）。
-    """
-    try:
-        target, reason = _dart.resolve_single_deliverable(
-            row.get("deliverable") or "")
-    except Exception:  # noqa: BLE001
-        return
-    if reason not in ("ok", "missing") or not target:
-        return
-    snap_path = _dart.snapshot_path_for(target, run_id, row.get("task_id"))
-    if os.path.islink(snap_path) or not os.path.isfile(snap_path):
-        return
-    res = _dart.restore_one_file(snap_path, target)
-    if res.get("ok"):
-        _snapshot_log(row, run_id, "restore_ok",
-                      {"task": row.get("task_id"), "restore": "ok",
-                       "status": status, "path": target,
-                       "snap_path": snap_path,
-                       "sha256_before": res.get("sha256_before"),
-                       "sha256_after": res.get("sha256_after"),
-                       "sha256_snapshot": res.get("sha256")})
-    else:
-        _snapshot_log(row, run_id, "restore_failed",
-                      {"task": row.get("task_id"), "restore": "failed",
-                       "status": status, "path": target,
-                       "snap_path": snap_path, "reason": res.get("reason"),
-                       "sha256_before": res.get("sha256_before"),
-                       "sha256_after": res.get("sha256_after")})
-
-
-def _prune_file_snapshots(run_id: str):
-    """run 收尾时按 mtime 保留最近 20 个快照 run 目录，清理记事件。"""
-    try:
-        removed = _dart.prune_snapshot_runs(keep=20)
-    except Exception as e:  # noqa: BLE001 —— 清理失败不得带倒收尾
-        log.warning("[snapshot] 清理失败：%s: %s", type(e).__name__, e)
-        return
-    if removed:
-        _snapshot_log({"agent_id": "runner"}, run_id, "snapshot_pruned",
-                      {"run": run_id, "count": len(removed), "keep": 20,
-                       "removed": removed[:20]},
-                      source="task_run")
 
 _runners: Dict[str, asyncio.Task] = {}
 
@@ -1933,7 +1810,7 @@ def _apply_schedule(run_id: str, row: dict) -> bool:
         except Exception as e:  # noqa: BLE001 — 状态迁移失败仍必须阻止派发
             log.warning("[schedule] task=%s 置 failed 失败: %s", row["task_id"], e)
         try:
-            _restore_existing_snapshot(run_id, row, "failed")
+            _snap._restore_existing_snapshot(run_id, row, "failed")
         except Exception:  # noqa: BLE001
             pass
         return False
@@ -2002,8 +1879,8 @@ async def _run_task(run_id: str, row: dict):
     # 起 agent 子进程 / 发 LLM 请求 / 触发 git push 等外部动作的源头。claim 放在
     # 紧邻它、且唯一的位置：同一 (run,task,attempt) 在「服务重启 → 恢复重放」时
     # 会命中首次回执 ⇒ 跳过，不再产生第二次外部动作。
-    _cmd_id = _command_id_for(run_id, row)
-    is_new, _receipt = claim_command(_cmd_id, run_id, "dispatch_chat")
+    _cmd_id = _rcpt._command_id_for(run_id, row)
+    is_new, _receipt = _rcpt.claim_command(_cmd_id, run_id, "dispatch_chat")
     if not is_new:
         # 两种「不派发」共用既有终态语义（status='failed' + error，不发明新状态）：
         # ① 回执命中（重放）= 上一生命周期已派发过，不重发；
@@ -2021,7 +1898,7 @@ async def _run_task(run_id: str, row: dict):
             # 其余终态原样报告并跳过。重复命中已在 claim_command 内留证。
             _rstate = str((_receipt or {}).get("state") or "dispatched")
             if _rstate in ("command_created", "claimed", "dispatched", "acknowledged"):
-                _receipt_best_effort(_cmd_id, "unknown", why="replay:crash_unknown",
+                _rcpt._receipt_best_effort(_cmd_id, "unknown", why="replay:crash_unknown",
                                      detail={"replay": True, "prev_state": _rstate})
                 _rstate = "unknown"
             if _rstate == "unknown":
@@ -2035,12 +1912,12 @@ async def _run_task(run_id: str, row: dict):
                         sets=[("error=?", (_err,)),
                               ("finished_at=?", (_tiers._now(),)),
                               ("updated_at=?", (_tiers._now(),))])
-        _restore_existing_snapshot(run_id, row, "failed")
+        _snap._restore_existing_snapshot(run_id, row, "failed")
         return
     # T2-02：过了幂等闸（确实要派发）才写 attempt 行；回执命中/降级不派发 ⇒ 不写。
     attempt_id = _attempt_start(run_id, row, exec_agent, exec_model, prompt)
     # T2-04：回执推进到 dispatched 并关联本次 attempt / 执行者 / 外部操作名。
-    _receipt_best_effort(_cmd_id, "dispatched", why="run_task:dispatch",
+    _rcpt._receipt_best_effort(_cmd_id, "dispatched", why="run_task:dispatch",
                          detail={"task_id": row["task_id"], "attempt": attempts_done,
                                  "model": exec_model or None},
                          sets=[("task_id=?", (row["task_id"],)),
@@ -2049,7 +1926,7 @@ async def _run_task(run_id: str, row: dict):
                                ("agent_id=?", (exec_agent,)),
                                ("model=?", (exec_model,)),
                                ("external_op=?", ("dispatch_chat",))])
-    snap_ctx = _begin_file_snapshot(run_id, row)
+    snap_ctx = _snap._begin_file_snapshot(run_id, row)
     t0 = asyncio.get_event_loop().time()
     try:
         result = await asyncio.wait_for(
@@ -2059,7 +1936,7 @@ async def _run_task(run_id: str, row: dict):
                        exec_timeout_s=_tout),
             timeout=_tout)
         dur = int((asyncio.get_event_loop().time() - t0) * 1000)
-        _receipt_best_effort(_cmd_id, "acknowledged", why="run_task:chat_returned",
+        _rcpt._receipt_best_effort(_cmd_id, "acknowledged", why="run_task:chat_returned",
                              detail={"dur_ms": dur})
         # T3-05：回包即该 agent 的一次健康样本（parked 也是健康应答；自称失败记失败）。
         # 记账走总闸，默认关；异常已在 _iso_record 内吞掉，不影响任务结算。
@@ -2117,7 +1994,7 @@ async def _run_task(run_id: str, row: dict):
                             tokens=spent_tokens,
                             artifact_refs=_attempt_refs(snap_ctx),
                             external_run_id=_external_run_id(result))
-            _receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
+            _rcpt._receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
             return
         # ② 预算：超限一律 failed（不静默放过）。
         over = _tiers.budget_exceeded(row, dur, spent_tokens)
@@ -2135,22 +2012,22 @@ async def _run_task(run_id: str, row: dict):
                             error="预算耗尽: " + over, tokens=spent_tokens,
                             artifact_refs=_attempt_refs(snap_ctx),
                             external_run_id=_external_run_id(result))
-            _receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
-            _finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
+            _rcpt._receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
+            _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
             return
         if await _settle_self_failure(run_id, row, result, attempts_done, exec_agent,
                                       exec_model, dur, spent_tokens, used_model,
                                       attempt_id=attempt_id,
                                       artifact_refs=_attempt_refs(snap_ctx)):
-            _receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
-            _finish_file_snapshot(run_id, row, snap_ctx)
+            _rcpt._receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
+            _snap._finish_file_snapshot(run_id, row, snap_ctx)
             return
         await _verify_and_settle(run_id, row, result, attempts_done, exec_agent,
                                  exec_model, dur, spent_tokens, used_model,
                                  attempt_id=attempt_id,
                                  artifact_refs=_attempt_refs(snap_ctx))
-        _receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
-        _finish_file_snapshot(run_id, row, snap_ctx)
+        _rcpt._receipt_finish_for_task(_cmd_id, run_id, row["task_id"])
+        _snap._finish_file_snapshot(run_id, row, snap_ctx)
     except asyncio.CancelledError:
         # 心跳停滞路径：`_execute_run` 检测到 CPU ticks 无增长后 `atask.cancel()` 到这里。
         # 不再排重试（_execute_run 已调 _schedule_exec_retry 升级换人），但必须把
@@ -2165,9 +2042,9 @@ async def _run_task(run_id: str, row: dict):
                    (dur_c, _tiers._now(), run_id, row["task_id"]))
         _attempt_finish(attempt_id, "cancelled", error=_cerr,
                         artifact_refs=_attempt_refs(snap_ctx))
-        _receipt_best_effort(_cmd_id, "unknown", why="run_task:cancelled",
+        _rcpt._receipt_best_effort(_cmd_id, "unknown", why="run_task:cancelled",
                              detail=({"reason": _reason_c} if _reason_c else None))
-        _finish_file_snapshot(run_id, row, snap_ctx, force_status="cancelled")
+        _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="cancelled")
         raise
     except asyncio.TimeoutError:
         _iso_record(exec_agent, False)
@@ -2176,7 +2053,7 @@ async def _run_task(run_id: str, row: dict):
         # 在**超时这个异常处理器内部**抛出，任务永远停在 running，且异常冒泡进
         # `_execute_run`。改成正常绑定，顺带把 model 一起记上。
         _err = "超时熔断 %ds" % _tout
-        _receipt_best_effort(_cmd_id, "unknown", why="run_task:timeout",
+        _rcpt._receipt_best_effort(_cmd_id, "unknown", why="run_task:timeout",
                              detail={"timeout_s": _tout})
         # 缺陷2：标上失败种类，下一次 `_resolve_exec_target` 据此**降档**而非继续升档。
         # ⚠ 顺序：`_schedule_exec_retry` 自己会写 `model=?`（传的是它收到的 exec_model），
@@ -2188,7 +2065,7 @@ async def _run_task(run_id: str, row: dict):
                                tokens_source="unknown")
             _attempt_finish(attempt_id, "retry", error=_err, retry_reason="run_task:timeout",
                             artifact_refs=_attempt_refs(snap_ctx))
-            _finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
+            _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
         set_task_status(run_id, row["task_id"], "failed", why="run_task:timeout",
                         sets=[("error=?", (_err,)), ("spent_ms=?", (_tout * 1000,)),
@@ -2203,11 +2080,11 @@ async def _run_task(run_id: str, row: dict):
                                      "tier": row.get("tier"), "exec_model": exec_model})
         _attempt_finish(attempt_id, "failed", error=_err,
                         artifact_refs=_attempt_refs(snap_ctx))
-        _finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
+        _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
     except Exception as e:  # noqa: BLE001
         _iso_record(exec_agent, False, e)
         _err = repr(e)[:500]
-        _receipt_best_effort(_cmd_id, "unknown", why="run_task:exception",
+        _rcpt._receipt_best_effort(_cmd_id, "unknown", why="run_task:exception",
                              detail={"error": _err})
         if _tiers._schedule_exec_retry(run_id, row, _err, _err, int(row.get("attempts") or 0),
                                 row.get("agent_id") or "",
@@ -2215,7 +2092,7 @@ async def _run_task(run_id: str, row: dict):
             _attempt_finish(attempt_id, "retry", error=_err,
                             retry_reason="run_task:exception",
                             artifact_refs=_attempt_refs(snap_ctx))
-            _finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
+            _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="pending")
             return
         set_task_status(run_id, row["task_id"], "failed", why="run_task:exception",
                         sets=[("error=?", (_err,)), ("tokens_source='unknown'", ()),
@@ -2223,7 +2100,7 @@ async def _run_task(run_id: str, row: dict):
                               ("updated_at=?", (_tiers._now(),))])
         _attempt_finish(attempt_id, "failed", error=_err,
                         artifact_refs=_attempt_refs(snap_ctx))
-        _finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
+        _snap._finish_file_snapshot(run_id, row, snap_ctx, force_status="failed")
 
 
 async def _execute_run(run_id: str):
@@ -2332,7 +2209,7 @@ async def _execute_run(run_id: str):
                                              detail={"killed": killed, "run": run_id})
                 except Exception:  # noqa: BLE001 — 回收失败不得带倒 run 收尾
                     pass
-                _prune_file_snapshots(run_id)
+                _snap._prune_file_snapshots(run_id)
                 return
             # ── 上游恢复的复活已在收敛判定之前完成（见循环顶部），这里不重复 ──
             for r in rows:
@@ -2345,7 +2222,7 @@ async def _execute_run(run_id: str):
                                           ("finished_at=?", (_tiers._now(),)),
                                           ("updated_at=?", (_tiers._now(),))])
                     status[r["task_id"]] = "blocked"
-                    _restore_existing_snapshot(run_id, r, "blocked")
+                    _snap._restore_existing_snapshot(run_id, r, "blocked")
                     continue
                 if all(status.get(d) in _tiers.DEP_OK_STATUSES for d in deps):
                     # §7-③ run 级预算：在**派发前**查累计消耗（事后算 = 已经花完了）。
@@ -2600,257 +2477,6 @@ RECOVERY_NOTE = (
     "核对完成之前，不要重复任何对外动作（提交、推送、发消息、改线上配置）；"
     "已经做完的沿用结果，不要从头重做。"
 )
-
-
-# ─────────────────────────── 命令幂等回执（P1）───────────────────────────
-# 借鉴 t3code `Orchestrator.ts:13992-14023` 的
-# `INSERT … ON CONFLICT(command_id) DO NOTHING RETURNING` + 重放回执思路，
-# **只借逻辑不抄代码**：一个稳定去重键 + 「首次落一行回执、重放返回首次回执」。
-#
-# 覆盖边界（如实口径，见交付说明）：
-#   · 覆盖到「对外派发」这一层 —— `_run_task` 里调 chat_fn 的那一次派发。
-#   · 不覆盖 agent 子进程**内部**发生的外部动作（它自己 git push / 发消息 / 改文件）：
-#     那些动作在子进程里、chat_fn 返回之后才发生，回执无法回滚，也不在派发点之内。
-#   · 回执写在派发**之前** ⇒ 语义是 at-most-once 派发。窄窗口（声明已落库、动作
-#     还没真跑就重启）无法自证「动作到底跑没跑」，这是 at-most-once 的固有边界：
-#     宁可漏一次（落 failed 待人核对），也不重复对外动作。
-def _command_id_for(run_id: str, row: dict) -> str:
-    """稳定 run 级去重键：同一 (run, task, attempt, model) 在重启前后逐字相同。
-
-    为什么要带 `attempts`：合法的自动重试 / 升档会 attempts+1 后重新派发，那是
-    **应当**再发一次外部动作的新尝试；带上次数才不会把重试误去重成「跳过」。
-    而重启恢复（`recover_interrupted_tasks`）不改 attempts ⇒ 恢复重放与被打断的
-    首次派发命中同一个 command_id，从而实现「同一 run 重启恢复只产生一次外部动作」。
-
-    为什么还要带 `model`（2026-11-21）：模型不可用时的自动换模型**刻意不改
-    attempts**（它不占验证重试额度）。只按 (run,task,attempt) 做键 ⇒ 换模型后的
-    「新一次派发」命中上一模型的回执，被当成重启重放直接判 failed（实测新用例当场复现）。
-    模型进键后：同模型重启恢复仍只派一次，换模型则是新动作、允许再派。
-    """
-    attempt = int(row.get("attempts") or 0)
-    model = str(row.get("model_planned") or row.get("model_choice") or "-")
-    seq = int(row.get("dispatch_seq") or 0)
-    return "task-dispatch:%s:%s:%d:%s:%d" % (run_id, row["task_id"], attempt, model, seq)
-
-
-#: 回执写库 busy/locked 短重试间隔（秒）：初次失败后最多再试 3 次。
-RECEIPT_BUSY_RETRY_DELAYS_S = (0.05, 0.10, 0.20)
-
-
-def _receipt_error_is_busy(e: Exception) -> bool:
-    """写库失败是否属 busy/locked 类（只对这类短重试，其余直接 fail-closed）。"""
-    if not isinstance(e, sqlite3.OperationalError):
-        return False
-    msg = str(e).lower()
-    return "busy" in msg or "locked" in msg
-
-
-def claim_command(command_id: str, run_id: str, action: str) -> Tuple[bool, dict]:
-    """领一次「外部派发」的幂等回执，返回 `(is_new, receipt)`。
-
-    · 首次（command_id 没出现过）：INSERT 一行「已派发」声明 ⇒ `is_new=True`，
-      调用方据此**执行**外部动作。
-    · 重放（同一 command_id 再来一次，典型是服务重启恢复）：`ON CONFLICT DO NOTHING`
-      让 INSERT 静默不写（rowcount=0）⇒ `is_new=False`，并返回**首次那行回执**，
-      调用方据此**跳过**外部动作，避免重复对外副作用。
-
-    去重键只有 `command_id`（主键）；传入的 run_id/action 仅用于首次落库，重放一律
-    以首次回执为准。回执行**写一次不再 UPDATE**，所以重放拿到的就是首次值。
-
-    回执面不可用 ⇒ **fail-closed** 返回 `(False, receipt)`，receipt 带
-    `degraded=True` 与 `error`/`reason`（异常类型+消息），调用方据此跳过派发并把
-    任务置 `failed`（error 标记 `needs_manual_check`）。写库 busy/locked 类
-    （`sqlite3.OperationalError` 含 busy/locked）先短重试 3 次（50/100/200ms），
-    仍失败或其它异常（表不存在、磁盘满、权限等）不重试、直接 fail-closed。
-
-    与本仓「增强失败不阻塞」纪律的区别：快照/记账是增强层，挂了放行任务；
-    回执是防重复对外动作的**准入闸**，不是增强。闸坏了还放行，等于让「同一动作
-    已派发过没有」不可证，重复派发风险无界——所以这里 fail-closed。
-    """
-    now = _tiers._now()
-    receipt_decl = json.dumps({"dispatched": True}, ensure_ascii=False)
-    delays = tuple(RECEIPT_BUSY_RETRY_DELAYS_S or ())
-    n = 0
-    rows = []
-    for attempt in range(len(delays) + 1):
-        try:
-            n = db.execute(
-                "INSERT INTO command_receipts(command_id,run_id,action,result_json,"
-                "created_at,state,updated_at) VALUES(?,?,?,?,?,?,?)"
-                " ON CONFLICT(command_id) DO NOTHING",
-                (command_id, run_id, action, receipt_decl, now, "claimed", now))
-            rows = db.query("SELECT * FROM command_receipts WHERE command_id=?", (command_id,))
-            break
-        except Exception as e:  # noqa: BLE001 — 回执面不可用 ⇒ fail-closed，不派发
-            if _receipt_error_is_busy(e) and attempt < len(delays):
-                time.sleep(delays[attempt])
-                continue
-            reason = "%s: %s" % (type(e).__name__, e)
-            log.warning("[receipt] claim 失败（%s），fail-closed 不派发（degraded）", reason)
-            return False, {"command_id": command_id, "run_id": run_id, "action": action,
-                           "result_json": receipt_decl, "created_at": now,
-                           "degraded": True, "error": reason, "reason": reason,
-                           "attempts": attempt + 1}
-    receipt = rows[0] if rows else {"command_id": command_id, "run_id": run_id,
-                                    "action": action, "result_json": receipt_decl,
-                                    "created_at": now, "state": "claimed", "updated_at": now}
-    if n != 1:
-        # T2-04：重复派发命中（重放）——落一行 command_receipt_duplicates 留证；
-        # 不改首行回执，保证「重放拿到与首次逐字相同的回执」契约不变。
-        try:
-            db.execute(
-                "INSERT INTO command_receipt_duplicates(command_id,run_id,action,detected_at)"
-                " VALUES(?,?,?,?)", (command_id, run_id, action, _tiers._now()))
-        except Exception as e:  # noqa: BLE001 — 留证失败不得把重放打成异常
-            log.warning("[receipt] 重复命中留证失败（%s: %s）", type(e).__name__, e)
-    return (n == 1), receipt
-
-
-# ── T2-04：回执状态机 ────────────────────────────────────────────────
-#: 回执状态（ledger T2-04）：command_created → claimed → dispatched → acknowledged
-#: 之后只能落到终态 completed / failed；结果不可证时落 unknown，永不自动当成功。
-RECEIPT_STATES = (
-    "command_created", "claimed", "dispatched", "acknowledged",
-    "completed", "unknown", "failed",
-)
-RECEIPT_TERMINAL_STATES = ("completed", "failed")
-#: 合法迁移表（终态无出边）。unknown 只能人工核对定论为 completed/failed。
-RECEIPT_TRANSITIONS = {
-    "command_created": frozenset(("claimed", "unknown", "failed")),
-    "claimed": frozenset(("dispatched", "unknown", "failed")),
-    "dispatched": frozenset(("acknowledged", "completed", "unknown", "failed")),
-    "acknowledged": frozenset(("completed", "unknown", "failed")),
-    "unknown": frozenset(("completed", "failed")),
-    "completed": frozenset(),
-    "failed": frozenset(),
-}
-#: 允许人工核对直接定论的当前态（终态只允许同态幂等）。
-RECEIPT_MANUAL_CHECK_FROM = frozenset(
-    ("command_created", "claimed", "dispatched", "acknowledged", "unknown"))
-
-
-def receipt_get(command_id: str) -> Optional[dict]:
-    """按 command_id 取一行回执；没有返回 None。"""
-    rows = db.query("SELECT * FROM command_receipts WHERE command_id=?", (command_id,))
-    return rows[0] if rows else None
-
-
-def receipt_state(command_id: str) -> Optional[str]:
-    """当前回执状态。缺行返回 None；存量旧行 state 为空按 'dispatched' 口径。"""
-    row = receipt_get(command_id)
-    if not row:
-        return None
-    return str(row.get("state") or "dispatched")
-
-
-def receipt_succeeded(command_id: str) -> bool:
-    """只有 state == 'completed' 才算成功；unknown 永远不算（success 与 unknown 分离）。"""
-    return receipt_state(command_id) == "completed"
-
-
-def set_receipt_state(command_id: str, to_state: str, *, why: str = "",
-                      detail: Optional[dict] = None,
-                      sets: Optional[list] = None) -> bool:
-    """推进回执状态（白名单 + 迁移表；同态幂等；非法迁移抛 ValueError）。
-
-    返回 True 表示状态/附加字段已推进（含同态幂等）；行不存在返回 False。
-    `sets` 是额外 SET 子句列表 `[(sql, params_tuple), ...]`（如 task_id/attempt/...）。
-    """
-    if to_state not in RECEIPT_STATES:
-        raise ValueError("未知回执状态: %s" % to_state)
-    row = receipt_get(command_id)
-    if not row:
-        return False
-    cur = str(row.get("state") or "dispatched")
-    if cur != to_state and to_state not in RECEIPT_TRANSITIONS.get(cur, frozenset()):
-        raise ValueError("非法回执迁移 %s → %s（%s）" % (cur, to_state, command_id))
-    clauses = ["state=?", "updated_at=?"]
-    params = [to_state, _tiers._now()]
-    if cur != to_state or why:
-        clauses.append("state_reason=?")
-        params.append((why or "")[:500] or None)
-    if detail is not None:
-        clauses.append("detail_json=?")
-        params.append(json.dumps(detail, ensure_ascii=False)[:4000])
-    for clause, p in (sets or ()):
-        clauses.append(clause)
-        params.extend(p if isinstance(p, (tuple, list)) else (p,))
-    params.append(command_id)
-    db.execute("UPDATE command_receipts SET " + ", ".join(clauses)
-               + " WHERE command_id=?", tuple(params))
-    return True
-
-
-def receipt_duplicates(command_id: Optional[str] = None, limit: int = 100) -> List[dict]:
-    """重复派发命中记录（最新在前）；可按 command_id 过滤。"""
-    limit = max(1, min(int(limit or 100), 1000))
-    if command_id:
-        return db.query("SELECT * FROM command_receipt_duplicates WHERE command_id=?"
-                        " ORDER BY id DESC LIMIT ?", (command_id, limit))
-    return db.query("SELECT * FROM command_receipt_duplicates ORDER BY id DESC LIMIT ?",
-                    (limit,))
-
-
-def manual_check_receipt(command_id: str, decision: str, by: str, note: str) -> dict:
-    """非幂等外部操作的人工核对入口：把 unknown（或中途遗留态）定论为 completed/failed。
-
-    必须同时给核对人 `by` 与非空证据 `note`。终态不可改判；unknown 不得停在猜测态。
-    缺行抛 KeyError，参数非法/非法迁移抛 ValueError。
-    """
-    if decision not in RECEIPT_TERMINAL_STATES:
-        raise ValueError("人工核对结论只能是 completed 或 failed: %s" % decision)
-    by = str(by or "").strip()
-    note = str(note or "").strip()
-    if not by:
-        raise ValueError("人工核对缺少核对人 by")
-    if not note:
-        raise ValueError("人工核对缺少证据 note")
-    row = receipt_get(command_id)
-    if not row:
-        raise KeyError(command_id)
-    cur = str(row.get("state") or "dispatched")
-    if cur in RECEIPT_TERMINAL_STATES and cur != decision:
-        raise ValueError("终态回执不可改判: %s → %s" % (cur, decision))
-    if cur != decision and cur not in RECEIPT_MANUAL_CHECK_FROM:
-        raise ValueError("当前回执态不可人工核对迁移: %s → %s" % (cur, decision))
-    now = _tiers._now()
-    db.execute(
-        "UPDATE command_receipts SET state=?,state_reason=?,updated_at=?,"
-        "checked_by=?,checked_note=?,checked_at=? WHERE command_id=?",
-        (decision, ("manual_check: " + note)[:500], now, by[:64], note[:500], now,
-         command_id))
-    return receipt_get(command_id) or row
-
-
-def _receipt_best_effort(command_id: str, to_state: str, *, why: str = "",
-                         detail: Optional[dict] = None,
-                         sets: Optional[list] = None) -> None:
-    """_run_task 内的回执推进：观测性状态机，推进失败只告警不打断任务生命周期。"""
-    try:
-        set_receipt_state(command_id, to_state, why=why, detail=detail, sets=sets)
-    except Exception as e:  # noqa: BLE001
-        log.warning("[receipt] 状态推进失败 %s→%s（%s: %s）",
-                    command_id, to_state, type(e).__name__, e)
-
-
-def _receipt_finish_for_task(command_id: str, run_id: str, task_id: str) -> None:
-    """chat 返回后按任务最终 status 把回执落到 completed/failed（无终态则留 acknowledged）。"""
-    try:
-        rows = db.query("SELECT status FROM tasks WHERE run_id=? AND task_id=?",
-                        (run_id, task_id))
-        st = (rows[0].get("status") if rows else None) or ""
-        if st in ("success", "submitted"):
-            _receipt_best_effort(command_id, "completed", why="task:%s" % st)
-        elif st in ("running", "verifying", ""):
-            # 结算没落终态（noop 结算 / 被上层打断）：保持 acknowledged，
-            # 重放时会被提升为 unknown ⇒ 崩溃未知永不自动记成功。
-            return
-        elif st in _tiers.PARKED_STATUSES:
-            _receipt_best_effort(command_id, "acknowledged", why="task:parked:%s" % st)
-        else:
-            _receipt_best_effort(command_id, "failed", why="task:%s" % st)
-    except Exception as e:  # noqa: BLE001
-        log.warning("[receipt] 结算回执状态失败（%s: %s）", type(e).__name__, e)
 
 
 def recover_interrupted_tasks() -> int:

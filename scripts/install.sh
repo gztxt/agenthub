@@ -36,7 +36,9 @@ assert sys.version_info >= (3, 11), f"python {sys.version} < 3.11"
 print(f"python {sys.version.split()[0]} ok")
 PYEOF
 "$PY" -c "import venv" 2>/dev/null || { echo "缺 python3-venv 模块" >&2; exit 1; }
+SYSTEMD_USER_OK=0
 if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+  SYSTEMD_USER_OK=1
   echo "systemd user ok"
 else
   echo "警告: systemd user 不可用，unit 将只渲染不启用，可手动前台运行" >&2
@@ -90,15 +92,25 @@ for tpl in "$REPO"/deploy/systemd/*.template; do
   sed -e "s|__REPO__|$REPO|g" -e "s|__HOME__|$HOME|g" -e "s|__USER__|$(id -un)|g" -e "s|__WORKSPACE__|$(dirname "$REPO")|g" "$tpl" > "$dst"
   echo "已渲染 $dst"
 done
-run systemctl --user daemon-reload
-if [ "$ENABLE_TIMERS" = 1 ]; then
+if [ "$SYSTEMD_USER_OK" = 1 ]; then
+  run systemctl --user daemon-reload
+else
+  echo "跳过 systemctl --user daemon-reload（systemd user 不可用；unit 已渲染，恢复后手动执行）" >&2
+fi
+if [ "$ENABLE_TIMERS" = 1 ] && [ "$SYSTEMD_USER_OK" = 1 ]; then
   run systemctl --user enable --now agenthub-db-backup.timer agenthub-memvitals.timer agenthub-watchdog.timer agenthub-wip-snapshot.timer agenthub-dataset-sync.timer agenthub-memindex.timer
+elif [ "$ENABLE_TIMERS" = 1 ]; then
+  echo "timers 未启用：systemd user 不可用，恢复后手动 systemctl --user enable --now 各 timer" >&2
 else
   echo "timers 未启用（加 --enable-timers 启用备份/探针/watchdog/wip/数据集/记忆索引；dsh-compat 为可选外部件不自动启用）"
 fi
 
 say "完成。启动与自证："
-echo "  systemctl --user enable --now agenthub.service"
+if [ "$SYSTEMD_USER_OK" = 1 ]; then
+  echo "  systemctl --user enable --now agenthub.service"
+else
+  echo "  前台启动: cd $REPO && venv/bin/python3 run_dualstack.py"
+fi
 echo "  curl -s http://127.0.0.1:$PORT/health"
 echo "  浏览器打开 http://127.0.0.1:$PORT 首登设超管密码（用户 $SUPERADMIN）"
 echo "  前台调试: cd $REPO && venv/bin/python3 run_dualstack.py"

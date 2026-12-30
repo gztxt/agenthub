@@ -17,7 +17,12 @@
 
 端口真值：只读 .env 的 PORT（与 src/config.py 同一个文件），环境变量优先。
 本文件只负责监听，不含任何业务逻辑；业务入口仍是 src.main:app。
+
+DUAL_HOST 兼容：默认 `::` 为真双栈；显式给 IPv4 地址（如 `127.0.0.1`，
+无 IPv6 的云电脑/容器常见）则按 AF_INET 单栈绑定，IPv6 地址按 AF_INET6
+绑定（`::` 时 V6ONLY=0，其余 IPv6 地址 V6ONLY=1 只绑该地址）。
 """
+import ipaddress
 import os
 import socket
 from pathlib import Path
@@ -42,20 +47,51 @@ def _port() -> int:
     return 3102
 
 
-def main() -> None:
+def _bind_socket(host: str, port: int) -> tuple[socket.socket, str]:
+    """按 host 地址族建监听 socket，返回 (socket, listen_mode)。
+
+    `::` → AF_INET6 + V6ONLY=0 真双栈（默认，行为不变）；
+    IPv4 字面量 → AF_INET；其它 IPv6 字面量 → AF_INET6 + V6ONLY=1；
+    主机名 → getaddrinfo 首选结果的地址族。
+    """
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        family, sockaddr = infos[0][0], infos[0][4]
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind(sockaddr)
+        return sock, "ipv6" if family == socket.AF_INET6 else "ipv4"
+    if ip.version == 4:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        return sock, "ipv4"
     sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    # 这一行是全部要点：显式 0 = 接受 IPv4-mapped 连接。
-    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+    # `::` 时这一行是全部要点：显式 0 = 接受 IPv4-mapped 连接。
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0 if ip.is_unspecified else 1)
+    sock.bind((host, port))
+    return sock, "dualstack" if ip.is_unspecified else "ipv6"
+
+
+def main() -> None:
     host = os.getenv("DUAL_HOST", "::")
-    sock.bind((host, _port()))
+    port = _port()
+    sock, mode = _bind_socket(host, port)
     sock.listen(BACKLOG)
     sock.set_inheritable(True)
-    print(f"[Agent Hub] 双栈监听 {host}:{_port()}（V6ONLY=0，v4/v6 同一 socket）", flush=True)
+    print(f"[Agent Hub] 监听 {host}:{port}（mode={mode}）", flush=True)
     # 2026-12-13（T-35）：给 /health 留一枚「我是真双栈入口」的章。
     # 必须在这里设、不能靠猜 HOST 的值 —— `--host ::` 也会被 asyncio 硬写成
     # IPv6-only（见文件头实测），只看 HOST 无法区分「双栈」与「v6 单栈」。
-    os.environ["HUB_LISTEN_MODE"] = "dualstack"
+    if mode == "dualstack":
+        os.environ["HUB_LISTEN_MODE"] = "dualstack"
+    else:
+        os.environ["HUB_LISTEN_MODE"] = mode
     uvicorn.run("src.main:app", fd=sock.fileno(), log_level="info")
 
 
